@@ -1,0 +1,41 @@
+{
+  "id": "reading_text",
+  "branch": "text.reading.v2",
+  "type": "text_reading",
+  "title": "长音视频研究：从完整材料到清晰表达",
+  "note_id": "synthetic-presentation",
+  "note_version": 1,
+  "audience": "Host test reader",
+  "question": "How does an authored reading report retain verifiable positions?",
+  "prototype": "Synthetic authored text, not a generated summary.",
+  "object": "Authored reading report",
+  "angle": "Compact reading order",
+  "purpose": "Test fixed readable text layout with real reference fields",
+  "source": "Synthetic test fixture, not real media research",
+  "limits": "Host rendering only; source positions are explicitly synthetic evidence",
+  "semantics": {"explicit_need": "Synthetic request for a reading image", "fidelity": "Every paragraph remains unchanged", "locators": "Synthetic source references use real-shaped seconds, not invented article times"},
+  "data": {
+    "locator_kind": "time",
+    "document": {"paragraphs": [
+      {"id": "title", "text": "长音视频研究：从完整材料到清晰表达"},
+      {"id": "overview", "text": "先取得材料，再研究内容，最后组织表达。字幕、音轨与画面提供不同证据；没有取得的部分应明确标注。"},
+      {"id": "scope_title", "text": "确认来源与研究范围"},
+      {"id": "scope", "text": "确认是单个视频、选定分P，还是用户明确要求的合集。已有授权直接复用；路径本身不代表读取权限。", "locator": {"kind": "time", "start": 0, "end": 53, "source_ref": "synthetic-subtitles:1-4"}},
+      {"id": "material_title", "text": "准备可回查的材料"},
+      {"id": "material", "text": "优先读取可用字幕，必要时进行任务内转写。画面承载关键事实时再补读，避免把音轨总结称为完整观看。", "locator": {"kind": "time", "start": 53, "end": 207, "source_ref": "synthetic-subtitles:5-10"}},
+      {"id": "evidence", "text": "来源、原始材料、时间位置与缺失区间应可回查；已经取得的材料可反复阅读。"},
+      {"id": "study_title", "text": "分批阅读，但保持全文视角"},
+      {"id": "study", "text": "长内容按主题分批，持续维护全文提纲、术语与未决问题。最终稿应重新组织因果与前后关系，而不是机械拼接每段摘要。", "locator": {"kind": "time", "start": 207, "end": 547, "source_ref": "synthetic-subtitles:11-18"}},
+      {"id": "limit", "text": "读到了最后一个时间点，并不能证明中间没有遗漏。"},
+      {"id": "ending", "text": "完整材料是基础，全文连贯是目标，版式负责让内容更容易阅读。生成、发送与保存分别处理。"}
+    ]},
+    "title_ref": "title",
+    "overview_refs": ["overview"],
+    "sections": [
+      {"id": "scope", "title_ref": "scope_title", "locator_ref": "scope", "paragraphs": [{"ref": "scope"}]},
+      {"id": "material", "title_ref": "material_title", "locator_ref": "material", "paragraphs": [{"ref": "material"}, {"ref": "evidence", "role": "bullet"}]},
+      {"id": "study", "title_ref": "study_title", "locator_ref": "study", "paragraphs": [{"ref": "study"}, {"ref": "limit", "role": "emphasis"}]}
+    ],
+    "conclusion_refs": ["ending"]
+  }
+}

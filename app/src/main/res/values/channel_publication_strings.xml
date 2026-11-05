@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_channel_configuration_on_demand">已保存，后续按需使用</string>
+    <string name="ui_channel_configuration_pending">已保存，等待本域安全空闲后生效</string>
+    <string name="ui_channel_configuration_not_applied">已保存，暂未生效：%1$s</string>
+    <string name="ui_channel_configuration_applied">已保存，本域配置已生效</string>
+</resources>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_wake_title">语音唤醒</string>
+    <string name="ui_wake_follow_name">跟随北辰名称</string>
+    <string name="ui_wake_save_word">保存唤醒词</string>
+    <string name="ui_wake_current_word">当前唤醒词：%1$s</string>
+    <string name="ui_wake_review_title">确认唤醒词读音</string>
+    <string name="ui_wake_review_word">%1$s\n%2$s\n\n离线中文唤醒。开启后麦克风持续监听并显示系统通知；每次唤醒录音最长 10 秒。系统权限和当前会话关闭后失效。</string>
+    <string name="ui_wake_enable">开启监听</string>
+    <string name="ui_wake_off">未开启</string>
+    <string name="ui_wake_starting">正在启动麦克风服务</string>
+    <string name="ui_wake_failed">唤醒服务不可用</string>
+    <string name="ui_wake_word_unsupported">唤醒词须为字典支持的 2 至 12 个汉字</string>
+    <string name="ui_wake_permission_required">麦克风或系统通知未获授权</string>
+    <string name="ui_wake_owner_unavailable">北辰未连接</string>
+</resources>

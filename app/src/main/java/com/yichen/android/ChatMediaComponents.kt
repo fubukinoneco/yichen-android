@@ -1,0 +1,552 @@
+package com.yichen.android
+
+import android.app.Dialog
+import android.content.Context
+import android.graphics.ImageDecoder
+import android.graphics.Rect
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.Window
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import java.io.File
+import java.io.FileInputStream
+import java.nio.ByteBuffer
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+internal data class ChatMediaPayload(val mimeType: String, val bytes: ByteArray? = null, val file: File? = null)
+internal class ChatMediaExpiredException : IllegalStateException("mobile.chat_media.expired")
+internal data class ChatMediaItem(val descriptor: ChatMediaDescriptor,
+    val read: (((Result<ChatMediaPayload>) -> Unit) -> Unit)? = null, val save: (() -> Unit)? = null,
+    val availability: (((Result<Boolean>) -> Unit) -> Unit)? = null)
+
+/** Shared local/Human/Server presentation. The owner alone grants and resolves each source. */
+internal class ChatMediaContentView(context: Context, private val profile: UiDisplayProfile,
+    items: List<ChatMediaItem>, private val currentScope: () -> String?,
+    private val presentationVisible: () -> Boolean) : LinearLayout(context) {
+    private val entries = items.toMutableList()
+    private val images = mutableListOf<ChatMediaImageView>()
+    private val fallback = mutableSetOf<String>()
+    private var details: ChatMediaDetailsDialog? = null
+    private var released = false
+    private var initialized = false
+    init { orientation = VERTICAL; tag = "chat:media-content"; render(); initialized = true }
+    fun append(item: ChatMediaItem) { check(!released); entries.add(item); render() }
+    fun replace(items: List<ChatMediaItem>) { check(!released); entries.clear(); entries.addAll(items); render() }
+    private fun render() {
+        images.forEach { it.release() }; images.clear(); removeAllViews()
+        var grid: ChatMediaGrid? = null
+        for (item in ChatMediaProjection.ordered(entries, {
+            if (it.descriptor.id in fallback) it.descriptor.copy(mimeType = "application/octet-stream", displayName = "") else it.descriptor
+        }, ChatMediaDecoder::supportsImage)) {
+            val descriptor = item.descriptor
+            if (descriptor.automaticImage && descriptor.id !in fallback && item.read != null &&
+                ChatMediaDecoder.supportsImage(descriptor.previewMime)) {
+                grid = null
+                val view = ChatMediaImageView(context, profile, item, currentScope, presentationVisible,
+                    open = { open(item) }, unsupported = {
+                        if (!released && fallback.add(descriptor.id)) post { if (!released) render() }
+                    })
+                images.add(view)
+                addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            } else {
+                val group = grid ?: ChatMediaGrid(context, profile).also { addView(it); grid = it }
+                group.addView(ChatMediaFileCard(context, profile, descriptor) { open(item) })
+            }
+        }
+    }
+    private fun open(item: ChatMediaItem) {
+        if (released || !presentationVisible() || currentScope() == null) return
+        details?.dismiss()
+        details = ChatMediaDetailsDialog(context, profile, item, currentScope) { details = null }.also { it.show() }
+    }
+    fun syncVisibility() {
+        if (released) return
+        images.forEach { it.syncVisibility() }
+        if (!presentationVisible() || currentScope() == null) details?.dismiss()
+        else details?.checkScope()
+    }
+    private fun suspendPresentation() { images.forEach { it.suspendPixels() }; details?.dismiss(); details = null }
+    fun release() { if (released) return; released = true; images.forEach { it.release() }; details?.dismiss(); details = null }
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (initialized && visibility != VISIBLE) suspendPresentation()
+    }
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (initialized) { if (!isVisible) suspendPresentation() else post { syncVisibility() } }
+    }
+    override fun onDetachedFromWindow() { suspendPresentation(); super.onDetachedFromWindow() }
+}
+
+/** Keeps raw row accounting while presenting one contiguous, message-owned media batch. */
+internal class ChatMediaMessageGroupView(context: Context, private val profile: UiDisplayProfile,
+    val role: MessageRole, val groupKey: String, private val currentScope: () -> String?,
+    private val presentationVisible: () -> Boolean) : LinearLayout(context) {
+    private val entries = mutableListOf<ChatMediaItem>()
+    private var content: ChatMediaContentView? = null
+    val recordCount get() = entries.size
+    fun append(item: ChatMediaItem) {
+        entries.add(item)
+        val existing = content
+        if (existing == null) {
+            content = ChatMediaContentView(context, profile, entries, currentScope, presentationVisible).also {
+                addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+        } else existing.append(item)
+    }
+    fun removeOldest(): Int {
+        val previous = height
+        entries.removeAt(0); content?.replace(entries)
+        measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+        return (previous - measuredHeight).coerceAtLeast(0)
+    }
+    fun syncVisibility() { content?.syncVisibility() }
+    fun release() { content?.release() }
+}
+
+/** Exactly three equal columns at the available width, including narrow windows. */
+internal class ChatMediaGrid(context: Context, private val profile: UiDisplayProfile) : ViewGroup(context) {
+    private val spacing get() = dp(profile.spacing(6))
+    init { tag = "chat:media-grid" }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val column = ((width - paddingLeft - paddingRight - 2 * spacing) / 3).coerceAtLeast(1)
+        var height = paddingTop + paddingBottom
+        for (start in 0 until childCount step 3) {
+            var row = 0
+            for (index in start until minOf(start + 3, childCount)) {
+                getChildAt(index).measure(MeasureSpec.makeMeasureSpec(column, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+                row = maxOf(row, getChildAt(index).measuredHeight)
+            }
+            height += row + if (start == 0) 0 else spacing
+        }
+        setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
+    }
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        var y = paddingTop
+        for (start in 0 until childCount step 3) {
+            val row = (start until minOf(start + 3, childCount)).maxOf { getChildAt(it).measuredHeight }
+            for (index in start until minOf(start + 3, childCount)) {
+                val child = getChildAt(index)
+                val x = paddingLeft + (index % 3) * (child.measuredWidth + spacing)
+                child.layout(x, y, x + child.measuredWidth, y + row)
+            }
+            y += row + spacing
+        }
+    }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+}
+
+internal class ChatMediaFileCard(context: Context, profile: UiDisplayProfile, descriptor: ChatMediaDescriptor,
+    open: () -> Unit) : LinearLayout(context) {
+    init {
+        orientation = VERTICAL; gravity = Gravity.CENTER_VERTICAL; tag = "chat:media-file:${descriptor.id}"
+        minimumHeight = dp(maxOf(88, profile.touchTarget)); setPadding(dp(8), dp(8), dp(8), dp(8))
+        background = GradientDrawable().apply { setColor(Palette.surface); cornerRadius = dp(6).toFloat() }
+        addView(ImageView(context).apply {
+            setImageResource(if (descriptor.mimeType.startsWith("audio/")) R.drawable.ic_ui_volume else R.drawable.ic_ui_file_text)
+            setColorFilter(Palette.muted); importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LayoutParams(dp(22), dp(22)))
+        addView(TextView(context).apply {
+            text = descriptor.displayName; SettingsLayout.text(this, profile, 13); setTextColor(Palette.ink)
+            maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setPadding(0, dp(4), 0, 0)
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        if (descriptor.localReference) addView(TextView(context).apply {
+            text = "本地引用"; SettingsLayout.text(this, profile, 12); setTextColor(Palette.muted)
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        contentDescription = "${descriptor.displayName}，查看详情"; tooltipText = descriptor.displayName
+        isFocusable = true; isClickable = true; setOnClickListener { open() }
+    }
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+}
+
+internal object ChatMediaDecoder {
+    const val MAX_BYTES = 32L * 1024 * 1024
+    private const val MAX_PIXELS = 64L * 1024 * 1024
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(8),
+        { work -> Thread(work, "Yichen-chat-media").apply { isDaemon = true } }, ThreadPoolExecutor.AbortPolicy())
+        .apply { allowCoreThreadTimeOut(true) }
+    fun supportsImage(mime: String) = ChatMediaMime.canonical(mime).let { it.startsWith("image/") && ImageDecoder.isMimeTypeSupported(it) }
+    fun execute(task: () -> Unit, failed: (Throwable) -> Unit) {
+        try { worker.execute(task) } catch (error: java.util.concurrent.RejectedExecutionException) { main.post { failed(error) } }
+    }
+    fun image(payload: ChatMediaPayload, edge: Int, current: () -> Boolean, complete: (Result<Drawable>) -> Unit) {
+        execute({
+            val result = runCatching {
+                check(current()) { "mobile.chat_media.scope_changed" }
+                require(supportsImage(payload.mimeType) || ChatMediaMime.generic(payload.mimeType)) { "mobile.chat_media.unsupported" }
+                val source = when {
+                    payload.bytes != null && payload.file == null -> {
+                        require(payload.bytes.size.toLong() in 1..MAX_BYTES)
+                        ImageDecoder.createSource(ByteBuffer.wrap(payload.bytes))
+                    }
+                    payload.file != null && payload.bytes == null -> {
+                        if (!payload.file.isFile) throw ChatMediaExpiredException()
+                        require(payload.file.length() in 1..MAX_BYTES)
+                        ImageDecoder.createSource(payload.file)
+                    }
+                    else -> error("mobile.chat_media.source_invalid")
+                }
+                ImageDecoder.decodeDrawable(source) { target, info, _ ->
+                    check(current())
+                    require(supportsImage(info.mimeType) &&
+                        (ChatMediaMime.generic(payload.mimeType) || ChatMediaMime.equivalent(info.mimeType, payload.mimeType)) &&
+                        info.size.width > 0 && info.size.height > 0 &&
+                        info.size.width <= 32768 && info.size.height <= 32768 &&
+                        info.size.width.toLong() * info.size.height <= MAX_PIXELS) { "mobile.chat_media.unsupported" }
+                    val ratio = minOf(1.0, edge.toDouble() / maxOf(info.size.width, info.size.height))
+                    target.setTargetSize(maxOf(1, (info.size.width * ratio).toInt()), maxOf(1, (info.size.height * ratio).toInt()))
+                    target.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            }
+            main.post { if (current()) complete(result) else (result.getOrNull() as? AnimatedImageDrawable)?.stop() }
+        }, { complete(Result.failure(it)) })
+    }
+}
+
+private class ChatMediaImageView(context: Context, profile: UiDisplayProfile, private val item: ChatMediaItem,
+    private val currentScope: () -> String?, private val presentationVisible: () -> Boolean,
+    open: () -> Unit, private val unsupported: () -> Unit) : FrameLayout(context),
+    ViewTreeObserver.OnScrollChangedListener, ViewTreeObserver.OnGlobalLayoutListener {
+    @Volatile private var released = false
+    @Volatile private var generation = 0L
+    @Volatile private var active = false
+    private var boundScope: String? = null
+    private var loading = false
+    private var readFailed = false
+    private var drawing: Drawable? = null
+    private var initialized = false
+    private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "查看图片" }
+    private val state = TextView(context).apply { SettingsLayout.text(this, profile, 13); setTextColor(Palette.muted); gravity = Gravity.CENTER; text = "正在读取图片" }
+    init {
+        tag = "chat:media-image:${item.descriptor.id}"
+        addView(image, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(state, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        isClickable = true; isFocusable = true; contentDescription = "查看图片"; setOnClickListener { open() }
+        initialized = true
+    }
+    private fun visibleNow() = !released && currentScope() != null && presentationVisible() && windowVisibility == VISIBLE &&
+        isAttachedToWindow && isShown && getGlobalVisibleRect(Rect())
+    fun syncVisibility() {
+        if (released) return
+        val scope = currentScope()
+        if (scope != boundScope) { boundScope = scope; invalidateImage() }
+        if (!visibleNow()) { invalidateImage(); return }
+        active = true
+        if (drawing != null) { (drawing as? AnimatedImageDrawable)?.start(); return }
+        if (loading || readFailed || scope == null) return
+        loading = true; state.visibility = VISIBLE; state.text = "正在读取图片"
+        val ticket = ++generation
+        fun current() = !released && active && ticket == generation && currentScope() == scope
+        try { item.read?.invoke { result -> post received@ {
+            if (!current() || !visibleNow()) return@received
+            val payload = result.getOrNull()
+            if (payload == null) { readFailure(result.exceptionOrNull()); return@received }
+            if (!ChatMediaMime.equivalent(payload.mimeType, item.descriptor.mimeType)) { loading = false; unsupported(); return@received }
+            ChatMediaDecoder.image(payload, 1024, ::current) { decoded ->
+                if (!current() || !visibleNow()) return@image
+                loading = false
+                val value = decoded.getOrNull()
+                if (value == null) {
+                    val error = decoded.exceptionOrNull()
+                    if (error is java.util.concurrent.RejectedExecutionException || error is ChatMediaExpiredException) readFailure(error)
+                    else unsupported()
+                }
+                else { drawing = value; image.setImageDrawable(value); state.visibility = GONE; requestLayout(); (value as? AnimatedImageDrawable)?.start() }
+            }
+        } } } catch (error: Exception) { readFailure(error) }
+    }
+    private fun readFailure(error: Throwable?) {
+        loading = false; readFailed = true; state.visibility = VISIBLE
+        val expired = generateSequence(error) { it.cause }.take(8).any {
+            it is ChatMediaExpiredException || it.message == "mobile.chat_media.expired"
+        }
+        state.text = if (expired) "附件已过期或已清理" else "暂时无法读取图片，点击查看"
+    }
+    private fun invalidateImage() { active = false; generation++; loading = false; readFailed = false; (drawing as? AnimatedImageDrawable)?.stop(); image.setImageDrawable(null); drawing = null }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val available = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val metrics = resources.displayMetrics
+        val frame = Rect().also { getWindowVisibleDisplayFrame(it) }
+        val screenWidth = frame.width().takeIf { it > 0 } ?: metrics.widthPixels
+        val screenHeight = frame.height().takeIf { it > 0 } ?: metrics.heightPixels
+        val width = if (item.descriptor.compactImage) minOf(available, (screenWidth / 2 - 1).coerceAtLeast(1)) else available
+        val limit = if (item.descriptor.compactImage) (screenHeight / 2 - 1).coerceAtLeast(1) else (320 * metrics.density).toInt()
+        val ratio = drawing?.takeIf { it.intrinsicWidth > 0 && it.intrinsicHeight > 0 }?.let { it.intrinsicHeight.toDouble() / it.intrinsicWidth } ?: 1.0
+        val height = minOf(limit, (width * ratio).toInt()).coerceAtLeast(1)
+        val displayWidth = if (item.descriptor.compactImage) (width * 2 / 3).coerceAtLeast(1) else width
+        val displayHeight = if (item.descriptor.compactImage) (height * 2 / 3).coerceAtLeast(1) else height
+        super.onMeasure(MeasureSpec.makeMeasureSpec(displayWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(displayHeight, MeasureSpec.EXACTLY))
+    }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (released) return
+        viewTreeObserver.addOnScrollChangedListener(this); viewTreeObserver.addOnGlobalLayoutListener(this); post { syncVisibility() }
+    }
+    override fun onScrollChanged() { syncVisibility() }
+    override fun onGlobalLayout() { syncVisibility() }
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (initialized) { if (visibility != VISIBLE) invalidateImage() else post { syncVisibility() } }
+    }
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (initialized) { if (!isVisible) suspendPixels() else post { syncVisibility() } }
+    }
+    override fun onDetachedFromWindow() {
+        if (viewTreeObserver.isAlive) { viewTreeObserver.removeOnScrollChangedListener(this); viewTreeObserver.removeOnGlobalLayoutListener(this) }
+        suspendPixels(); super.onDetachedFromWindow()
+    }
+    fun suspendPixels() { invalidateImage() }
+    fun release() {
+        if (released) return
+        released = true; suspendPixels()
+        if (viewTreeObserver.isAlive) { viewTreeObserver.removeOnScrollChangedListener(this); viewTreeObserver.removeOnGlobalLayoutListener(this) }
+    }
+}
+
+internal class ChatMediaDetailsDialog(context: Context, private val profile: UiDisplayProfile, private val item: ChatMediaItem,
+    private val currentScope: () -> String?, private val closed: () -> Unit = {}) : Dialog(context) {
+    private val scope = currentScope()
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var generation = 0L
+    @Volatile private var stopped = false
+    private var drawing: Drawable? = null
+    private var player: MediaPlayer? = null
+    // A player instance exists before prepareAsync permits playback or position queries.
+    private var playerPrepared = false
+    private var audioCache: File? = null
+    private var preparing = false
+    private var seeking = false
+    private val state = TextView(context).apply { tag = "chat:media-state"; SettingsLayout.text(this, profile, 13); setTextColor(Palette.muted) }
+    private var saveButton: View? = null
+    private val image = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; contentDescription = "图片预览"; visibility = View.GONE }
+    private val audio = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+    private val play = ChatChrome.icon(context, profile, android.R.drawable.ic_media_play, "播放音频").apply { tag = "chat:media-play"; isEnabled = false }
+    private val seek = SeekBar(context).apply { max = 1000; contentDescription = "播放进度"; isEnabled = false }
+    private val time = TextView(context).apply { SettingsLayout.text(this, profile, 12); setTextColor(Palette.muted) }
+    private val pulse = object : Runnable {
+        override fun run() {
+            if (!current()) { dismiss(); return }
+            preparedPlayer()?.let { value -> runCatching {
+                if (!seeking && value.duration > 0) seek.progress = (value.currentPosition.toLong() * 1000 / value.duration).toInt()
+                time.text = "${duration(value.currentPosition)} / ${duration(value.duration)}"
+            }.onFailure { releasePlayer(); state.text = "此音频暂时无法播放" } }
+            main.postDelayed(this, 250)
+        }
+    }
+    init {
+        requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val content = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL; tag = "chat:media-detail"; setPadding(dp(16), dp(12), dp(16), dp(16)); setBackgroundColor(Palette.background)
+        }
+        val title = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+        title.addView(TextView(context).apply {
+            text = item.descriptor.displayName; SettingsLayout.text(this, profile, 16); setTextColor(Palette.ink); setTextIsSelectable(true)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        title.addView(ChatChrome.icon(context, profile, R.drawable.ic_ui_x, "关闭").apply { setOnClickListener { dismiss() } })
+        content.addView(title)
+        val edge = minOf(context.resources.displayMetrics.heightPixels * 2 / 3, context.resources.displayMetrics.widthPixels)
+        content.addView(image, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, edge))
+        audio.addView(LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; addView(play)
+            addView(time, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        })
+        audio.addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        content.addView(audio)
+        content.addView(TextView(context).apply {
+            text = listOf(item.descriptor.mimeType, if (item.descriptor.byteLength >= 0)
+                android.text.format.Formatter.formatFileSize(context, item.descriptor.byteLength)
+                else context.getString(R.string.ui_response_attachment_size_unknown)).joinToString(" · ")
+            SettingsLayout.text(this, profile, 12); setTextColor(Palette.muted); setPadding(0, dp(8), 0, dp(8))
+        })
+        if (item.descriptor.localReference) content.addView(TextView(context).apply {
+            text = "本地原文件 · 未上传副本\n读取以原文件权限为准；修改需另有文件夹授权。" +
+                if (item.save == null) "\n此文件超过本地另存上限或大小未知。" else ""
+            SettingsLayout.text(this, profile, 12); setTextColor(Palette.muted); setPadding(0, 0, 0, dp(8))
+        })
+        content.addView(state)
+        item.save?.let { save -> content.addView(ChatChrome.icon(context, profile, android.R.drawable.ic_menu_save, "另存为").apply {
+            saveButton = this
+            tag = "chat:media-save"
+            setOnClickListener {
+                if (!current()) dismiss()
+                else checkAvailability { dismiss(); save() }
+            }
+        }) }
+        setContentView(ScrollView(context).apply { addView(content) })
+        play.setOnClickListener {
+            if (!current()) { dismiss(); return@setOnClickListener }
+            preparedPlayer()?.let { value -> runCatching {
+                if (value.isPlaying) { value.pause(); play.contentDescription = "播放音频"; play.setImageResource(android.R.drawable.ic_media_play) }
+                else { value.start(); play.contentDescription = "暂停音频"; play.setImageResource(android.R.drawable.ic_media_pause) }
+            }.onFailure { releasePlayer(); state.text = "此音频暂时无法播放" } }
+        }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(view: SeekBar) { seeking = preparedPlayer() != null }
+            override fun onStopTrackingTouch(view: SeekBar) {
+                seeking = false
+                preparedPlayer()?.let { value -> runCatching { value.seekTo((value.duration.toLong() * view.progress / 1000).toInt()) }
+                    .onFailure { releasePlayer(); state.text = "此音频暂时无法播放" } }
+            }
+            override fun onProgressChanged(view: SeekBar, progress: Int, fromUser: Boolean) {}
+        })
+    }
+    private fun current() = !stopped && isShowing && scope != null && currentScope() == scope
+    private fun preparedPlayer() = player?.takeIf { playerPrepared && current() }
+    fun checkScope() { if (currentScope() != scope) dismiss() }
+    override fun onStart() {
+        super.onStart(); stopped = false
+        window?.setLayout((context.resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(200)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        main.post(pulse); load()
+    }
+    private fun load() {
+        checkAvailability { loadPreview() }
+    }
+    private fun checkAvailability(ready: () -> Unit) {
+        val check = item.availability ?: run { ready(); return }
+        saveButton?.isEnabled = false
+        state.text = "正在读取"
+        val ticket = ++generation
+        try { check { result -> main.post {
+            if (!current() || ticket != generation) return@post
+            when (result.getOrNull()) {
+                true -> { saveButton?.isEnabled = true; state.text = ""; ready() }
+                false -> unavailable(ChatMediaExpiredException())
+                null -> unavailable(result.exceptionOrNull())
+            }
+        } } } catch (error: Exception) { unavailable(error) }
+    }
+    private fun unavailable(error: Throwable?) {
+        val expired = generateSequence(error) { it.cause }.take(8).any {
+            it is ChatMediaExpiredException || it.message == "mobile.chat_media.expired"
+        }
+        state.text = if (item.descriptor.localReference) "原文件不可用或读取权限已失效，请重新选择"
+            else if (expired) "附件已过期或已清理" else "暂时无法读取附件"
+        saveButton?.isEnabled = false
+        (drawing as? AnimatedImageDrawable)?.stop(); drawing = null
+        image.setImageDrawable(null); image.visibility = View.GONE
+        releasePlayer(); audio.visibility = View.GONE
+    }
+    private fun loadPreview() {
+        val mime = item.descriptor.previewMime
+        if (!ChatMediaDecoder.supportsImage(mime) && !mime.startsWith("audio/")) {
+            state.text = if (mime.startsWith("image/")) "此图片格式无法预览" else ""; return
+        }
+        val read = item.read ?: run { state.text = "当前无法预览原始文件"; return }
+        state.text = "正在读取"
+        val ticket = ++generation
+        try { read { result -> main.post received@ {
+            if (!current() || ticket != generation) return@received
+            val payload = result.getOrNull()
+            if (payload == null) { unavailable(result.exceptionOrNull()); return@received }
+            if (!ChatMediaMime.equivalent(payload.mimeType, item.descriptor.mimeType)) { state.text = "暂时无法预览原始文件"; return@received }
+            if (mime.startsWith("audio/")) prepareAudio(payload, ticket)
+            else ChatMediaDecoder.image(payload, 2048, { current() && generation == ticket }) { decoded ->
+                if (!current() || ticket != generation) return@image
+                val value = decoded.getOrNull()
+                if (value == null) {
+                    if (decoded.exceptionOrNull() is ChatMediaExpiredException) unavailable(decoded.exceptionOrNull())
+                    else state.text = "此图片格式无法预览"
+                }
+                else { drawing = value; image.setImageDrawable(value); image.visibility = View.VISIBLE; state.text = ""; (value as? AnimatedImageDrawable)?.start() }
+            }
+        } } } catch (error: Exception) { unavailable(error) }
+    }
+    private fun prepareAudio(payload: ChatMediaPayload, ticket: Long) {
+        if (preparing || player != null) return
+        preparing = true
+        ChatMediaDecoder.execute({
+            var temporary: File? = null
+            val prepared = runCatching {
+                check(current() && generation == ticket)
+                when {
+                    payload.file != null && payload.bytes == null -> payload.file.also {
+                        if (!it.isFile) throw ChatMediaExpiredException()
+                        require(it.length() in 1..ChatMediaDecoder.MAX_BYTES)
+                    }
+                    payload.bytes != null && payload.file == null -> {
+                        require(payload.bytes.size.toLong() in 1..ChatMediaDecoder.MAX_BYTES)
+                        File.createTempFile("chat-audio-", ".bin", context.cacheDir).also { file ->
+                            temporary = file; file.outputStream().use { it.write(payload.bytes) }
+                        }
+                    }
+                    else -> error("mobile.chat_media.source_invalid")
+                }
+            }
+            main.post {
+                if (!current() || ticket != generation) { temporary?.delete(); return@post }
+                val file = prepared.getOrNull()
+                if (file == null) {
+                    preparing = false
+                    temporary?.delete()
+                    if (prepared.exceptionOrNull() is ChatMediaExpiredException) unavailable(prepared.exceptionOrNull())
+                    else state.text = "此音频暂时无法播放"
+                    return@post
+                }
+                audioCache = temporary
+                val value = MediaPlayer(); player = value
+                try {
+                    FileInputStream(file).use { value.setDataSource(it.fd) }
+                    value.setOnPreparedListener {
+                        if (player !== value) return@setOnPreparedListener
+                        if (!current() || ticket != generation) { releasePlayer(); return@setOnPreparedListener }
+                        playerPrepared = true; preparing = false
+                        audio.visibility = View.VISIBLE; play.isEnabled = true; seek.isEnabled = true
+                        state.text = ""; time.text = "0:00 / ${duration(value.duration)}"
+                    }
+                    value.setOnCompletionListener {
+                        if (ticket == generation && preparedPlayer() === value) {
+                            play.setImageResource(android.R.drawable.ic_media_play); play.contentDescription = "播放音频"
+                        }
+                    }
+                    value.setOnErrorListener { _, _, _ ->
+                        if (player === value) {
+                            val showError = current() && ticket == generation
+                            releasePlayer()
+                            if (showError) state.text = "此音频格式无法播放"
+                        }
+                        true
+                    }
+                    value.prepareAsync()
+                } catch (_: Exception) { releasePlayer(); if (current() && ticket == generation) state.text = "此音频格式无法播放" }
+            }
+        }, { if (current() && ticket == generation) { preparing = false; state.text = "此音频暂时无法播放" } })
+    }
+    private fun releasePlayer() {
+        playerPrepared = false; preparing = false; seeking = false
+        val value = player; player = null
+        play.isEnabled = false; seek.isEnabled = false
+        play.setImageResource(android.R.drawable.ic_media_play); play.contentDescription = "播放音频"
+        try {
+            value?.let {
+                it.setOnPreparedListener(null); it.setOnCompletionListener(null); it.setOnErrorListener(null)
+                runCatching { it.reset() }; it.release()
+            }
+        } finally { audioCache?.delete(); audioCache = null }
+    }
+    override fun onStop() {
+        stopped = true; generation++; main.removeCallbacks(pulse); (drawing as? AnimatedImageDrawable)?.stop(); image.setImageDrawable(null); drawing = null
+        releasePlayer(); super.onStop(); closed()
+    }
+    private fun duration(value: Int): String { val seconds = value.coerceAtLeast(0) / 1000; return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}" }
+    private fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
+}

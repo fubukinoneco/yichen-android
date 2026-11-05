@@ -1,0 +1,5 @@
+<resources>
+    <string name="ui_core_files_required">开启前需授予系统“所有文件访问”权限。未获授权时保持关闭；系统授权不代替当前身份的核心管理员确认。</string>
+    <string name="ui_core_files_grant">前往系统授权</string>
+    <string name="ui_core_files_paused">系统文件授权未就绪，核心文件管理不可用</string>
+</resources>

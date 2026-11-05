@@ -1,0 +1,329 @@
+.xingshiDataPage {
+  display: grid;
+  gap: 14px;
+}
+.xingshiDataIntro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiDataIntro h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  color: var(--ink-strong);
+}
+.xingshiDataIntro p {
+  margin: 0;
+  color: var(--muted);
+  max-width: 760px;
+}
+.xingshiDataIntro button {
+  margin: 0;
+}
+.xingshiDataLayout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.xingshiDataNav {
+  display: grid;
+  border: 1px solid var(--line);
+  background: var(--toolbar);
+  position: sticky;
+  top: 16px;
+}
+.xingshiDataNav header {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.xingshiDataNav header strong {
+  display: block;
+  font-size: 14px;
+}
+.xingshiDataNav header span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.xingshiDataNavGroup {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiDataNavGroup:last-child {
+  border-bottom: 0;
+}
+.xingshiDataNavGroup h3 {
+  margin: 0;
+  padding: 6px 14px 3px;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.xingshiDataNav button {
+  margin: 0;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 8px 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.xingshiDataNav button:hover {
+  background: var(--control-hover);
+}
+.xingshiDataNav button[aria-current="page"] {
+  background: #fff;
+  color: var(--accent-strong);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.xingshiDataContent {
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+}
+.xingshiDataHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--toolbar);
+}
+.xingshiDataHeader h2 {
+  margin: 0 0 3px;
+  font-size: 18px;
+}
+.xingshiDataHeader p {
+  margin: 0;
+  color: var(--muted);
+}
+.xingshiDataHeader button {
+  margin: 0;
+}
+.xingshiDataMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #f3f6f7;
+}
+.xingshiDataMeta span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.xingshiDataBody {
+  padding: 16px;
+  min-width: 0;
+}
+.xingshiDataUnavailable {
+  padding: 14px;
+  border-left: 3px solid var(--warning);
+  background: #fff8e6;
+  color: #66420f;
+}
+.xingshiDataUnavailable strong {
+  display: block;
+  margin-bottom: 3px;
+}
+.xingshiDataUnavailable code {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.xingshiDataTable td {
+  overflow-wrap: anywhere;
+}
+.xingshiDataTable td:last-child {
+  width: 82px;
+}
+.xingshiDataDetail {
+  margin-top: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--line-soft);
+  background: #f3f6f7;
+}
+.xingshiDataDetail pre {
+  margin: 0;
+}
+.xingshiSocialTabs {
+  display: inline-flex;
+  margin: 0 0 14px;
+  border: 1px solid var(--line);
+  background: var(--toolbar);
+}
+.xingshiSocialTabs button {
+  min-width: 96px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.xingshiSocialTabs button + button {
+  border-left: 1px solid var(--line);
+}
+.xingshiSocialTabs button[aria-selected="true"] {
+  background: #fff;
+  color: var(--accent-strong);
+  box-shadow: inset 0 -3px var(--accent);
+}
+.xingshiPersonList {
+  display: grid;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiPersonRecord {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiPersonRecord > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.xingshiPersonRecord h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.xingshiPersonFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+}
+.xingshiPersonField {
+  min-width: 0;
+}
+.xingshiPersonField.wide {
+  grid-column: 1 / -1;
+}
+.xingshiPersonField h4 {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.xingshiPersonField p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.xingshiPermissionField {
+  padding-top: 9px;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiRelationLabels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.xingshiRelationLabels span {
+  padding: 2px 6px;
+  border: 1px solid var(--line-soft);
+  background: var(--toolbar);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.xingshiOrganizationDetail {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiOrganizationDetail > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.xingshiOrganizationDetail h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.xingshiOrganizationMembers {
+  display: grid;
+  gap: 0;
+  margin-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiOrganizationMember {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(180px, 2fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiOrganizationMember strong,
+.xingshiOrganizationMember span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.xingshiOtherOrganizations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.xingshiOtherOrganizations button {
+  margin: 0;
+  padding: 5px 8px;
+}
+.xingshiNotebookGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--line-soft);
+  background: var(--line-soft);
+}
+.xingshiNotebookSection {
+  min-width: 0;
+  padding: 14px;
+  background: var(--raised);
+  border-right: 1px solid var(--line-soft);
+}
+.xingshiNotebookSection:last-child {
+  border-right: 0;
+}
+.xingshiNotebookSection h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+.xingshiNotebookSection > p {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.xingshiNotebookEntry {
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiNotebookEntry:first-of-type {
+  border-top: 0;
+}
+.xingshiNotebookEntry strong,
+.xingshiNotebookEntry span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.xingshiNotebookEntry span {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.xingshiNotebookEntry p {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.xingshiNotebookEmpty {
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: 13px;
+  border-top: 1px solid var(--line-soft);
+}

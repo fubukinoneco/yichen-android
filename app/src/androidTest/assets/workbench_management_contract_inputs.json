@@ -1,0 +1,8 @@
+{
+  "catalog": {"schema_version": "2.0", "operation": "llm.control.catalog"},
+  "errors": {"schema_version": "2.0", "operation": "llm.control.diagnostics", "view": "error-summary", "limit": 50},
+  "task_state": {"schema_version": "2.0", "operation": "llm.control.diagnostics", "view": "task-state", "execution_ref": "task:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+  "fuse": {"schema_version": "2.0", "operation": "llm.control.task.fuse", "execution_ref": "task:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reason": "User requested a bounded test fuse.", "caller_idempotency_key": "android-wb-fuse-test-one"},
+  "capture_next": {"schema_version": "2.0", "operation": "llm.control.diagnostics.capture", "action": "arm-next-task", "window_ms": 30000, "profile_mode": "timing"},
+  "capture_task": {"schema_version": "2.0", "operation": "llm.control.diagnostics.capture", "action": "arm-task", "execution_ref": "task:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "window_ms": 30000, "profile_mode": "timing"}
+}

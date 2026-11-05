@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "round_id": "a07-simulated-transport",
+  "local": {
+    "person_id": "65ba2d9386b5023d0aea42aace11aaa3476879863276b69587406cf0cb5bc8af",
+    "device_id": "125439c7e340d742cb57ff3ea23b0bf1",
+    "workspace_id": "1d06ef647ec9f071b936c5cc4a28b25e"
+  },
+  "source": {
+    "person_id": "65ba2d9386b5023d0aea42aace11aaa3476879863276b69587406cf0cb5bc8af",
+    "device_id": "99124cf90b2f53943c47b6441888873e",
+    "workspace_id": "f5ceff6238e211eefd83b10133c1b755"
+  },
+  "conversations": {
+    "win_to_phone_private": {"id": "b419d1625ef2eff9ebd73a0305d5e0a2", "kind": "direct"},
+    "public": {"id": "b58eadadaf04116adc43aeea74b46c3e", "kind": "group"},
+    "group": {"id": "627a8dd2a86029abf69b7c8e7d333bf8", "kind": "group"}
+  }
+}

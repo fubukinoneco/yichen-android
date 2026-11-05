@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_formal_auto_title">自动整理</string>
+    <string name="ui_automation_settings_summary">任务定义与触发记录</string>
+    <string name="ui_formal_auto_settings_summary">启用状态与各链规则</string>
+    <string name="ui_formal_auto_enabled">启用自动整理</string>
+    <string name="ui_formal_auto_cost">按原日程整理。耗时取决于来源数量和模型速度；会增加耗电、发热与网络用量，并消耗模型额度，部分渠道可能收费。后台条件不足时可能暂停。</string>
+    <string name="ui_formal_auto_disconnected">尚未连接本机工作区</string>
+    <string name="ui_formal_auto_unavailable">当前无法自动执行</string>
+    <string name="ui_formal_auto_unconfirmed">设置尚未确认，请核对状态</string>
+    <string name="ui_formal_auto_loading">正在读取自动整理设置</string>
+    <string name="ui_formal_auto_saving">正在提交设置更改，结果尚未确认</string>
+    <string name="ui_formal_auto_read_failed">自动整理设置读取失败，请点击核对状态重试</string>
+    <string name="ui_formal_auto_read_timeout">自动整理设置读取超时，请点击核对状态重试</string>
+    <string name="ui_formal_auto_write_failed">设置更改未确认。请先核对当前状态，再修改；不会重复提交</string>
+    <string name="ui_formal_auto_write_unknown">设置更改结果不明。请先核对当前状态，再修改；不会重复提交</string>
+    <string name="ui_formal_auto_last_known">上次确认：%1$s。仅为最后确认值，不代表本次更改结果</string>
+    <string name="ui_formal_auto_enabled_value">已启用</string>
+    <string name="ui_formal_auto_organizing_blocked">已有整理任务待处理，暂不可修改自动整理设置</string>
+    <string name="ui_formal_auto_off">已关闭</string>
+    <string name="ui_formal_auto_quiet">等待安静窗口</string>
+    <string name="ui_formal_auto_active">正在整理</string>
+    <string name="ui_formal_auto_waiting">等待原定日程</string>
+    <string name="ui_formal_auto_calendar">原定日程</string>
+    <string name="ui_formal_auto_calendar_zone">原定日程 · %1$s</string>
+    <string name="ui_formal_auto_warning_title">启用高风险实验</string>
+    <string name="ui_formal_auto_warning">自动整理会使用当前模型渠道，消耗模型额度，部分渠道可能收费，并写入本工作区的正式记忆。处理来源会耗时、增加耗电和发热。关闭开关只停止创建新任务，已开始的任务不会自动取消。</string>
+    <string name="ui_formal_auto_confirm">启用</string>
+</resources>

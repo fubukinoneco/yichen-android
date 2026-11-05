@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_openai_api_type">API 类型</string>
+    <string name="ui_openai_api_auto">自动</string>
+    <string name="ui_openai_preserved_value">保留旧值：%1$s</string>
+    <string name="ui_openai_api_invalid">原 API 类型未受支持，请选择自动、Responses 或 Chat Completions 后保存。</string>
+    <string name="ui_openai_specify_reasoning">指定推理档位</string>
+    <string name="ui_openai_reasoning_effort">推理档位</string>
+    <string name="ui_openai_reasoning_default">关闭后不发送推理档位，遵循模型默认，不代表关闭思考。</string>
+    <string name="ui_openai_advanced_parameters">高级参数</string>
+    <string name="ui_openai_default_parameters">默认参数 JSON</string>
+    <string name="ui_openai_expanded">已展开</string>
+    <string name="ui_openai_collapsed">已收起</string>
+    <string name="ui_openai_parameters_invalid">高级参数必须是完整的 JSON 对象，请展开高级参数修正。</string>
+    <string name="ui_openai_reasoning_object_invalid">高级参数中的 reasoning 必须是对象，请展开高级参数修正。</string>
+    <string name="ui_openai_reasoning_conflict">reasoning.effort 与 reasoning_effort 不一致，请在高级参数中明确保留同一档位或移除其中一项。</string>
+    <string name="ui_openai_reasoning_invalid">推理档位须为非空文本，请展开高级参数修正。</string>
+    <string name="ui_openai_reasoning_unsupported">此模型不支持当前推理档位，请改选或关闭指定推理档位。</string>
+    <string name="ui_openai_model_invalid">模型 %1$s 尚未保存：%2$s</string>
+</resources>

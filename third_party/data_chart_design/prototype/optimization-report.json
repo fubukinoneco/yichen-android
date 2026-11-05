@@ -1,0 +1,41 @@
+{
+  "version": "0.2.0",
+  "fixtureSchemasPassed": 14,
+  "stubTests": "14 three-stage paths, idempotency, no-chart exit, unknown branch, missing semantics, partial retry; fake renderer is not image evidence",
+  "oldStageResponseBytes": [
+    68264,
+    38809,
+    37868
+  ],
+  "newStageResponseBytes": [
+    51744,
+    24085,
+    1841
+  ],
+  "reductionPercent": 46.412678262189445,
+  "realProtocol": [
+    {
+      "action": "navigate",
+      "status": "completed"
+    },
+    {
+      "action": "select",
+      "status": "completed"
+    },
+    {
+      "action": "submit",
+      "status": "completed"
+    }
+  ],
+  "realImages": [
+    {
+      "id": "pie",
+      "png": "outputs-v2\\real-mvpnwcx3\\pie.png",
+      "receipt": "outputs-v2\\real-mvpnwcx3\\pie.receipt.json"
+    }
+  ],
+  "providerCallsInsideToolkit": 0,
+  "actualCodexInferenceRequests": null,
+  "billedTokens": null,
+  "byteMeasurement": "UTF-8 compact business response JSON; byte reduction is not token measurement; fixture correctness remains a human review responsibility"
+}

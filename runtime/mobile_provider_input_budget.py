@@ -1,0 +1,136 @@
+"""Read-only estimates of the provider input after continuation restoration.
+
+Use the actual installed payload builders, without dispatching a request or
+changing model parameters. Keep the existing bytes/3 + 256 budgeting policy.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import math
+
+from core.beichen_hub.agent.messages import budget_request_context, estimate_request_tokens
+from core.llm_core.contracts import Operation
+from mobile_deepseek import MobileDeepSeekAdapter
+from mobile_minimax import MobileCompatibleReasoningAdapter
+from mobile_openai_adapter import MobileOpenAIAdapter
+from mobile_ollama import MobileOllamaAdapter
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderInputEstimate:
+    tokens: int
+    input_bytes: int
+
+
+def preview_provider_input(gateway, request):
+    """Return exact messages/tools for the Android continuation adapters.
+
+    Neither builder performs HTTP, creates receipts, consumes history, nor changes
+    the request. Authenticated continuation reads still run on each call; their
+    ordinary transient database diagnostics are not persistence or history writes.
+    Provenance errors intentionally fail closed before reservation.
+    """
+    if request.operation != Operation.CHAT or request.stream:
+        return None
+    core = getattr(gateway, "_core", None)
+    manager = getattr(core, "manager", None)
+    adapter = getattr(manager, "_adapters", {}).get(request.route.channel_id)
+    if type(adapter) is MobileDeepSeekAdapter:
+        payload = adapter._chat_payload(request, stream=False)
+    elif type(adapter) in {MobileCompatibleReasoningAdapter, MobileOpenAIAdapter} and adapter.api_variant == "openai_chat_completions":
+        payload = adapter._chat_completions_payload(request, stream=False)
+    elif type(adapter) is MobileOpenAIAdapter and adapter.api_variant == "responses":
+        payload = adapter._responses_payload(request)
+        return {"messages": payload["input"], "tools": payload.get("tools", [])}
+    elif type(adapter) is MobileOllamaAdapter:
+        payload = adapter._chat_payload(request, stream=False)
+    else:
+        return None
+    return {"messages": payload["messages"], "tools": payload.get("tools", [])}
+
+
+def estimate_provider_input(gateway, request):
+    payload = preview_provider_input(gateway, request)
+    if payload is None:
+        return None
+    size = len(json.dumps(payload, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8"))
+    return ProviderInputEstimate(tokens=math.ceil(size / 3) + 256, input_bytes=size)
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderInputBudget:
+    frozen: object
+    request: object
+    assembly_tokens: int
+    provider_input: ProviderInputEstimate | None
+    original_provider_tokens: int | None
+    compacted: bool = False
+
+    @property
+    def tokens(self):
+        return max(self.assembly_tokens, self.provider_input.tokens if self.provider_input else 0)
+
+
+def budget_provider_input(gateway, manager, frozen, build_request, config, *, formal_owner=None, context=None):
+    """Preview at most three whole-message views, without saving any snapshot.
+
+    Restored reasoning can overflow even when the ordinary DTO estimate fits.
+    Reuse the original whole-protocol compactor rather than shortening a thought.
+    Formal ownership remains authoritative for every proposed discarded group.
+    """
+    def preview(projected):
+        assembly = manager.assemble_frozen(projected, persist_snapshot=False)
+        request = build_request(assembly)
+        provider = estimate_provider_input(gateway, request)
+        return ProviderInputBudget(projected, request,
+            estimate_request_tokens(assembly.messages, assembly.snapshot.capability_catalog.tools),
+            provider, provider.tokens if provider else None)
+
+    initial = preview(frozen)
+    best = initial
+    if initial.provider_input is None or initial.tokens <= config.max_context_tokens:
+        return best
+    transcript = [*frozen.prior_messages, *frozen.continuation_messages]
+    overhead = max(0, initial.provider_input.tokens - initial.assembly_tokens)
+    pressure_limits = (max(1, config.max_context_tokens - overhead), 1)
+    previous = frozen
+    # One pressure candidate and one minimal suffix bound the extra provider
+    # reads. The original compactor always retains the newest complete group.
+    for limit in pressure_limits:
+        budget = budget_request_context(fixed_messages=frozen.fixed_messages,
+            transcript=transcript, tools=frozen.capability_catalog.tools,
+            max_context_tokens=limit, reserved_output_tokens=config.reserved_output_tokens,
+            max_transcript_bytes=config.max_transcript_bytes,
+            target_ratio=config.compaction_target_ratio)
+        if not budget.compaction.removed_messages:
+            continue
+        if formal_owner is None:
+            marker, *suffix = budget.compaction.messages
+            retained_prior = max(0, len(frozen.prior_messages) - budget.compaction.removed_messages)
+            # The current fixed user message separates prior and continuation
+            # history. Retained prior groups must stay before that message.
+            prior = [marker, *suffix[:retained_prior]] if retained_prior else []
+            continuation = suffix[retained_prior:] if retained_prior else [marker, *suffix]
+            projected = manager.bind_compacted_history(frozen, prior, continuation)
+        else:
+            projected = formal_owner.bind_budgeted_history(context, frozen, budget, manager)
+        if projected is frozen:
+            continue
+        retained = [*projected.prior_messages, *projected.continuation_messages]
+        projected = manager.trim_context_to_fit(projected,
+            lambda messages: estimate_request_tokens([*messages, *retained],
+                projected.capability_catalog.tools) <= config.max_context_tokens)
+        if (projected.fixed_messages == previous.fixed_messages
+                and projected.prior_messages == previous.prior_messages
+                and projected.continuation_messages == previous.continuation_messages):
+            continue
+        previous = projected
+        candidate = preview(projected)
+        if candidate.tokens < best.tokens:
+            best = ProviderInputBudget(candidate.frozen, candidate.request, candidate.assembly_tokens,
+                candidate.provider_input, initial.provider_input.tokens, compacted=True)
+        if best.tokens <= config.max_context_tokens:
+            break
+    return best

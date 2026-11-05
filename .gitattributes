@@ -1,0 +1,25 @@
+* text=auto
+# Preserve byte-pinned packaged resources and source snapshots on every platform.
+app/src/main/assets/** -text
+runtime/** -text
+vendor/** -text
+upstream_workbench/** -text
+components/** -text
+native/** -text
+third_party/** -text
+wheels/** -text
+*.aar binary
+*.whl binary
+*.so binary
+*.png binary
+*.webp binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.fst binary
+*.wav binary

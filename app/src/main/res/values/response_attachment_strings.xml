@@ -1,0 +1,11 @@
+<resources>
+    <string name="ui_response_attachment_save_as">另存为</string>
+    <string name="ui_response_attachment_size_unknown">大小未确认</string>
+    <string name="ui_response_attachment_reference_unavailable">附件引用不可用</string>
+    <string name="ui_response_attachment_unavailable">附件无法读取或另存，请确认当前身份及原文件是否可用</string>
+    <string name="ui_response_attachment_busy">附件另存正在进行</string>
+    <string name="ui_response_attachment_saved">附件已另存</string>
+    <string name="ui_response_attachment_partial">另存未完成，目标可能有部分内容</string>
+    <string name="ui_response_attachment_destination_rejected">目标不是已确认的空新文件，未写入</string>
+    <string name="ui_response_attachment_source_missing">原附件文件已不可用，未写入目标</string>
+</resources>

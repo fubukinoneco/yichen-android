@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_runtime_diagnostics">运行诊断</string>
+    <string name="ui_setup_model">设置模型</string>
+    <string name="ui_runtime_diagnostics_wait">暂无法读取故障状态，请收起后重试。</string>
+    <string name="ui_runtime_identity_diagnostic_format">原生身份：authenticated=%1$s，state=%2$s，generation=%3$s</string>
+    <string name="ui_runtime_projection_diagnostic_format">界面投影：unknown=%1$s，identityBusy=%2$s，checking=%3$s，generation=%4$s，foreground=%5$s，closing=%6$s</string>
+    <string name="ui_runtime_owner_diagnostic_format">原运行实例：present=%1$s，localOnly=%2$s，lifecycle=%3$s，cleanupUnknown=%4$s，closeFailed=%5$s</string>
+    <string name="ui_runtime_start_diagnostic_format">原启动失败：event=%1$s，component=%2$s，exceptionType=%3$s，code=%4$s，before=%5$s，after=%6$s</string>
+    <string name="ui_runtime_cause_diagnostic_format">启动原因 %1$d：exceptionType=%2$s，code=%3$s</string>
+    <string name="ui_runtime_cleanup_diagnostic_format">首次清理失败：event=%1$s，component=%2$s，exceptionType=%3$s，code=%4$s，before=%5$s，after=%6$s</string>
+</resources>

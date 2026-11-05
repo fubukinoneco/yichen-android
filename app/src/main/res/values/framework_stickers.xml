@@ -1,0 +1,18 @@
+<resources>
+    <string name="ui_sticker_library">对话用表情库</string>
+    <string name="ui_sticker_library_title">对话用表情库</string>
+    <string name="ui_sticker_library_summary">非北辰中枢用</string>
+    <string name="ui_sticker_panel">表情</string>
+    <string name="ui_sticker_search">搜索标签</string>
+    <string name="ui_sticker_empty">没有匹配的表情</string>
+    <string name="ui_sticker_unavailable">对话表情暂不可用</string>
+    <string name="ui_sticker_tags_invalid">标签不能为空，每个最多32字，最多64个</string>
+    <string name="ui_sticker_edit_tags">编辑标签</string>
+    <string name="ui_sticker_meaning_tags">含义标签</string>
+    <string name="ui_sticker_choose_image">选择图片</string>
+    <string name="ui_sticker_image_required">请选择图片</string>
+    <string name="ui_sticker_actions">表情操作</string>
+    <string name="ui_sticker_delete_confirm">删除这张对话表情？</string>
+    <string name="ui_sticker_sending">正在发送表情</string>
+    <string name="ui_sticker_send_unknown">发送结果待确认，未自动重发</string>
+</resources>

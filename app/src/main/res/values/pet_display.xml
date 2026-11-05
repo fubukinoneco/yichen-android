@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_pet_display_mode">显示范围</string>
+    <string name="ui_pet_display_in_app">仅软件内</string>
+    <string name="ui_pet_display_outside_app">仅非软件页面</string>
+    <string name="ui_pet_display_both">软件内外</string>
+    <string name="ui_pet_power_mode">运行模式</string>
+    <string name="ui_pet_power_performance">性能</string>
+    <string name="ui_pet_power_saver">省电</string>
+    <string name="ui_pet_power_still">静止</string>
+    <string name="ui_pet_overlay_permission">允许悬浮显示</string>
+    <string name="ui_pet_overlay_required">软件外桌宠需要悬浮显示权限。</string>
+    <string name="ui_pet_overlay_unavailable">无法打开悬浮权限设置。</string>
+    <string name="ui_pet_display_unavailable">桌宠显示设置不可读，原设置已保留。</string>
+</resources>

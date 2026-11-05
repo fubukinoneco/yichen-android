@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_social_directory_title">社会关系库</string>
+    <string name="ui_social_directory_summary">人物、组织与关系</string>
+</resources>

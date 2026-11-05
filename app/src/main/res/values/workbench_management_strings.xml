@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_workbench_diagnostics">诊断</string>
+    <string name="ui_workbench_diagnostic_view">诊断视图</string>
+    <string name="ui_workbench_command_catalog">管理命令目录</string>
+    <string name="ui_workbench_catalog_revision">目录版本</string>
+    <string name="ui_workbench_command_mode">操作类型</string>
+    <string name="ui_workbench_command_risk">原风险等级</string>
+    <string name="ui_workbench_command_boundary">原生效边界</string>
+    <string name="ui_workbench_command_available">手机入口</string>
+    <string name="ui_workbench_mobile_available">已接入</string>
+    <string name="ui_workbench_mobile_unavailable">未开放</string>
+    <string name="ui_workbench_command_unknown">管理命令结果未确认，当前认证会话的变更已暂停。
+操作：%1$s
+任务：%2$s
+请求：%3$s</string>
+    <string name="ui_workbench_fuse_task">紧急熔断任务</string>
+    <string name="ui_workbench_fuse_confirmation">熔断此任务的后续工作预算并发出取消。已经发生或结果未知的外部效果不会被撤销，在途物理调用仍需退出。仅操作当前执行引用。请输入原因。</string>
+    <string name="ui_workbench_fuse_receipt">原熔断回执：%1$s</string>
+    <string name="ui_workbench_read_task_diagnostics">刷新任务诊断</string>
+    <string name="ui_workbench_read_errors">读取任务错误摘要</string>
+    <string name="ui_workbench_phase">当前阶段</string>
+    <string name="ui_workbench_generation">执行代数</string>
+    <string name="ui_workbench_cancel_requested">取消已请求</string>
+    <string name="ui_workbench_fused">预算已熔断</string>
+    <string name="ui_workbench_consultation">咨询仍开放</string>
+    <string name="ui_workbench_child_assignments">实际子任务数</string>
+    <string name="ui_workbench_child_results">实际子任务结果数</string>
+    <string name="ui_workbench_no_errors">当前摘要未返回错误</string>
+    <string name="ui_workbench_error_retryable">原错误可重试标记</string>
+    <string name="ui_workbench_errors_bounded">已达到本次50条上限，原端口不提供此视图的分页游标。</string>
+    <string name="ui_workbench_timing">有界计时诊断</string>
+    <string name="ui_workbench_timing_state">计时采集状态</string>
+    <string name="ui_workbench_no_capture">当前没有计时投影</string>
+    <string name="ui_workbench_capture_started">计时开始</string>
+    <string name="ui_workbench_worker_ms">工作线程耗时（毫秒）</string>
+    <string name="ui_workbench_worker_cpu_ms">工作线程CPU时间（毫秒）</string>
+    <string name="ui_workbench_provider_ms">模型提交与等待（毫秒）</string>
+    <string name="ui_workbench_capture_window">采集窗口（毫秒）</string>
+    <string name="ui_workbench_capture_next">为下一任务准备计时</string>
+    <string name="ui_workbench_capture_task">采集当前任务计时</string>
+    <string name="ui_workbench_capture_confirmation">启用一次有界、内存内的原计时采集，不提交新任务、不调用模型、不采集调用栈。回执busy表示未准备成功。是否执行？</string>
+    <string name="ui_workbench_capture_receipt">原计时准备回执：%1$s</string>
+    <string name="ui_workbench_invalid_capture_window">采集窗口必须为1至1800000毫秒：%1$s</string>
+    <string name="ui_workbench_maintenance_scope_confirmation">检查整个工作台的原7天保留期，包含当前列表以外、所有来源的历史。
+当前未终结：%1$d；终结：%2$d；未确认投递：%3$d。
+超过原期限的已退休历史和未ACK报告可能删除；普通用户文档不删除。在途任务与未结外部责任按原规则保护，不强制释放。原端口没有逐项候选预览，检查后也不能宣称已清空。是否执行一次检查？</string>
+</resources>

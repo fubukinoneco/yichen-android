@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionCode="1" android:versionName="test-only">
+    <queries>
+        <package android:name="com.yichen.android" />
+    </queries>
+    <permission android:name="com.yichen.android.test.permission.SHARE_FIXTURES" android:protectionLevel="signature" />
+    <application>
+        <provider android:name="com.yichen.android.ShareFileFixtureProvider"
+            android:authorities="com.yichen.synthetic.sharefiles" android:exported="true"
+            android:grantUriPermissions="true" android:readPermission="com.yichen.android.test.permission.SHARE_FIXTURES"
+            android:process=":share_files" />
+        <activity android:name="com.yichen.android.ShareFileFixtureActivity" android:exported="true"
+            android:excludeFromRecents="true" android:process=":share_files"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name="com.yichen.android.PhoneUiFixtureActivity" android:exported="true" android:launchMode="singleTask"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
+    <!-- AGP assigns the configured default runner to the first instrumentation entry. -->
+    <instrumentation
+        android:name="com.yichen.android.HarnessSmokeInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.MediaTypeRegressionInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.UiReleaseValidationInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.MultimediaNativeValidationInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.PdiSimulatedCommunicationsInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.UpgradeRetentionInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.ChatMediaMaintenanceInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.ChartRendererInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.PhoneFeedbackInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.PhoneOperationLiveInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.QuickWindowMaintenanceInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation
+        android:name="com.yichen.android.MaintenanceRegisteredInstrumentation"
+        android:targetPackage="com.yichen.android"
+        android:targetProcesses="com.yichen.android"
+        android:functionalTest="true"
+        android:handleProfiling="false" />
+    <instrumentation android:name="com.yichen.android.ShareFileIngressInstrumentation"
+        android:targetPackage="com.yichen.android" android:targetProcesses="com.yichen.android"
+        android:functionalTest="true" android:handleProfiling="false" />
+    <instrumentation android:name="com.yichen.android.AttachmentSendReopenInstrumentation"
+        android:targetPackage="com.yichen.android" android:targetProcesses="com.yichen.android"
+        android:functionalTest="true" android:handleProfiling="false" />
+</manifest>

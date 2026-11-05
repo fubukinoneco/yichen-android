@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_all_files_access">所有文件访问</string>
+    <string name="ui_all_files_access_enabled">系统已允许共享存储访问</string>
+    <string name="ui_all_files_access_disabled">未开启，继续使用已授权的 AI 文件夹</string>
+    <string name="ui_all_files_access_unavailable">此系统未提供可用的所有文件访问设置，继续使用已授权的 AI 文件夹</string>
+    <string name="ui_all_files_access_notice">默认关闭，由你在 Android 系统设置中决定。开启后，北辰原有文件工具可按任务访问系统允许的共享存储；不读取其他应用的私有目录，不自动扫描或收集，不新增任意覆盖或删除权限。日志仍保存到原 AI 文件夹。</string>
+</resources>

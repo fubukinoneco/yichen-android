@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_schedule_exact_title">精确定时唤醒</string>
+    <string name="ui_schedule_exact_required">未授权</string>
+    <string name="ui_schedule_exact_granted">已授权</string>
+    <string name="ui_schedule_exact_open">定时唤醒授权</string>
+    <string name="ui_schedule_notification_open">通知授权</string>
+</resources>

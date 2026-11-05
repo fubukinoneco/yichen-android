@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_system_confirmation">系统确认 · 需要你处理</string>
+    <string name="status_tool_skipped">本批未执行</string>
+</resources>

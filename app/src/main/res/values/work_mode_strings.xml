@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_work_mode_default">默认</string>
+    <string name="ui_work_mode_auto">默认（模型自主）</string>
+    <string name="ui_work_mode_default_current">默认 · %1$s</string>
+    <string name="ui_work_mode_number">状态 %1$s</string>
+    <string name="ui_work_mode_select">工作状态：%1$s</string>
+    <string name="ui_work_mode_unavailable">解锁身份后读取工作状态</string>
+</resources>

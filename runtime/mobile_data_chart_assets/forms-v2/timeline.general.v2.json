@@ -1,0 +1,15 @@
+{
+  "id": "timeline.general.v2",
+  "name": "时间线",
+  "notationScope": "通用时间线，没有宣称统一国际图形标准；当前工具为时间点事件。",
+  "semanticFields": {
+    "time": "时间基准、时区、历法与精度？当前分支需明确可解析的时间点。",
+    "evidence": "计划/实录/模拟及来源、未知范围？时间先后不能证明因果。"
+  },
+  "dataContract": [
+    "meta:{timezone,evidence}，evidence=illustrative或原生支持的证据类型",
+    "events:[{id,at,title,lane?,detail?}]，at为带时区ISO时间；lanes?:[{id,label}]；只有年份等低精度资料应退出本分支而非补造日期"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": []
+}

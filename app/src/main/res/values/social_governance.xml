@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_social_title">社会分组</string>
+    <string name="ui_social_summary">权限组、人物分组与核心管理员</string>
+    <string name="ui_social_groups">权限组</string>
+    <string name="ui_social_people">人物分组</string>
+    <string name="ui_social_admins">核心管理员</string>
+    <string name="ui_social_refresh">刷新</string>
+    <string name="ui_social_create">新建权限组</string>
+    <string name="ui_social_edit">编辑权限组</string>
+    <string name="ui_social_delete">删除权限组</string>
+    <string name="ui_social_assign">更改分组</string>
+    <string name="ui_social_name">名称</string>
+    <string name="ui_social_prompt">分组提示</string>
+    <string name="ui_social_permissions">硬权限</string>
+    <string name="ui_social_password">本机核心密码</string>
+    <string name="ui_social_save">保存</string>
+    <string name="ui_social_confirm_delete">删除“%1$s”？现有普通成员将归入陌生人组。</string>
+    <string name="ui_social_loading">读取中</string>
+    <string name="ui_social_ready">治理修订 %1$s</string>
+    <string name="ui_social_disconnected">未登录</string>
+    <string name="ui_social_empty">暂无记录</string>
+    <string name="ui_social_failure">操作未完成：%1$s</string>
+    <string name="ui_social_unknown">提交结果未确认：%1$s</string>
+    <string name="ui_social_page">%1$s–%2$s / %3$s</string>
+    <string name="ui_social_previous">上一页</string>
+    <string name="ui_social_next">下一页</string>
+    <string name="ui_social_protected">受保护成员</string>
+    <string name="ui_social_revision">版本 %1$s</string>
+    <string name="ui_social_credential">%1$s · 凭据 %2$s</string>
+    <string name="ui_social_no_permissions">无硬权限</string>
+    <string name="ui_social_permission_group_policy">权限组管理</string>
+    <string name="ui_social_permission_group_membership">人物分组</string>
+    <string name="ui_social_permission_connector">连接器管理</string>
+    <string name="ui_social_permission_restricted">受限数据访问</string>
+    <string name="ui_social_permission_automation">自动化管理</string>
+    <string name="ui_social_permission_workspace">工作区写入</string>
+    <string name="ui_social_permission_process">进程控制</string>
+    <string name="ui_social_permission_publish">对外发布</string>
+    <string name="ui_social_permission_thread">跨会话控制</string>
+    <string name="ui_social_permission_maintenance">系统维护</string>
+    <string name="ui_social_permission_settings">系统设置</string>
+</resources>

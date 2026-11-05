@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_wake_audio_add">添加录音</string>
+    <string name="ui_wake_audio_remove">删除录音</string>
+    <string name="ui_wake_audio_remove_confirm">删除“%1$s”？正在选用的录音删除后将恢复内置提示音。</string>
+    <string name="ui_wake_audio_file">已选音频</string>
+    <string name="ui_wake_audio_ready"></string>
+    <string name="ui_wake_audio_unavailable">当前身份暂不可用，未更改提示音。</string>
+    <string name="ui_wake_audio_importing">正在导入音频…</string>
+    <string name="ui_wake_audio_imported">已添加并选用录音。</string>
+    <string name="ui_wake_audio_invalid">音频为空、包含视频或当前手机无法播放；原提示音未更改。</string>
+    <string name="ui_wake_audio_file_limit">时长不限，单个文件最多 256 MiB；原提示音未更改。</string>
+    <string name="ui_wake_audio_space_failed">手机剩余空间不足，导入未完成；原提示音未更改。</string>
+    <string name="ui_wake_audio_import_failed">音频读取或导入失败，请检查文件；原提示音未更改。</string>
+    <string name="ui_wake_audio_catalog_failed">提示音记录无法读取或保存结果未确认，请重新读取，勿重复提交。</string>
+    <string name="ui_wake_audio_play_failed">提示音未完整播放，未开始语音识别；请检查音频后重新开启唤醒。</string>
+    <string name="ui_wake_silence_label">静音结束等待（秒）</string>
+    <string name="ui_wake_silence_save">保存静音等待</string>
+    <string name="ui_wake_silence_invalid">请输入 0.5 到 30 秒的有限数值，未保存。</string>
+    <string name="ui_wake_silence_saved">静音等待已保存。</string>
+    <string name="ui_wake_silence_record_failed">静音等待记录无法读取或保存结果未确认，请重新读取，勿重复提交。</string>
+    <string name="ui_wake_capture_resource_note">连续录音超过 3 分钟将取消，不发送截取内容。</string>
+    <string name="ui_wake_capture_resource_failed">录音达到 3 分钟资源上限，已取消，未识别或发送截取内容。</string>
+</resources>

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_ollama_endpoint_example">Ollama 原生接口示例：http://127.0.0.1:11434/api\n连接电脑时请将 127.0.0.1 改为电脑的局域网 IP；127.0.0.1 指当前设备。</string>
+</resources>

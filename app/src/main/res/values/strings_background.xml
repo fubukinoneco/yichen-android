@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="background_wake_channel">语音唤醒</string>
+    <string name="background_wake_title">语音唤醒已开启</string>
+    <string name="background_wake_listening">正在聆听唤醒词</string>
+    <string name="background_wake_acknowledging">已唤醒，提示音后请说话</string>
+    <string name="background_wake_capturing">正在录音，说完后稍停即可发送</string>
+    <string name="background_wake_transcribing">正在转录语音</string>
+    <string name="background_wake_awaiting_response">等待北辰回复</string>
+    <string name="background_wake_paused">聆听已暂停</string>
+    <string name="background_stop">停止</string>
+    <string name="background_task_channel">活跃任务</string>
+    <string name="background_task_title">任务正在执行</string>
+    <string name="background_task_count">活跃任务：%1$d</string>
+</resources>

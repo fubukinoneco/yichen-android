@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_notebook_read_title">笔记表</string>
+    <string name="ui_notebook_read_field">主动笔记区段</string>
+    <string name="ui_notebook_read_disconnected">当前连接不可读取笔记表</string>
+    <string name="ui_notebook_read_loading">正在读取笔记表</string>
+    <string name="ui_notebook_read_ready">当前主动笔记 · 已提交</string>
+    <string name="ui_notebook_read_failure">笔记表操作未完成：%1$s</string>
+    <string name="ui_notebook_read_invalid">笔记表回读无效</string>
+    <string name="ui_notebook_read_reason">情绪原因</string>
+    <string name="ui_notebook_read_revision">修订：%1$d</string>
+    <string name="ui_notebook_read_author">修改者：%1$s</string>
+    <string name="ui_notebook_read_time">修改时间：%1$s</string>
+    <string name="ui_notebook_read_expression">表达范围：%1$s</string>
+    <string name="ui_notebook_read_prompt">笔记表当前内容</string>
+    <string name="ui_notebook_edit_draft">人工草稿</string>
+    <string name="ui_notebook_edit_save">保存当前区段</string>
+    <string name="ui_notebook_edit_reconcile">采用当前修订</string>
+    <string name="ui_notebook_edit_discard">放弃当前草稿</string>
+    <string name="ui_notebook_edit_reconcile_confirm">采用已回读的当前修订，保留此区段草稿？</string>
+    <string name="ui_notebook_edit_discard_confirm">放弃此区段未保存草稿？</string>
+    <string name="ui_notebook_edit_dirty">未保存 · 基线修订 %1$d</string>
+    <string name="ui_notebook_edit_committed">已提交 · 修订 %1$d</string>
+    <string name="ui_notebook_edit_conflict">修订冲突 · 原基线 %1$d · 需回读并确认</string>
+    <string name="ui_notebook_edit_unknown">保存结果未知 · 原基线 %1$d · 需回读并确认</string>
+    <string name="ui_notebook_edit_saving">正在受保护地保存当前区段</string>
+    <string name="ui_notebook_edit_write_unknown">Notebook 保存结果未知；未重发</string>
+</resources>

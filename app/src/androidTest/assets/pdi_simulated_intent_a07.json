@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "round_id": "a07-simulated-transport",
+  "state": "prepared_not_sent",
+  "evidence_class": "SIMULATED_MODEL_REAL_AUTHENTICATED_TRANSPORT",
+  "real_model_provider_calls_allowed": false,
+  "original_harness_budgets_and_trigger_unchanged": true,
+  "prefix": "PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A",
+  "windows_build_id": "4d26b6cfd54a873daaf65ca1ba979e3aa70e2ac64aeed71af1223e232159bd02",
+  "android_release_apk_sha256": "4a7aedca435799c4fa89a200579f0c6e14c1b98e2c4ec086c052bc753bcc6d20",
+  "host": {
+    "person_id": "65ba2d9386b5023d0aea42aace11aaa3476879863276b69587406cf0cb5bc8af",
+    "device_id": "99124cf90b2f53943c47b6441888873e",
+    "workspace_id": "f5ceff6238e211eefd83b10133c1b755"
+  },
+  "phone": {
+    "device_id": "125439c7e340d742cb57ff3ea23b0bf1",
+    "workspace_id": "1d06ef647ec9f071b936c5cc4a28b25e"
+  },
+  "cases": {
+    "win_to_phone_private": {
+      "scene": "private",
+      "nonce": "PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-WIN-TO-PHONE-PRIVATE-D7A26B9348B7E345",
+      "expected_reply": "ACK PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-WIN-TO-PHONE-PRIVATE-D7A26B9348B7E345",
+      "input_source": "windows_human",
+      "allowed_reply_sources": ["phone"]
+    },
+    "phone_to_win_private": {
+      "scene": "private",
+      "nonce": "PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-PHONE-TO-WIN-PRIVATE-B649512829FD8E8A",
+      "expected_reply": "ACK PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-PHONE-TO-WIN-PRIVATE-B649512829FD8E8A",
+      "input_source": "phone_human",
+      "allowed_reply_sources": ["windows"]
+    },
+    "public": {
+      "scene": "public",
+      "nonce": "PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-PUBLIC-EF09A71251F57C74",
+      "expected_reply": "ACK PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-PUBLIC-EF09A71251F57C74",
+      "input_source": "windows_human",
+      "allowed_reply_sources": ["windows", "phone"]
+    },
+    "group": {
+      "scene": "group",
+      "nonce": "PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-GROUP-BC0AE709979687D4",
+      "expected_reply": "ACK PDI-ANDROID-CDC2801D5878231D-SIMULATED-E0E95ECB12B49D3A-GROUP-BC0AE709979687D4",
+      "input_source": "windows_human",
+      "allowed_reply_sources": ["windows", "phone"]
+    }
+  },
+  "boundaries": {
+    "not_real_model_quality_or_supplier_acceptance": true,
+    "no_authentication_permission_or_receipt_bypass": true,
+    "no_direct_sql_message_insertion": true,
+    "old_failed_inputs_outputs_and_claims_preserved": true,
+    "test_instrumentation_not_in_formal_release": true,
+    "no_sending_before_both_endpoint_readiness": true
+  }
+}

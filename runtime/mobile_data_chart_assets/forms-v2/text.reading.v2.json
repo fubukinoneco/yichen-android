@@ -1,0 +1,21 @@
+{
+  "id": "text.reading.v2",
+  "name": "文本作图 / 标准阅读稿",
+  "notationScope": "白底、紧凑标题/概述/编号章节/正文与要点的标准阅读稿。仅排版已完成稿件，不再次总结。",
+  "semanticFields": {
+    "explicit_need": "用户明确需要图片阅读稿的依据？默认仍直接文字，不自动转图。",
+    "fidelity": "标题、概述、各章论述与总结均已成稿；不增删/润色，不补不存在的栏目；原文段落按原顺序各引用一次。",
+    "locators": "音视频使用可回查真实时间kind=time；文章使用可验证原文段落号/范围kind=paragraph。source_ref是什么？无定位证据则不显示，不伪造时间。"
+  },
+  "dataContract": [
+    "document:{paragraphs:[{id,text,locator?}]}为已整理原稿的有序原样纯文字；强调用role，不解释Markdown符号。locator:{kind:time|paragraph,start,end,source_ref}来自可回查材料，不由渲染器估计。",
+    "locator_kind=time|paragraph；time的start/end为真实秒数>=0，paragraph为原文段落正整数编号/范围；end>=start，全稿定位种类一致。",
+    "可选title_ref、overview_refs:[id]；sections:[{id,title_ref?,paragraphs:[{ref,role?}],locator_ref?}]；可选conclusion_refs:[id]和footer_refs:[id]。不存在的标题/概述/总结不填。",
+    "正文遍历顺序：title_ref→overview_refs→sections逐章title_ref及paragraphs→conclusion_refs→footer_refs；须与document段落ID完全一致，恰好一次，无遗漏/重复/改序。",
+    "role=body|bullet|emphasis|subheading|note；locator_ref只引用本章已有定位的段落，显示真实时间或第N段/范围；显示位置不能倒退。没有证据省略，不补造时间。",
+    "固定宽960，正文24像素、标题38像素，白底紧凑连续排版；先测完整长图，<=12000高度且<=8000000像素则一张，不按章节数预分页。",
+    "确实超过尺寸/像素预算才自然段续页至两张；章标题和首段不分开，单段不裁切。文件每张<=8MiB；两张仍超限明确失败，保留文本并询问更多页或研究阶段另成短稿。"
+  ],
+  "commonDataRule": "登记prototype/purpose/source/limits不自动追加到正文；需要显示的来源/限制已在document稿件中。生成不发送、不自动保存，不加入第三页或子图。",
+  "sources": []
+}

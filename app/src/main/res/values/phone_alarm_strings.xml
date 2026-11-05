@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_phone_alarm_title">手机闹铃</string>
+    <string name="ui_phone_alarm_permission_hint">无需额外开启无障碍或精确闹钟权限。北辰核心资格关闭时，可由当前核心管理员逐次确认设置闹铃。</string>
+    <string name="ui_phone_alarm_open_clock">打开闹钟</string>
+    <string name="ui_phone_alarm_clock_settings">闹钟应用设置</string>
+    <string name="ui_phone_alarm_clock_settings_hint">请检查闹钟应用是否已启用，再返回重试。</string>
+    <string name="ui_phone_alarm_clock_missing">没有可用的闹钟入口，请安装或启用支持系统闹铃的应用。</string>
+    <string name="ui_phone_alarm_reinstall">当前安装缺少系统闹铃权限，请使用正式更新包覆盖安装。</string>
+    <string name="ui_phone_alarm_foreground">请在易辰前台操作，并保持当前身份已登录。</string>
+    <string name="ui_phone_alarm_check_clock">请到闹钟应用核实结果，不要重复提交未知的设置请求。</string>
+    <string name="ui_phone_alarm_list_unavailable">钟表应用未提供闹铃列表入口，请手动打开钟表检查。</string>
+    <string name="ui_phone_alarm_guidance_unavailable">当前无法打开引导，请确认身份已登录；设置闹铃需要原手机操作资格。</string>
+</resources>

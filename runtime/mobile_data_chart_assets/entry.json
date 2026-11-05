@@ -1,0 +1,345 @@
+{
+  "name": "数据图表设计",
+  "version": "0.2.2",
+  "protocol_id": "prototype.data_chart.design",
+  "description": "数据图表设计：按需生成数据图、流程图、文本图与独立标准表格。文本通常直接回复，仅明确需要文字转图、图片总结或长图阅读稿时使用文本作图；不默认将普通回答变成图片。允许退出不画图。",
+  "rules": [
+    "先有可独立成立的自然语言原型，图不代替理由与讲解。",
+    "先判断不用图是否更好，再判断一张图是否足够。多图须有单图不足与逐对解释任务差异；可共享事实。",
+    "全部有效二三级叶子在导航一次列全，不逐层检索。未知分支拒绝，不猜测。",
+    "只加载所选登记表；第三步提交后固定工具直接出图，不回显整表或脚本源码。",
+    "文本正文是已整理定稿；只引用原段落排版，不摘要、润色、增删或补造标题、总结、来源和时间。文本通常直接回复，明确需要图片才作图。",
+    "文本与标准表格优先一张自然长图；在既有可读字号、尺寸、像素和文件预算内放不下才分为两张。仍超限明确失败，不截文、不暗中缩字、不预授权第三张。",
+    "标准阅读稿沿原文脉络定位：音视频用真实时间kind=time，文章用可验证原文段落kind=paragraph；没有证据不伪造时间。生成不发送、不自动保存。"
+  ],
+  "registration": {
+    "id": "选择时的实例ID；branch/type由工具沿用，不必重填",
+    "title": "标题",
+    "note_id": "笔记编号",
+    "note_version": "正整数版本",
+    "audience": "读者",
+    "question": "要解释的问题",
+    "prototype": "可以独立成立的完整讲解，保留理由、条件与未知",
+    "object": "图中对象；多图选型时已填则不用重复",
+    "angle": "解释角度；已填则沿用",
+    "purpose": "具体理解增益；已填则沿用",
+    "source": "来源及实录/计划/模拟身份",
+    "limits": "图不能证明什么",
+    "semantics": "按所选表单回答专属语义问题",
+    "data": "按所选紧凑字段契约填写；不得提供脚本"
+  },
+  "navigation": [
+    {
+      "id": "text.custom.v2",
+      "type": "text_custom",
+      "name": "文本作图 / 自定义结构",
+      "path": ["text", "custom"],
+      "use": "明确需要文字转图时，一次提交全稿文本块位置、尺寸、阅读顺序和样式角色；自由分配版面，不限固定模板。",
+      "avoid": "普通文本回答不自动转图。不改正文、不嵌图、不复合/嵌套子图；越界、重叠、文字溢出集中反馈。",
+      "form": "forms-v2/text.custom.v2.json"
+    },
+    {
+      "id": "text.reading.v2",
+      "type": "text_reading",
+      "name": "文本作图 / 标准阅读稿",
+      "path": ["text", "reading"],
+      "use": "将已整理的音视频阅读稿或文章按概述、编号章节与完整论述紧凑排成白底长图；有真实时间则时间定位，文章用原段落定位。",
+      "avoid": "不是另一轮总结。不凭空补标题/概述/总结；不伪造时间，优先一张，仅实际超限才两张，仍超限明确退回文本。",
+      "form": "forms-v2/text.reading.v2.json"
+    },
+    {
+      "id": "table.general.v2",
+      "type": "table",
+      "name": "标准表格",
+      "path": ["table", "general"],
+      "use": "独立结构化表格图片，保留表头、精确单元格、列宽、对齐、换行、单位与注释；超长仅整行续页并保留表头。",
+      "avoid": "不属于文本作图，不补数据，不把空值当零；不是电子表格编辑器，不嵌套图像或裁切单元格。",
+      "form": "forms-v2/table.general.v2.json"
+    },
+    {
+      "id": "architecture.general.v2",
+      "type": "architecture",
+      "name": "架构图",
+      "path": [
+        "architecture",
+        "general"
+      ],
+      "use": "看系统组成、职责、边界与依赖；先选抽象层级。",
+      "avoid": "不把论证支持图冒充系统架构；不混杂多个缩放层级。",
+      "form": "forms-v2/architecture.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "workflow.general.v2",
+      "type": "workflow",
+      "name": "流程图",
+      "path": [
+        "workflow",
+        "general"
+      ],
+      "use": "说明步骤的控制顺序、判断、循环或责任；线性流程也适用。",
+      "avoid": "不拿步骤先后证明因果；只追踪数据材料时用数据流图。",
+      "form": "forms-v2/workflow.general.v2.json",
+      "nativeSchemaVersion": 2
+    },
+    {
+      "id": "sequence.general.v2",
+      "type": "sequence",
+      "name": "时序图",
+      "path": [
+        "sequence",
+        "general"
+      ],
+      "use": "说明参与者之间的消息顺序，可用于设计场景或实际记录。",
+      "avoid": "独白或不涉及交互的步骤不用；垂直距离不默认等于持续时间。",
+      "form": "forms-v2/sequence.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "dataflow.general.v2",
+      "type": "dataflow",
+      "name": "数据流图",
+      "path": [
+        "dataflow",
+        "general"
+      ],
+      "use": "追踪系统内外数据的来源、处理、存储与去向。",
+      "avoid": "不把控制条件当数据流；不让处理节点无输入地产生资料。",
+      "form": "forms-v2/dataflow.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "lifecycle.general.v2",
+      "type": "lifecycle",
+      "name": "生命周期／状态图",
+      "path": [
+        "lifecycle",
+        "general"
+      ],
+      "use": "追踪同一个对象的状态、转换条件、等待、回退与终止。",
+      "avoid": "只有活动清单或对象不断变化时不用；阶段图不自动等于UML状态机。",
+      "form": "forms-v2/lifecycle.general.v2.json",
+      "nativeSchemaVersion": 3
+    },
+    {
+      "id": "erd.general.v2",
+      "type": "erd",
+      "name": "实体关系图",
+      "path": [
+        "erd",
+        "general"
+      ],
+      "use": "说明实体类型、属性和关联的基数、可选性；先选建模层级。",
+      "avoid": "不要把数据库记录模型当现实世界的完整分类。",
+      "form": "forms-v2/erd.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "class.general.v2",
+      "type": "class",
+      "name": "类图",
+      "path": [
+        "class",
+        "general"
+      ],
+      "use": "说明类型的属性、操作及泛化、实现、关联等结构关系。",
+      "avoid": "概念比较优先文字或比较表；接口实现不是抽象类继承的同义词。",
+      "form": "forms-v2/class.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "tree.general.v2",
+      "type": "tree",
+      "name": "树图",
+      "path": [
+        "tree",
+        "general"
+      ],
+      "use": "表达一个根下的单父节点无环层级：包含、分类或组织关系。",
+      "avoid": "真实多重归属、交叉依赖或支持反驳关系不适合硬塞进树。",
+      "form": "forms-v2/tree.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "timeline.general.v2",
+      "type": "timeline",
+      "name": "时间线",
+      "path": [
+        "timeline",
+        "general"
+      ],
+      "use": "按时间定位事件并比较顺序、间隔或泳道对应。",
+      "avoid": "只有步骤顺序无时间事实时用流程；未知月日不能伪造精确时间戳。",
+      "form": "forms-v2/timeline.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "waterfall.general.v2",
+      "type": "waterfall",
+      "name": "时长瀑布图",
+      "path": [
+        "waterfall",
+        "general"
+      ],
+      "use": "在共同时间轴上比较持续区间、重叠与时间包含。",
+      "avoid": "不是财务增减累计瀑布图；不能把并行时长简单相加。",
+      "form": "forms-v2/waterfall.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "mindmap.general.v2",
+      "type": "mindmap",
+      "name": "思维导图",
+      "path": [
+        "mindmap",
+        "general"
+      ],
+      "use": "围绕中心问题组织有依据的分支；检查分类范围和遗漏。",
+      "avoid": "不把关键词堆积当解释，也不把分解树当论证证明。",
+      "form": "forms-v2/mindmap.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "line.general.v2",
+      "type": "line",
+      "name": "折线图",
+      "path": [
+        "line",
+        "general"
+      ],
+      "use": "观察随时间或有连续意义的有序变量的变化。",
+      "avoid": "无序类别不连线；不能因可以排序就暗示连续；缺失不补零。",
+      "form": "forms-v2/line.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "bar.general.v2",
+      "type": "bar",
+      "name": "柱状图",
+      "path": [
+        "bar",
+        "general"
+      ],
+      "use": "比较类别的数量、比率或差值；先确认口径可比和排序。",
+      "avoid": "一个数用文字；不同分母或单位未经说明不能直接比较。",
+      "form": "forms-v2/bar.general.v2.json",
+      "nativeSchemaVersion": 1
+    },
+    {
+      "id": "pie.general.v2",
+      "type": "pie",
+      "name": "饼图",
+      "path": [
+        "pie",
+        "general"
+      ],
+      "use": "表达少量可辨类别在同一整体中的组成。",
+      "avoid": "多选、负值、不完整整体或各组发生率不用；相近份额的精确比较用柱图。",
+      "form": "forms-v2/pie.general.v2.json",
+      "nativeSchemaVersion": 1
+    }
+  ],
+  "maintenance": {
+    "purpose": "本文件是维护入口及导航唯一来源；维护者读完整文件。运行时只向模型投影name/rules/navigation，不投影本maintenance段。",
+    "layers": [
+      {
+        "owner": "能力",
+        "files": [
+          "entry.json",
+          "forms-v2/*.json",
+          "ability.mjs"
+        ],
+        "role": "触发、选图、登记与失败隔离，不重新实现绘图。"
+      },
+      {
+        "owner": "固定工具",
+        "files": [
+          "toolkit.mjs",
+          "toolkit-validation.mjs",
+          "toolkit-render.mjs"
+        ],
+        "role": "输入安全、数据语义约束、原生渲染和图片回执；不调用模型。"
+      },
+      {
+        "owner": "序轨适配",
+        "files": [
+          "protocol.json",
+          "protocol_harness.py",
+          "tool-package.json",
+          "package_contracts.py",
+          "invoke-tool.mjs"
+        ],
+        "role": "沿用真实序轨合同与本地owner；只在隔离进程登记。"
+      }
+    ],
+    "flow": [
+      {
+        "step": 1,
+        "action": "navigate",
+        "input": "session、trigger及依据、具体理解增益",
+        "output": "所有有效叶子的紧凑导航；无图可exit"
+      },
+      {
+        "step": 2,
+        "action": "select",
+        "input": "实例ID与叶子ID；多图补单图不足和逐对角色差别",
+        "output": "一次公共登记字段＋只选中的图型表单，不发送完整示例"
+      },
+      {
+        "step": 3,
+        "action": "submit",
+        "input": "已填registrations；自动继承身份与已选角色",
+        "execution": "同一工具调用内直接renderChart对象；没有prepare→模型→render转手",
+        "output": "PNG路径与简短回执；登记仅留一份会话快照，不回显全文"
+      }
+    ],
+    "requestContract": {
+      "transport": "invoke-tool.mjs从stdin接收{tool,arguments}；design_stage的arguments={request}。protocol_harness.py从stdin接收一个request或request数组，以真实序轨运行时调用隔离owner。",
+      "common": "每次request含session与action。session和实例id仅小写字母起始，随后小写字母/数字/下划线/连字符，总长1..64。请求最多2MiB。",
+      "navigate": "trigger=teaching|explicit_visual_request|persistent_confusion；必填trigger_evidence、need、expected_gain。persistent_confusion另填非空prior_explanation_refs数组与confusion_evidence。",
+      "select": "selection=[{id,branch}]；多图每项另填object、angle、purpose，并填single_insufficient及pairwise=[{ids:[id1,id2],distinction}]覆盖每一对。",
+      "submit": "registrations数组包含每个所选实例的已填表。单图填写object/angle/purpose；多图可继承选择阶段的值。固定工具在同一次调用内生成所有图。",
+      "exit": "导航或登记阶段可用action=exit与reason退出。",
+      "standaloneTool": "prototype.data_chart.render的arguments={registration,out_dir}；用于独立复用固定绘图能力，不是正常三阶段的额外第四步。"
+    },
+    "modelBudget": "三阶段是交互结构，不是平台推理请求保证。导航进入可由宿主当前回合披露；成功路径不另调用路由/校验/绘图模型。实际推理与token需提供方遥测，不以阶段、字节、脚本数替代。",
+    "storage": {
+      "sessions": "sessions-v2/*.json：触发、所选角色、一次登记快照、成功结果；不复制表单示例。",
+      "outputs": "outputs-v2/<session>/<id>.png及receipt.json",
+      "ledger": "disclosure-v2.jsonl仅保存阶段、字节、受测JSON读取计数，不重复正文。",
+      "cache": "进程内缓存入口与所选表单；版本发布后重启owner，不运行中原位改同版本定义。当前Python隔离owner每次启动Node，跨阶段不共享缓存，因此每次仍读一次入口；不能把长驻测试的缓存计数冒充生产收益。",
+      "concurrency": "临时文件会话只支持同一session串行调用，尚无跨进程锁及原子事务。正式集成须由owner保证串行与持久化恢复；不要并发提交同一session。"
+    },
+    "checks": {
+      "keep": [
+        "实例ID/路径隔离与禁止覆盖：防止写错位置",
+        "一次结构与数值检查：断引用、缺失、分母等真实风险",
+        "一次输出几何/非空检查：防止空白或裁切；不证明事实正确",
+        "按影响面人工图文核查；不逐轮重跑全14"
+      ],
+      "remove": [
+        "prepare整表回显与额外render工具往返",
+        "registered.json重复落盘再读回",
+        "完整示例随表单每次披露",
+        "单图的重复角色登记",
+        "重复归一化/成功路径重复同一schema校验"
+      ],
+      "retainedAdapter": "只有供应商提供可靠对象接口时才去掉转换；无导出的文件型renderer需保留最小临时JSON/HTML适配，不改供应商、不伪造内存API。"
+    },
+    "failure": "submit已完成重复提交同内容返回缓存，不重画；明确失败可在原会话仅修失败项，成功项不可改；执行中断视为不确定，先查输出回执，不自动重放或覆盖。新解释任务另开会话。",
+    "extension": {
+      "rule": "在navigation新增稳定叶子ID、1..3层path、form路径及type映射；全部叶子仍一次披露。领域标准改变新增叶子/版本，不覆写旧语义。",
+      "update": [
+        "修改entry导航及对应forms-v2语义问题与字段合同",
+        "需要新增绘图语义时更新工具适配器，不仅改导航文字",
+        "更新能力版本、protocol元数据、工具合同和受影响测试",
+        "用无图/单图/互补多图/错误输入＋受影响渲染作一次验证"
+      ],
+      "domainExamples": "未来经济/程序分支是预留结构，尚未宣称已实现。"
+    },
+    "standards": "C4是架构方法，UML是形式标准，IBM是方法说明，ONS是统计表达指南，MECE模板是自定义分解方法；原生JSON Schema只证明输入结构，不能当语义标准。表单含sources与notationScope。未全文审计UML全部条款。",
+    "maintenanceSources": "直接维护entry.json与forms-v2文件；旧design/enrich/author及迁移生成器归档在history/v1，禁止用其覆盖当前规格。旧forms/examples/artifacts/disclosures与旧审计是历史证据，不是当前运行输入；fixtures-v2为当前回归用例。历史脚本不保证从归档位置直接重跑。",
+    "validation": "node optimize-test.mjs：机械边界、三阶段、仅失败项修复、旧新披露字节对照和代表性实渲染。python -B protocol_harness.py：真实序轨合同/运行，不启动正式应用。供应商与未改图型复用既有证据。",
+    "dependency": "toolkit-manifest.json列出固定供应商版本和本机依赖；仍为临时原型，不是自包含安装包。没有正式注册、生产D2授权或对主线的修改。"
+  }
+}

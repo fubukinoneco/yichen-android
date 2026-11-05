@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="automatic_power_preparing">正在准备自动任务</string>
+    <string name="automatic_power_preparing_detail">正在恢复本机身份和原任务入口</string>
+    <string name="automatic_power_expired">保醒保险已到期；原任务未被取消或重新执行</string>
+</resources>

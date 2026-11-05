@@ -1,0 +1,91 @@
+{
+  "source_crate": "yichen-desktop-source/crates/yichen-identity",
+  "created_utc": "2026-10-02T07:15:12.9107912Z",
+  "snapshot_kind": "working-tree bytes, not a claim of clean Git HEAD",
+  "files": [
+    {
+      "path": "upstream/Cargo.toml",
+      "sha256": "4bc03b2f7b96c7cfd70d5a24ebd132cb62f2d6b7506f1790c62d19ed468120ed"
+    },
+    {
+      "path": "upstream/src/atomic_file.rs",
+      "sha256": "bffd5c695415477b33e4d334e745ae5ad8c5b9d7c2b6753cbe6c3623a4d7167a"
+    },
+    {
+      "path": "upstream/src/device.rs",
+      "sha256": "ef3f18b35a247b05958f221beff39bd27219022a89487a96e7b7ef5e7075db37"
+    },
+    {
+      "path": "upstream/src/encoding.rs",
+      "sha256": "d321ef2bcc903b9f5317b412773bcd7b3f02c0a9769f1a6a9682c49889091319"
+    },
+    {
+      "path": "upstream/src/encryption.rs",
+      "sha256": "36504b9a5ba19248241fe5ca9a233426c69fa92aa1739efc0df90a24e9d4caa1"
+    },
+    {
+      "path": "upstream/src/error.rs",
+      "sha256": "c3307026a4e38b612d5f3f18a1707fc74bf1b61b4de27e1a5e5d9bc53bdaac42"
+    },
+    {
+      "path": "upstream/src/governance_credential.rs",
+      "sha256": "282269119cbe22870c1551b539a954563a8aa8319b64bc960a7bd5f3b76c754e"
+    },
+    {
+      "path": "upstream/src/kdf.rs",
+      "sha256": "b51794974d82bc2adb1ddf98eab8d5125841a62549f2f0ea3e1b2efdaaad7b01"
+    },
+    {
+      "path": "upstream/src/lib.rs",
+      "sha256": "49003abf6986cb1b8788eb3afea8d011e0ab4be99f350f462ca911d661a42031"
+    },
+    {
+      "path": "upstream/src/local_registry.rs",
+      "sha256": "3d1f34f63fdb0ce36ee7c98eb53df28637551bb17c17dc308e363d815e93d7ea"
+    },
+    {
+      "path": "upstream/src/package.rs",
+      "sha256": "94cb4da510dcc3b35b36d15bd284716b44281740f5003f1ec3c0b2b0f940c60b"
+    },
+    {
+      "path": "upstream/src/profile.rs",
+      "sha256": "dc6c22f2b5ee4bf18ddb57eb2777f4bb692a29a8f5479f3880e4fed4a4ed3df5"
+    },
+    {
+      "path": "upstream/src/protected_store.rs",
+      "sha256": "9a66c70d446a50db95110a9b2478f7685e80f24b626bcc53feb66c85b91f96d0"
+    },
+    {
+      "path": "upstream/src/random.rs",
+      "sha256": "8b4081bd1239729db37a94bfcaa1a767b903a9ae40ac30499d97fac6f92476c7"
+    },
+    {
+      "path": "upstream/src/sealed_container.rs",
+      "sha256": "38ffaabf09116658814ddb1a2906ec0b0c4c968220b3f062654bb37ba12e20ef"
+    },
+    {
+      "path": "upstream/src/secret.rs",
+      "sha256": "c9e12d35093d10bcc1907f49d557e74a4467eae7b60ae730c3a280f0e04a3e2d"
+    },
+    {
+      "path": "upstream/src/server_runtime.rs",
+      "sha256": "3b0fa0bf4a083780d79e184eb69cb5176154c6fc87961936ea7bac6691ab056c"
+    },
+    {
+      "path": "upstream/src/signing.rs",
+      "sha256": "1c30bf55ded62a7ba62557f26379bac4653811733b5a7a824c2eece1d239f3ba"
+    },
+    {
+      "path": "upstream/src/temporary.rs",
+      "sha256": "588c5302ca3c37d81bac9c699055c97d8902397eafeb24af891ff862de85189d"
+    },
+    {
+      "path": "upstream-workspace.Cargo.toml",
+      "sha256": "e2dac0bf7745b95b0d79b715d62c25d9a377a680fb65821b6067037d8600a49a"
+    },
+    {
+      "path": "upstream-workspace.Cargo.lock",
+      "sha256": "a8d36938b7334adfd16340ec558b7fb441e8a913e1868257b733f58160b9c9df"
+    }
+  ]
+}

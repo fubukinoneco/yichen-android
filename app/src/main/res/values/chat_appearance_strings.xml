@@ -1,0 +1,20 @@
+<resources>
+    <string name="ui_chat_appearance">聊天气泡</string>
+    <string name="ui_chat_user_color">我的气泡颜色</string>
+    <string name="ui_chat_hub_color">对方气泡颜色</string>
+    <string name="ui_chat_user_transparency">我的气泡透明度</string>
+    <string name="ui_chat_hub_transparency">对方气泡透明度</string>
+    <string name="ui_chat_font">对话正文</string>
+    <string name="ui_chat_font_color">字体颜色</string>
+    <string name="ui_chat_font_size">字体大小</string>
+    <string name="ui_chat_font_weight">字体粗细</string>
+    <string name="ui_chat_font_regular">常规</string>
+    <string name="ui_chat_font_medium">中等</string>
+    <string name="ui_chat_font_semibold">半粗</string>
+    <string name="ui_chat_font_bold">粗体</string>
+    <string name="ui_chat_color_hex">RGB 色值</string>
+    <string name="ui_chat_color_invalid">请输入 #RRGGBB 格式的颜色</string>
+    <string name="ui_chat_appearance_reset">恢复气泡和正文默认外观</string>
+    <string name="ui_chat_appearance_locked">解锁身份后设置对话外观</string>
+    <string name="ui_chat_appearance_failed">外观设置读取或保存未完成，请重新核对</string>
+</resources>

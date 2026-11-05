@@ -1,0 +1,913 @@
+{
+  "source_root": "yichen-desktop-source/core/yichen_llm_workbench",
+  "copied_at_utc": "2026-10-02T10:37:47.3419975Z",
+  "policy": "Pristine read-only snapshot; Android changes belong in runtime/workbench_overlays",
+  "files": [
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/__init__.py",
+      "path": "core/yichen_llm_workbench/__init__.py",
+      "bytes": 205,
+      "sha256": "b2357440b246783e98b8ef7ebdbf43296e92f9d87a9800d951f4fe50259b0ab0"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/assets.py",
+      "path": "core/yichen_llm_workbench/assets.py",
+      "bytes": 17496,
+      "sha256": "1c0f8ec11ee7d4868067f0d7f01bb860256d94fb8f5ca45dca02c6dc538bc0a2"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/bootstrap_roots.py",
+      "path": "core/yichen_llm_workbench/bootstrap_roots.py",
+      "bytes": 4978,
+      "sha256": "058a3f1f3ed7237b6a4738ac70aca914b676641ead3bce3993fd206b625d6123"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/capability_truth.py",
+      "path": "core/yichen_llm_workbench/capability_truth.py",
+      "bytes": 2359,
+      "sha256": "b1e14fed603ac114a7fc39f114e3655c60e95c55144d8c7948c56e1ad21300b2"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config_store.py",
+      "path": "core/yichen_llm_workbench/config_store.py",
+      "bytes": 31142,
+      "sha256": "d1bc793b271da14606dcc84a27ab31349e6a5c109dbf4b1b6bb5018eb4c68711"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/contracts.py",
+      "path": "core/yichen_llm_workbench/contracts.py",
+      "bytes": 57005,
+      "sha256": "90163577c55ce8e0c3c83563eb014b37bae11bc3f6de104614cb87f6bc869ee4"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/execution_transcript.py",
+      "path": "core/yichen_llm_workbench/execution_transcript.py",
+      "bytes": 18616,
+      "sha256": "2e75e4f9d36d8bce825c8ede26e217f469946bcf7e3d21b23bef89a9e34bbb49"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/material_worker.py",
+      "path": "core/yichen_llm_workbench/material_worker.py",
+      "bytes": 23185,
+      "sha256": "27c65e7ab4dca8d206d12d53c3aaea584fcf9f8b2a36ecf73f67fbefbe2bf0bb"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/ocr_chat_forward.py",
+      "path": "core/yichen_llm_workbench/ocr_chat_forward.py",
+      "bytes": 9708,
+      "sha256": "5cc05f637710117b40312434543265b6d5d2619677fb840691076fc6e938632b"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/ocr_credentials.py",
+      "path": "core/yichen_llm_workbench/ocr_credentials.py",
+      "bytes": 53646,
+      "sha256": "7dc319c753749c657708574ba6768df8e5911d53a1d21065cf3f8e59f48303df"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/ocr_tasks.py",
+      "path": "core/yichen_llm_workbench/ocr_tasks.py",
+      "bytes": 63475,
+      "sha256": "3808d201aa7a7259a198faab826c74c1d48ff441e1e9729a82fc7b45cf79fb49"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/ocr_worker.py",
+      "path": "core/yichen_llm_workbench/ocr_worker.py",
+      "bytes": 34784,
+      "sha256": "13006ef1939f2d979380d8cec7b84da68995fdd0dd7a58e4872c667f151a71f0"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/ocr.py",
+      "path": "core/yichen_llm_workbench/ocr.py",
+      "bytes": 62307,
+      "sha256": "1c9eff1add2c123357b97191f70802782f08d671fbf293a087ede03f5596ab5f"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/providers.py",
+      "path": "core/yichen_llm_workbench/providers.py",
+      "bytes": 94894,
+      "sha256": "7ffbe26c0ca0e1f16499d40ceb0a942357cdfc6b9a1accdd6cbccd74dd737c5f"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/runtime.py",
+      "path": "core/yichen_llm_workbench/runtime.py",
+      "bytes": 109080,
+      "sha256": "8030acc4b3f3d433e3867fdab519905e9688d9050dcb562beceddd6fde07f182"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/search.py",
+      "path": "core/yichen_llm_workbench/search.py",
+      "bytes": 95589,
+      "sha256": "854ad53556a1c1420f8119998f20e6a83a5a9cb6977743d1880d2307d2fc1f60"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/sidecar_protocol.py",
+      "path": "core/yichen_llm_workbench/sidecar_protocol.py",
+      "bytes": 23465,
+      "sha256": "1849e82f32158bb87e207795115f042529085c18705129e71c919bbe54a81d1a"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/sidecar.py",
+      "path": "core/yichen_llm_workbench/sidecar.py",
+      "bytes": 16376,
+      "sha256": "89e841b1045c87a097b464abc219b4bdb8e87dd460863724a7c631a8b8253897"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/tool_package_resolver.py",
+      "path": "core/yichen_llm_workbench/tool_package_resolver.py",
+      "bytes": 11633,
+      "sha256": "80685428286f5a879be66e90543470b3da72f1cb5e3f171be41d54c1cc551391"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/tool_package.py",
+      "path": "core/yichen_llm_workbench/tool_package.py",
+      "bytes": 23356,
+      "sha256": "2f1fa243434e1050e44fd0ec56637bfa95d09d4f9bca847269b9c9fb18849f88"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/toolchain.py",
+      "path": "core/yichen_llm_workbench/toolchain.py",
+      "bytes": 261436,
+      "sha256": "d2749e92f9f0a4e1058308e49a00cb5ef13396ccb6871b670bf970e6847f55e9"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/web_open.py",
+      "path": "core/yichen_llm_workbench/web_open.py",
+      "bytes": 77780,
+      "sha256": "976cf60fa25328b0ab70993db46ad116ea02b7050f830d8730a7a7dc1c188456"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/web_policy.py",
+      "path": "core/yichen_llm_workbench/web_policy.py",
+      "bytes": 17052,
+      "sha256": "10187d05a34d71e46dcf6195c8fe908103b49fc0c0dcbbef6a676bf4223e9d72"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/web_readers.py",
+      "path": "core/yichen_llm_workbench/web_readers.py",
+      "bytes": 20794,
+      "sha256": "0f8be0a421f8263a2cc1c1905881b18617b35bd47a8a370c600fbb351381ce59"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/channels.json",
+      "path": "core/yichen_llm_workbench/config/channels.json",
+      "bytes": 7347,
+      "sha256": "9372a5068b091bc82556b38d1fe2dffa1fc04e72fa44d166f079f990fc962535"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/runtime.json",
+      "path": "core/yichen_llm_workbench/config/runtime.json",
+      "bytes": 266,
+      "sha256": "3b4c9f16944ad2e940022b9868792aa77f252c922d6bfd48136063212c32b74d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/search.json",
+      "path": "core/yichen_llm_workbench/config/search.json",
+      "bytes": 228,
+      "sha256": "27040be309af2190468612156c9c33c603d9eb2aecb5e8410e929ee994bee9cb"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/settings.json",
+      "path": "core/yichen_llm_workbench/config/settings.json",
+      "bytes": 528,
+      "sha256": "93010d632ca50386dba1be741b64b70cb226490491f2f9442fc6f2e0d7b83b7d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/templates/deepseek.json",
+      "path": "core/yichen_llm_workbench/config/templates/deepseek.json",
+      "bytes": 306,
+      "sha256": "a3a2bea81a9062f125065e7f5d26bcba2f28fc9ed780ee71589693443319a150"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/templates/glm.json",
+      "path": "core/yichen_llm_workbench/config/templates/glm.json",
+      "bytes": 319,
+      "sha256": "777e44be06e3aaba3bcf49582940480c467218f77252cb86d61e9541cd1b632c"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/templates/ollama.json",
+      "path": "core/yichen_llm_workbench/config/templates/ollama.json",
+      "bytes": 283,
+      "sha256": "d2400c41a09993b82ef0ce4277ce47181fb527b7894aa69fd9ee4214c97281f4"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/templates/openai.json",
+      "path": "core/yichen_llm_workbench/config/templates/openai.json",
+      "bytes": 287,
+      "sha256": "ef75108f2fb7b732a2fcb82e6a1a682f2d8c4d1da1d23e27e8b4d391be21647b"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/templates/qwen.json",
+      "path": "core/yichen_llm_workbench/config/templates/qwen.json",
+      "bytes": 355,
+      "sha256": "15330d981c685320f9cf50632f84695996f7499b90649a4d6b5edc67b9803c11"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/config/templates/volcengine.json",
+      "path": "core/yichen_llm_workbench/config/templates/volcengine.json",
+      "bytes": 341,
+      "sha256": "d33d95f2f4d53d5be0548afcbfb4252175a97358c67af9a792ce5be5c6792fe5"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/local_deploy/__init__.py",
+      "path": "core/yichen_llm_workbench/local_deploy/__init__.py",
+      "bytes": 188,
+      "sha256": "18c2a320df7b814ba97a42d567486db7f3f316fa0984ce342cc61a50212bff46"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/local_deploy/assets.py",
+      "path": "core/yichen_llm_workbench/local_deploy/assets.py",
+      "bytes": 12930,
+      "sha256": "4c6b66d7668cc7cb5c938541695484345ede72c80bebd0d202e8df3b97cd6977"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/local_deploy/benchmark.py",
+      "path": "core/yichen_llm_workbench/local_deploy/benchmark.py",
+      "bytes": 8438,
+      "sha256": "54eb8152b695f6dc7e3d77641cbe737734ba2efc4d310713026897b44ce94f98"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/local_deploy/provider.py",
+      "path": "core/yichen_llm_workbench/local_deploy/provider.py",
+      "bytes": 4652,
+      "sha256": "e527de69eefbde0d3ec32ef2fe67f653f3d5fc248979296e7f9844cba2ead2fb"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/local_deploy/server.py",
+      "path": "core/yichen_llm_workbench/local_deploy/server.py",
+      "bytes": 39611,
+      "sha256": "4da835101f60d34666aadbf1c238f586d1ef38726d4d67d2089bfaf8c715c12c"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/local_deploy/supervisor.py",
+      "path": "core/yichen_llm_workbench/local_deploy/supervisor.py",
+      "bytes": 21890,
+      "sha256": "4df8295149eb27747594cda12037072c750b354adacccee2b97c41609acac157"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/local_deploy/windows_process.py",
+      "path": "core/yichen_llm_workbench/local_deploy/windows_process.py",
+      "bytes": 7899,
+      "sha256": "bd8b590861144b9cd552ef203aa427631813ccc60f8e62a6a0acb6af65996821"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/__init__.py",
+      "path": "core/yichen_llm_workbench/v2/__init__.py",
+      "bytes": 339,
+      "sha256": "a748e10ba4ca7b7ffc1c9d131c0760945302259c4eb6188f32fe6c8063df0ff3"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/accepted_domain_payload.py",
+      "path": "core/yichen_llm_workbench/v2/accepted_domain_payload.py",
+      "bytes": 1423,
+      "sha256": "2f1805ea05e678817a9ae5c65cdbf71ade0972f6d2151132b765c6ce8869dd07"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/admission.py",
+      "path": "core/yichen_llm_workbench/v2/admission.py",
+      "bytes": 179762,
+      "sha256": "6faa16cfa250289d82b2e31992ecadb097d278e2adfd23f2c643fbb6ad7a5932"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/artifacts.py",
+      "path": "core/yichen_llm_workbench/v2/artifacts.py",
+      "bytes": 57692,
+      "sha256": "d98adb34a36bc3f6d87aebe4462e784de289b5ec13201f621b921d2fca8ce218"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/browser_service_transport.py",
+      "path": "core/yichen_llm_workbench/v2/browser_service_transport.py",
+      "bytes": 19888,
+      "sha256": "462396da6972c3604da1c37c35d81fc2ad304cabb080fae842defcf966566d62"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/budget.py",
+      "path": "core/yichen_llm_workbench/v2/budget.py",
+      "bytes": 433257,
+      "sha256": "d9a12df1b1a3ded8a714fc17e1dd1932b6d48fcfff9caf6116a37b541a3a20bf"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/business_journal.py",
+      "path": "core/yichen_llm_workbench/v2/business_journal.py",
+      "bytes": 28775,
+      "sha256": "104a57b4c004892cffb057475f75b5d975c80d976ce84655ea9641c33b4c44dc"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/child_runtime.py",
+      "path": "core/yichen_llm_workbench/v2/child_runtime.py",
+      "bytes": 236444,
+      "sha256": "c6d82edfceb44ae75ad11ab474e477a8dd594d7686a1d05cbaa3a8efd2acd145"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/children.py",
+      "path": "core/yichen_llm_workbench/v2/children.py",
+      "bytes": 55389,
+      "sha256": "d5c01a244d1c8f342191119b59c730bd309ab998e14a2c7f8fb27c5492c4be51"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/compaction.py",
+      "path": "core/yichen_llm_workbench/v2/compaction.py",
+      "bytes": 17728,
+      "sha256": "ad879a5ba5c2a35d69d6cefd37c5546d43f8e63d06a0b1e5fe58721bf1b50284"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/completion_outbox.py",
+      "path": "core/yichen_llm_workbench/v2/completion_outbox.py",
+      "bytes": 19984,
+      "sha256": "be7e849cf39b8b12ca10bb8acff68a62df382a09d3eeaae2e692b8f01abe12e9"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/composition.py",
+      "path": "core/yichen_llm_workbench/v2/composition.py",
+      "bytes": 166248,
+      "sha256": "f29e616a39063ec84aafea0d314d198946718ff6bc2a6a451ac603c47e0c5066"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/config.py",
+      "path": "core/yichen_llm_workbench/v2/config.py",
+      "bytes": 13303,
+      "sha256": "ba072fcc17d4e943e027784d4415c2d34285a9e942811d2ee0a0dff05412b2d3"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/consultation.py",
+      "path": "core/yichen_llm_workbench/v2/consultation.py",
+      "bytes": 63226,
+      "sha256": "29ff13882a3f4140c5879fc36ed6449f2b96da74e9aa708a565eff1a08843ba0"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/context_contracts.py",
+      "path": "core/yichen_llm_workbench/v2/context_contracts.py",
+      "bytes": 3839,
+      "sha256": "d96a42a287feb2750d53a64ca0283015020eb18147ce3ed38aa09e700fdc994d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/context.py",
+      "path": "core/yichen_llm_workbench/v2/context.py",
+      "bytes": 87899,
+      "sha256": "fae0bd835c2c101a50cdfa5b69a7947c0700260fed87df80bf2054ff8fb30b82"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/contracts.py",
+      "path": "core/yichen_llm_workbench/v2/contracts.py",
+      "bytes": 156880,
+      "sha256": "c94a2864e07786cbb6042551ffc2d1060abfa0c0376cc46bbe48b6d42e801f08"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/control_settings.py",
+      "path": "core/yichen_llm_workbench/v2/control_settings.py",
+      "bytes": 21680,
+      "sha256": "827547f88b1a667314c3009af6372bb3cf8be16b2a8097119452340655632dac"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/credential_store.py",
+      "path": "core/yichen_llm_workbench/v2/credential_store.py",
+      "bytes": 45466,
+      "sha256": "0b8b36e1d1496d6a91a04c641aab8747e90ea660021921b94af2fbefdc2ba412"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/delegation.py",
+      "path": "core/yichen_llm_workbench/v2/delegation.py",
+      "bytes": 353240,
+      "sha256": "975e89d26be65b9aeba7458c40e71042b5f0fbe2c5c568450c17fb9e949db163"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/desktop_settings_management.py",
+      "path": "core/yichen_llm_workbench/v2/desktop_settings_management.py",
+      "bytes": 5053,
+      "sha256": "a7e4eca327b8bc33c18a80ae5e72b7ecb8891652a3d0b36eefd45fac86d8761a"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/effect_queue.py",
+      "path": "core/yichen_llm_workbench/v2/effect_queue.py",
+      "bytes": 14499,
+      "sha256": "f3f4bebd63e0e25b5dbca5a3e4236a959096e599d72cb0e41459b930639ffa18"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/finalization_barriers.py",
+      "path": "core/yichen_llm_workbench/v2/finalization_barriers.py",
+      "bytes": 12712,
+      "sha256": "c325f00cf5456a9d2c6d3b79b3cbcc3b9dd2c22ad00b17a4e3ddb05a67163496"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/finalization.py",
+      "path": "core/yichen_llm_workbench/v2/finalization.py",
+      "bytes": 75457,
+      "sha256": "7cde2bd74be4004b28015d2f017cca5a888206768b2d03ef820065d7f93cc89b"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/generated_digests.py",
+      "path": "core/yichen_llm_workbench/v2/generated_digests.py",
+      "bytes": 1221,
+      "sha256": "13fd99ba2617696f522ce9bd90d8f735feb21bcfe641085864c37ef6b63169c4"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/identity_contracts.py",
+      "path": "core/yichen_llm_workbench/v2/identity_contracts.py",
+      "bytes": 12495,
+      "sha256": "3ce44039f11e2a60c20b0abb5c773180e0592865b6e957919ba6a456f6f12b8b"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/kernel.py",
+      "path": "core/yichen_llm_workbench/v2/kernel.py",
+      "bytes": 263762,
+      "sha256": "a86c2093c785e811567ed998fc2fdb3eb03264e65d34dc869bfb3ecbd9bd5a3c"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/leases.py",
+      "path": "core/yichen_llm_workbench/v2/leases.py",
+      "bytes": 55433,
+      "sha256": "aef66230f655e693894d25bd8b3531f0e3af3ab8d63e66cc0a984d8f7c587936"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/lifecycle.py",
+      "path": "core/yichen_llm_workbench/v2/lifecycle.py",
+      "bytes": 208653,
+      "sha256": "9912a5e918f40bace2339033f42c5a87a48747af8ea792dddb4b594130386391"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/main_agent.py",
+      "path": "core/yichen_llm_workbench/v2/main_agent.py",
+      "bytes": 235241,
+      "sha256": "cb25b4276f9b067b975f6f52e28a42ac204499bfb9b88f96354191700aab5c3d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/managed_input_transport.py",
+      "path": "core/yichen_llm_workbench/v2/managed_input_transport.py",
+      "bytes": 5527,
+      "sha256": "cf1c6d84877a8920063a687746a3bc3f7d2b7466cdac00f0aa0a23d8ee7e1c8d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/managed_package_declarations.py",
+      "path": "core/yichen_llm_workbench/v2/managed_package_declarations.py",
+      "bytes": 26317,
+      "sha256": "eb15f8389d4beb44e5532b0b7df04e73bddb0a13cc959828c3c25c25c1150a5d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/managed_provider_wire.py",
+      "path": "core/yichen_llm_workbench/v2/managed_provider_wire.py",
+      "bytes": 85625,
+      "sha256": "bc3cd5ddfd35c58c09fab1c6808ebbd0ad5a83fdd4d492e3dcc9ed05fdc9e833"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/managed_runtime.py",
+      "path": "core/yichen_llm_workbench/v2/managed_runtime.py",
+      "bytes": 42125,
+      "sha256": "49f556febee10b063d771c3c52934973f4afcb5369d7ee64fca934db21320947"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/management_catalog.py",
+      "path": "core/yichen_llm_workbench/v2/management_catalog.py",
+      "bytes": 26731,
+      "sha256": "073026acc7657cd64b5eb09bd85f9eb0c72262fc3d22319274424448155e35f4"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/measurements.py",
+      "path": "core/yichen_llm_workbench/v2/measurements.py",
+      "bytes": 27499,
+      "sha256": "c19746c8831cf82e61ea2b0175975209974384954dabdd80ed698027865e177b"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/model_options.py",
+      "path": "core/yichen_llm_workbench/v2/model_options.py",
+      "bytes": 11268,
+      "sha256": "da5ffb5f0b6f74cbd7b37cc5bb2aca367f8893251d09fd90fcc91e0ce421442e"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/name_catalog.py",
+      "path": "core/yichen_llm_workbench/v2/name_catalog.py",
+      "bytes": 12737,
+      "sha256": "35358ad78d6806fe4959f2c2064f1dabad0a80a27bfac3f5881830915810f105"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/out_of_band_diagnostics.py",
+      "path": "core/yichen_llm_workbench/v2/out_of_band_diagnostics.py",
+      "bytes": 38805,
+      "sha256": "a56e27b51b14c0383d194213c2628dd99920c66ea54b8081389a9bdedf58ce88"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/planning.py",
+      "path": "core/yichen_llm_workbench/v2/planning.py",
+      "bytes": 60002,
+      "sha256": "95b7f504079aa97b79fb71427d881240156789349b17d86443c1bee68916d7d7"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/production_config.py",
+      "path": "core/yichen_llm_workbench/v2/production_config.py",
+      "bytes": 65013,
+      "sha256": "2f04233e2e7e99e3886ec442e2233d12ab810b0d8b4ff612e751d2e9f7ddab91"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/production_host.py",
+      "path": "core/yichen_llm_workbench/v2/production_host.py",
+      "bytes": 44416,
+      "sha256": "55793cc9c8b07fc10092be5a78b7662753032237ada39d6c3c14c5d9efe920aa"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/progress.py",
+      "path": "core/yichen_llm_workbench/v2/progress.py",
+      "bytes": 34612,
+      "sha256": "86042fe1646b873a497be903860dce9ae033d955f991a3b415f4fcbfc3729350"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/proposal_persistence.py",
+      "path": "core/yichen_llm_workbench/v2/proposal_persistence.py",
+      "bytes": 5563,
+      "sha256": "7351de8cde9b1e14046bd2520bd46aa14948d054b9bd0cef9f8860ce2516f82e"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/provider_management.py",
+      "path": "core/yichen_llm_workbench/v2/provider_management.py",
+      "bytes": 59128,
+      "sha256": "e963f06f9e8511a4ec9a2f0aff19cdf0c10576190b953e772cedc3629ee82f80"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/provider_media.py",
+      "path": "core/yichen_llm_workbench/v2/provider_media.py",
+      "bytes": 27467,
+      "sha256": "6e3844bb91922e4c229bc342d010adbb8c3b358f31b83aeaa1f737695d54dd4e"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/provider_routes.py",
+      "path": "core/yichen_llm_workbench/v2/provider_routes.py",
+      "bytes": 14373,
+      "sha256": "90b98551a5df6afbae5c84bdb924fb6dbe9454e79a5a2fce84463991f598fe7f"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/provider_runtime_host.py",
+      "path": "core/yichen_llm_workbench/v2/provider_runtime_host.py",
+      "bytes": 27665,
+      "sha256": "6089f79ca620a2d7586a75df93d4cf527fd85c2173a394f3e09be9265f756c50"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/provider_runtime.py",
+      "path": "core/yichen_llm_workbench/v2/provider_runtime.py",
+      "bytes": 353953,
+      "sha256": "672b3df80adfba915211f9dfa2fea67bdace4f449fa4442d5cfc1d0f8fc8b220"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/provider_work_products.py",
+      "path": "core/yichen_llm_workbench/v2/provider_work_products.py",
+      "bytes": 13624,
+      "sha256": "06e8b151b01d555d18148bba9db9bde9227523a8167a28efa948452e1fa1f227"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/reconfiguration.py",
+      "path": "core/yichen_llm_workbench/v2/reconfiguration.py",
+      "bytes": 41786,
+      "sha256": "b8c8ade19db059a8fa163305df8838c1b051cd9c540c30b5008be3c76869b583"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/request_failure_diagnostics.py",
+      "path": "core/yichen_llm_workbench/v2/request_failure_diagnostics.py",
+      "bytes": 27428,
+      "sha256": "4baa8e1e3abb46559ce60ecfe0d6fea01278290a0f0e423caf66b621f0b6b47d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/resource_structure_transport.py",
+      "path": "core/yichen_llm_workbench/v2/resource_structure_transport.py",
+      "bytes": 9814,
+      "sha256": "55fbcdb3763d55a2899d52466153a8a9145ab2b99b6d88a0c8f4e3cc6d120a55"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/runtime_instances.py",
+      "path": "core/yichen_llm_workbench/v2/runtime_instances.py",
+      "bytes": 13527,
+      "sha256": "a330dbf821eb4cd60798e8b2ca2723683b929353b66d73d7faa595d93b3a14e7"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/scheduler.py",
+      "path": "core/yichen_llm_workbench/v2/scheduler.py",
+      "bytes": 34688,
+      "sha256": "8c318035e3ea2d3e2e9bf3ee90be6585644ee6982a211d019deacc22986081e3"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/sidecar_runtime.py",
+      "path": "core/yichen_llm_workbench/v2/sidecar_runtime.py",
+      "bytes": 80870,
+      "sha256": "95bdf475d4cd42873bc8181a19da79be4871acd9cda3f0325f9e0677c340d32f"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/standard_control_port.py",
+      "path": "core/yichen_llm_workbench/v2/standard_control_port.py",
+      "bytes": 86154,
+      "sha256": "30c21eaf1500f563df558c257b949d26156967dfb84bfbfb6198751101500917"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/standard_port_authority.py",
+      "path": "core/yichen_llm_workbench/v2/standard_port_authority.py",
+      "bytes": 14501,
+      "sha256": "5688b7fdf2285dc3c0fa35ac9d4c7744a467499335f07f3b5cf8cf5204fa79e4"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/standard_port_contracts.py",
+      "path": "core/yichen_llm_workbench/v2/standard_port_contracts.py",
+      "bytes": 99698,
+      "sha256": "f70e7a42255b180de13a0693c8b81121a6d6aea7d582736999591cb2955f3a9a"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/standard_task_port.py",
+      "path": "core/yichen_llm_workbench/v2/standard_task_port.py",
+      "bytes": 39175,
+      "sha256": "a116cd39aa7bcbc4d2b7264399f0187d2810f72fd2e1bfdc29c9e2645cb817d2"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/standard_task_refs.py",
+      "path": "core/yichen_llm_workbench/v2/standard_task_refs.py",
+      "bytes": 1514,
+      "sha256": "64dd861ae6d6b686fbcb550e4f4e0d680755ce10eb456d69e15ba2bcf20370e1"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/step_preparation_phase.py",
+      "path": "core/yichen_llm_workbench/v2/step_preparation_phase.py",
+      "bytes": 17352,
+      "sha256": "71e5e01964e3b6da52ee1ae81b4b9a434c00811c1a755960aa1261d4cea00367"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/step_result_phase.py",
+      "path": "core/yichen_llm_workbench/v2/step_result_phase.py",
+      "bytes": 16570,
+      "sha256": "a4e554f8cf333b978d08b92d458e112caf9fca6b6a063e7c9afcb5b08ddc9d87"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/steps.py",
+      "path": "core/yichen_llm_workbench/v2/steps.py",
+      "bytes": 249502,
+      "sha256": "a144a446215c41ac7b9cebf7aa5c0da00e1fc70a7945b539b006ff58fd42b6c7"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_driver.py",
+      "path": "core/yichen_llm_workbench/v2/task_driver.py",
+      "bytes": 150603,
+      "sha256": "2e3bf331f290daddfa7cd32004ab4bd61f85b78f322c1a49aac5d50cf6fb78f4"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_artifacts.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_artifacts.py",
+      "bytes": 7544,
+      "sha256": "5bb03659516a0bee00697085ac466acfddae88963f2be0044dea2d1f4145d274"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_budget.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_budget.py",
+      "bytes": 29133,
+      "sha256": "6247fa1c0f6d32ed34966f80b4563ee3fbbdc712d0e61276c84a1512713b3071"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_coordinator.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_coordinator.py",
+      "bytes": 58416,
+      "sha256": "ec41b42f6ed26616a08cf7bf361688567411b7cec81ee029a674ace65da51228"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_history.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_history.py",
+      "bytes": 15430,
+      "sha256": "26d11dd3fa75561d3a7370521e9093fa5576b77b84c8bd2cab71ca13b3fcb116"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_kernel.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_kernel.py",
+      "bytes": 48779,
+      "sha256": "6e1d63b5d44a4588367be8c08420f78ecf5b5b7545984af45aa03d8a405adbec"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_ports.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_ports.py",
+      "bytes": 38993,
+      "sha256": "5cc3f0bcf60404d3e6ab9446937db362d866d1ade992f52baa13d3134ea59d13"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_protocol.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_protocol.py",
+      "bytes": 12016,
+      "sha256": "29bd8a897d71e548a96118e1014f7831784817794602dc0152b2c1864f8bc01e"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_provider.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_provider.py",
+      "bytes": 8959,
+      "sha256": "5b12357511130033476e4e5d3525ab4f20cf80aa8fb6ff5c32de417962d5cd28"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_responsibility.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_responsibility.py",
+      "bytes": 4080,
+      "sha256": "983a0bbcca5a92185b86ac4086c46be9a07a4ef2853abd6540ed44c10f0e5c94"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_state.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_state.py",
+      "bytes": 25134,
+      "sha256": "2bbcc233bb1da2617590e3bff3c25b81df4ea5a97b0b9e4a1bc1a92917788f86"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_tools.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_tools.py",
+      "bytes": 29982,
+      "sha256": "cbac64893fa3d970be8da2a58794e9126853b560d3e95b75c8a94472f389b74a"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/task_runtime_web.py",
+      "path": "core/yichen_llm_workbench/v2/task_runtime_web.py",
+      "bytes": 12276,
+      "sha256": "df7947e6def1d57fcf93d6eb6c6194221405593b21a0ac9d50dc827d6e5aafda"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/terminal_reports.py",
+      "path": "core/yichen_llm_workbench/v2/terminal_reports.py",
+      "bytes": 25664,
+      "sha256": "61cdd2512af94909924e261a9ba311592629c9285b97b009706500ab8f2ed41e"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/timing_diagnostics.py",
+      "path": "core/yichen_llm_workbench/v2/timing_diagnostics.py",
+      "bytes": 83708,
+      "sha256": "f2a920bee0b0e9e90d45d615f24272b91581d2820f2fc43400b7b91d6101157c"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/title_policy.py",
+      "path": "core/yichen_llm_workbench/v2/title_policy.py",
+      "bytes": 12441,
+      "sha256": "022624c5a1718542eea2636feb5e979236773e2b84b348bab23f2517be49c070"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tool_artifacts.py",
+      "path": "core/yichen_llm_workbench/v2/tool_artifacts.py",
+      "bytes": 14870,
+      "sha256": "2b46e244221b049e89cc189a580b7c5de0d14f75df35ab46ce2667ad289080d1"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tool_runtime.py",
+      "path": "core/yichen_llm_workbench/v2/tool_runtime.py",
+      "bytes": 56847,
+      "sha256": "044583eaf82b52b18b10ca882cbe8c6814db21c3da5d9ca6e0da6eaa8ca67338"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/transcript.py",
+      "path": "core/yichen_llm_workbench/v2/transcript.py",
+      "bytes": 56091,
+      "sha256": "537c23d173f85b176887761035757b35cfdabf1a5a1767a23d061b9f395abb64"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/web_management.py",
+      "path": "core/yichen_llm_workbench/v2/web_management.py",
+      "bytes": 18737,
+      "sha256": "23b029a1e5623c2e39c78a3877369233317c0a6a2cf57118ab026caf868912b5"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/worker_failure_diagnostics.py",
+      "path": "core/yichen_llm_workbench/v2/worker_failure_diagnostics.py",
+      "bytes": 9904,
+      "sha256": "6822de6da7e47f215e020c545c9799432c19ca2cfedb8b43e542246a9d027d18"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/assets/agent_name_catalog.v1.json",
+      "path": "core/yichen_llm_workbench/v2/assets/agent_name_catalog.v1.json",
+      "bytes": 47985,
+      "sha256": "a5532e406e4934f6df65940586a1b1d39fd96e645383b24ac399f9fe9a89d18c"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/__init__.py",
+      "path": "core/yichen_llm_workbench/v2/store/__init__.py",
+      "bytes": 4608,
+      "sha256": "8319a8fe81c98645721bb13b24729fe2c359fc40549164e36b782c5242bfa9da"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/auxiliary_cleanup.py",
+      "path": "core/yichen_llm_workbench/v2/store/auxiliary_cleanup.py",
+      "bytes": 24477,
+      "sha256": "06131f8395e85bd6709cbec0726c9a5526110a4ebababd14e2e2542f1e91be6f"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/events.py",
+      "path": "core/yichen_llm_workbench/v2/store/events.py",
+      "bytes": 4620,
+      "sha256": "40be3fb4e2f2b39b7e545c0c5958e0f6791a49ae21d30b339440161faaaa4abc"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/final_records.py",
+      "path": "core/yichen_llm_workbench/v2/store/final_records.py",
+      "bytes": 149620,
+      "sha256": "67d1dfe962f6cf81acd53bd71f83b3d44b9da947b71bd62beec94f590130425f"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/identity_allocator.py",
+      "path": "core/yichen_llm_workbench/v2/store/identity_allocator.py",
+      "bytes": 96907,
+      "sha256": "df28828b917655eb96004475f78133399f12f0db56567433ab9bdbf44cb71c96"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/projections.py",
+      "path": "core/yichen_llm_workbench/v2/store/projections.py",
+      "bytes": 48614,
+      "sha256": "0f0df2246007accecf8c56dd2dd0abb4195a308f85d0c6adcbece2d0e933b237"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/records.py",
+      "path": "core/yichen_llm_workbench/v2/store/records.py",
+      "bytes": 23668,
+      "sha256": "ed566bee2f91a4d0bbe1d8c5c35e47917c85680155961190861a9554e38cd667"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/store/store.py",
+      "path": "core/yichen_llm_workbench/v2/store/store.py",
+      "bytes": 376001,
+      "sha256": "beabb40176c3318d5c7cf49019a1ef1f683073df1b569a88f7cc6a909e64faa1"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/__init__.py",
+      "path": "core/yichen_llm_workbench/v2/tools/__init__.py",
+      "bytes": 7347,
+      "sha256": "acf405606bf872ba9c5cc9a4e0c59d70156f727eadd6958e6a9c6ea94d456891"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/bundled_tool_labels.py",
+      "path": "core/yichen_llm_workbench/v2/tools/bundled_tool_labels.py",
+      "bytes": 3519,
+      "sha256": "5a5b49f7d524bc022f89531975230926ac11bf94cc080cc085aafb7bd4d80e39"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/child_coordination.py",
+      "path": "core/yichen_llm_workbench/v2/tools/child_coordination.py",
+      "bytes": 29025,
+      "sha256": "ea7258a38e39b7020716752dd5b40a6aed1efa53506e0419171881e34b3eda6c"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/descriptors.py",
+      "path": "core/yichen_llm_workbench/v2/tools/descriptors.py",
+      "bytes": 13086,
+      "sha256": "a1024326263cdaf4b4a15fbadc0f075eab5128edbf0f983b2284a7d4e3a636e1"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/execution_context.py",
+      "path": "core/yichen_llm_workbench/v2/tools/execution_context.py",
+      "bytes": 24361,
+      "sha256": "b02ec0e80b33872099eff423d91f3f91cfa683ce61c2c7b9a8e2b7ca1fd1f985"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/execution_gateway.py",
+      "path": "core/yichen_llm_workbench/v2/tools/execution_gateway.py",
+      "bytes": 192970,
+      "sha256": "03feada8dd6f8809392ad318ab111d7ca9a7409b78d340bd8977b381bc0a447d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/generic_package_host.py",
+      "path": "core/yichen_llm_workbench/v2/tools/generic_package_host.py",
+      "bytes": 29200,
+      "sha256": "e82e67a9d503686fba684e63e489fdc6da51f43eca4b0a59936ae7c126a017b2"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/mcp_adapter.py",
+      "path": "core/yichen_llm_workbench/v2/tools/mcp_adapter.py",
+      "bytes": 10810,
+      "sha256": "fdc4a4a2e2352f880bcf3a8c63e1caa22fea2f772f8dd65784d80be3c6d56b0b"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/ocr_adapter.py",
+      "path": "core/yichen_llm_workbench/v2/tools/ocr_adapter.py",
+      "bytes": 44829,
+      "sha256": "472afd2d4937bd06eb446c658699409ad119a90c76f50ead449dcb2a4fabda76"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/package_adapter.py",
+      "path": "core/yichen_llm_workbench/v2/tools/package_adapter.py",
+      "bytes": 18755,
+      "sha256": "83afbe83e0a75b1f4f1f4252468a0f490aed78f2a5d2e2ef544aa3b2bf504d3d"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/registry.py",
+      "path": "core/yichen_llm_workbench/v2/tools/registry.py",
+      "bytes": 27421,
+      "sha256": "ea3527723e22cc9a5c001d06843c15f6a7daf1ebc168fe30a71b8482383f028b"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/result_projection.py",
+      "path": "core/yichen_llm_workbench/v2/tools/result_projection.py",
+      "bytes": 23563,
+      "sha256": "f4f63269fb786a39670d3325a80206c2c0c71f119e7dd58e4c12460412ef96f6"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/skill_policy.py",
+      "path": "core/yichen_llm_workbench/v2/tools/skill_policy.py",
+      "bytes": 5164,
+      "sha256": "3f7df650e94a77429fcebfd5b17605eaaa327e834c4e20f853c775029d59c905"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/tool_attempt_codec.py",
+      "path": "core/yichen_llm_workbench/v2/tools/tool_attempt_codec.py",
+      "bytes": 59632,
+      "sha256": "e32a180e96d0876283a75325470bba7deb0e30bf36c884c942f4b098128aec97"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/tool_attempt_records.py",
+      "path": "core/yichen_llm_workbench/v2/tools/tool_attempt_records.py",
+      "bytes": 40794,
+      "sha256": "034aa44adcd24d881f52ce00e0124dead69c4e577f8652460003ff24c6a18bb3"
+    },
+    {
+      "source": "yichen-desktop-source/core/yichen_llm_workbench/v2/tools/web.py",
+      "path": "core/yichen_llm_workbench/v2/tools/web.py",
+      "bytes": 266475,
+      "sha256": "fc70cc27d40495f20a8084a9988614da11d063db1edc51a5b743b62ea6c23ea6"
+    }
+  ]
+}

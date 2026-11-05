@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_attachment_add">添加附件</string>
+    <string name="ui_attachment_remove">移除附件</string>
+    <string name="ui_attachment_remove_named">移除 %1$s</string>
+    <string name="ui_attachment_selected">%1$s · %2$d KiB</string>
+    <string name="ui_attachment_selecting">正在选择附件</string>
+    <string name="ui_attachment_copying">正在添加附件</string>
+    <string name="ui_attachment_added">附件已添加</string>
+    <string name="ui_attachment_unavailable">附件选取暂不可用</string>
+    <string name="ui_attachment_failed">附件未能添加</string>
+    <string name="ui_attachment_limit">最多 8 个附件，每个 16 MiB，总计 64 MiB</string>
+</resources>

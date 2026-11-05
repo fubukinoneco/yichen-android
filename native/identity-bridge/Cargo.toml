@@ -1,0 +1,51 @@
+[package]
+name = "yichen-identity-bridge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[lib]
+name = "yichen_identity_bridge"
+crate-type = ["cdylib", "rlib"]
+
+[workspace]
+members = ["android-identity", "file-publisher", "resume-vault", "shared-transfer/yichen-contracts", "shared-transfer/yichen-transfer", "shared-transfer/yichen-interconnect"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"
+
+[features]
+host-resume-tests = ["yichen-android-resume-vault/host-resume-tests"]
+
+[dependencies]
+yichen-identity = { path = "android-identity" }
+yichen-android-file-publisher = { path = "file-publisher" }
+yichen-android-resume-vault = { path = "resume-vault" }
+yichen-android-governance-core = { path = "../governance-core" }
+yichen-contracts = { path = "shared-transfer/yichen-contracts" }
+yichen-transfer = { path = "shared-transfer/yichen-transfer", default-features = false }
+yichen-interconnect = { path = "shared-transfer/yichen-interconnect" }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+sha2 = "=0.10.9"
+zeroize = "=1.9.0"
+zip = { version = "=4.6.1", default-features = false }
+hex = "=0.4.3"
+tokio = { version = "=1.52.3", features = ["rt-multi-thread", "net", "time", "sync", "io-util"] }
+
+[profile.release]
+panic = "abort"
+strip = "debuginfo"

@@ -1,0 +1,34 @@
+{
+  "id": "custom_text",
+  "branch": "text.custom.v2",
+  "type": "text_custom",
+  "title": "阅读与表达",
+  "note_id": "synthetic-presentation",
+  "note_version": 1,
+  "audience": "Host test reader",
+  "question": "How does an authored text layout preserve all paragraphs?",
+  "prototype": "Synthetic authored text, laid out without rewriting.",
+  "object": "Authored text",
+  "angle": "Free complete text layout",
+  "purpose": "Test exact paragraph references and positions",
+  "source": "Synthetic test fixture, not real media research",
+  "limits": "Host rendering evidence only, no claim of source accuracy",
+  "semantics": {"explicit_need": "Synthetic request for a text image", "fidelity": "All paragraphs are authored and unchanged", "layout": "One complete draft with two reading columns"},
+  "data": {
+    "document": {"paragraphs": [
+      {"id": "title", "text": "先读懂完整内容\n再决定如何表达"},
+      {"id": "overview", "text": "先取得材料，再研究内容，最后组织表达。没有取得的部分应明确标注，不能用标题代替实际阅读。"},
+      {"id": "main", "text": "阅读，不是逐段摘抄\n长内容按主题分批，持续维护全文提纲、术语与未决问题。最终稿应重新组织因果与前后关系。"},
+      {"id": "aside", "text": "材料可回查\n记录来源与范围。\n保留缺失区间。\n复用已有材料。"},
+      {"id": "ending", "text": "完整材料是基础，全文连贯是目标。\n版式负责让内容更容易阅读。"}
+    ]},
+    "canvas": {"width": 960, "height": 1020},
+    "blocks": [
+      {"id": "heading", "order": 1, "refs": ["title"], "x": 44, "y": 36, "width": 872, "height": 160, "role": "title"},
+      {"id": "overview", "order": 2, "refs": ["overview"], "x": 44, "y": 224, "width": 872, "height": 160, "role": "body"},
+      {"id": "main", "order": 3, "refs": ["main"], "x": 44, "y": 420, "width": 520, "height": 350, "role": "body"},
+      {"id": "aside", "order": 4, "refs": ["aside"], "x": 600, "y": 420, "width": 316, "height": 350, "role": "body"},
+      {"id": "ending", "order": 5, "refs": ["ending"], "x": 44, "y": 820, "width": 872, "height": 156, "role": "emphasis"}
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sequence_projection_search">查找工具、协议或路径</string>
+    <string name="sequence_projection_clear">清除查找</string>
+    <string name="sequence_projection_matches">匹配 %1$d 项工具 · %2$d 项协议</string>
+    <string name="sequence_projection_unassigned">基础与未分组能力</string>
+    <string name="sequence_projection_tool_count">%1$d 项</string>
+    <string name="sequence_projection_no_matches">没有匹配项</string>
+    <string name="sequence_projection_more">查看更多（剩余 %1$d 项）</string>
+    <string name="sequence_projection_protocol_count">%1$d 个节点 · %2$d 条连接</string>
+    <string name="sequence_projection_registry_metadata">目录与权限声明</string>
+    <string name="sequence_projection_definition_loading">正在读取原始工具定义</string>
+    <string name="sequence_projection_definition_error">工具定义暂不可用，请重试或刷新目录</string>
+    <string name="sequence_projection_definition_retry">重新读取定义</string>
+    <string name="sequence_projection_input_schema">输入 Schema</string>
+    <string name="sequence_projection_output_schema">输出 Schema</string>
+    <string name="sequence_projection_output_unspecified">该工具未声明输出 Schema</string>
+    <string name="sequence_projection_execution_contract">执行约定</string>
+    <string name="sequence_projection_protocol_metadata">协议范围与声明</string>
+    <string name="sequence_projection_protocol_contract">使用与结果约定</string>
+    <string name="sequence_projection_nodes">节点（%1$d）</string>
+    <string name="sequence_projection_bindings">连接（%1$d）</string>
+    <string name="sequence_projection_node_title">%1$s · %2$s</string>
+    <string name="sequence_projection_binding_title">%1$s → %2$s</string>
+    <string name="sequence_projection_unset">未设置</string>
+    <string name="sequence_projection_identifier">标识</string>
+    <string name="sequence_projection_llm_name">模型调用名</string>
+    <string name="sequence_projection_package">所属工具包</string>
+    <string name="sequence_projection_definition_hash">定义版本标识</string>
+    <string name="sequence_projection_behavior_path">行为路径</string>
+    <string name="sequence_projection_exposure">披露方式</string>
+    <string name="sequence_projection_access">权限范围声明</string>
+    <string name="sequence_projection_side_effect">副作用声明</string>
+    <string name="sequence_projection_enabled">目录启用状态</string>
+    <string name="sequence_projection_llm_callable">允许模型调用</string>
+    <string name="sequence_projection_canonical">正式能力引用</string>
+    <string name="sequence_projection_prerequisite">前置条件类型</string>
+    <string name="sequence_projection_version">版本</string>
+    <string name="sequence_projection_entry_node">入口节点</string>
+    <string name="sequence_projection_node_type">节点类型</string>
+    <string name="sequence_projection_interface">接口引用</string>
+    <string name="sequence_projection_instruction">节点指令</string>
+    <string name="sequence_projection_description">说明</string>
+</resources>

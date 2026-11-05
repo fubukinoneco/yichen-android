@@ -1,0 +1,80 @@
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #202726; background: #fff; }
+* { box-sizing: border-box; letter-spacing: 0; }
+html, body, #component { margin: 0; min-height: 100%; height: 100%; width: 100%; }
+body { overscroll-behavior: none; }
+button, input, textarea, select { font: inherit; }
+.component-failure { padding: 24px; font-size: 14px; line-height: 1.6; color: #606967; }
+.planning-compact { --text: 11px; --plan-rows: 176px; --task-rows: 104px; --money-rows: 80px; --row: 48px; --task-row: 48px; --chart: 48px; --header: 48px; --section-gap: 4px; font-size: var(--text); display: flex; flex-direction: column; gap: var(--section-gap); }
+[data-display-percent="50"] .planning-compact { --text: 11px; }
+[data-display-percent="75"] .planning-compact { --text: 11px; }
+[data-display-percent="125"] .planning-compact { --text: 13px; --plan-rows: 188px; --task-rows: 112px; --money-rows: 84px; --row: 52px; --task-row: 52px; --chart: 52px; }
+[data-display-percent="150"] .planning-compact { --text: 15px; --plan-rows: 200px; --task-rows: 120px; --money-rows: 92px; --row: 56px; --task-row: 56px; --chart: 56px; --header: 48px; --section-gap: 6px; }
+.planning-compact header { height: var(--header); display: flex; align-items: center; justify-content: space-between; }
+.planning-compact h2 { font-size: inherit; display: flex; align-items: center; gap: 8px; margin: 0; }
+.planning-compact h2 svg { color: #727c79; }
+.planning-compact button { color: inherit; cursor: pointer; min-height: 48px; font: inherit; border: 0; background: transparent; }
+.planning-compact header button { width: 48px; height: 48px; display: grid; place-items: center; color: #727c79; }
+.planning-compact button:focus-visible, .projection-scroll:focus-visible { outline: 2px solid #008875; outline-offset: -2px; }
+.projection-scroll { overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #c8d1ce transparent; touch-action: pan-y; padding-right: 3px; }
+.plan-scroll { max-height: var(--plan-rows); }
+.task-scroll { max-height: var(--task-rows); }
+.money-scroll { max-height: var(--money-rows); }
+.projection-date { margin: 0 0 4px; height: 16px; line-height: 16px; color: #737d7a; font-size: 11px; }
+.plan-date-group + .plan-date-group { margin-top: 10px; }
+.planning-compact .projection-plan-row { height: var(--row); display: flex; align-items: center; gap: 6px; padding: 4px 8px; width: 100%; text-align: left; border: 1px solid #c5e0d8; background: #f5faf8; border-radius: 8px; margin-bottom: 4px; }
+.planning-compact .projection-plan-row.is-future { border-color: #d0dced; background: #f7f9fc; }
+.status-dot { width: 6px; height: 6px; flex: 0 0 6px; background: #168976; border-radius: 50%; display: inline-block; }
+.is-future .status-dot { background: #6883b1; }
+.projection-plan-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.projection-plan-row small { color: #737d7a; flex-shrink: 0; font-size: .9em; }
+.planning-compact .projection-task-row, .planning-compact .projection-budget-row { display: flex; flex-direction: column; justify-content: center; width: 100%; height: var(--task-row); gap: 4px; text-align: left; padding: 4px 8px; margin-bottom: 4px; border: 1px solid #dce1e5; border-radius: 8px; background: #f8f9fb; }
+.task-title { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.task-title strong { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.task-title small { color: #727c79; font-size: .9em; }
+.task-progress { display: block; height: 4px; background: #e1e5e9; width: 100%; border-radius: 3px; overflow: hidden; flex-shrink: 0; }
+.task-progress i { display: block; height: 100%; background: #738aad; }
+.is-completed .task-progress i { background: #168976; }
+.planning-compact .projection-budget-row { height: auto; min-height: 80px; border-color: #e3dfd7; background: #faf9f6; }
+.projection-budget-row small { color: #737d7a; font-size: .9em; overflow-wrap: anywhere; }
+.projection-budget-row.is-exceeded { border-color: #e3b7a2; }
+.is-exceeded .task-progress i { background: #bc6d4c; }
+.planning-compact .projection-money-row { min-height: var(--money-rows); display: flex; align-items: center; gap: 8px; padding: 4px; width: 100%; text-align: left; border-bottom: 1px solid #edf0ee; }
+.money-chart { flex-shrink: 0; width: var(--chart); height: var(--chart); }
+.money-pie { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; background: #e5ebe8; }
+.money-pie > span { display: flex; flex-direction: column; justify-content: center; align-items: center; background: white; width: 76%; height: 76%; border-radius: 50%; gap: 3px; }
+.money-pie b { font-size: 1.2em; font-weight: 600; }
+.money-pie small { color: #737d7a; font-size: .75em; }
+.money-numbers { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.money-numbers > strong { font-weight: 600; }
+.money-numbers small { font-size: .85em; color: #737d7a; }
+.money-numbers > span { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; color: #727c79; }
+.money-numbers b { color: #202726; font-weight: 500; overflow-wrap: normal; white-space: nowrap; }
+.status-dot.expense { background: #e28b66; }
+.sidebar-notice { color: #737d7a; margin: 6px 0; font-size: inherit; line-height: 1.5; }
+.planning-compact .projection-more { color: #587465; padding: 0 8px; text-align: left; width: 100%; font-size: .95em; }
+#component { --plan-body: 12px; --plan-heading: 16px; --plan-small: 11px; --plan-gap: 12px; --plan-touch: 48px; }
+#component[data-display-percent="50"] { --plan-body: 10px; --plan-heading: 13px; --plan-small: 10px; --plan-gap: 8px; }
+#component[data-display-percent="75"] { --plan-body: 11px; --plan-heading: 14px; --plan-small: 10px; --plan-gap: 10px; }
+#component[data-display-percent="125"] { --plan-body: 16px; --plan-heading: 20px; --plan-small: 14px; --plan-gap: 16px; }
+#component[data-display-percent="150"] { --plan-body: 20px; --plan-heading: 25px; --plan-small: 18px; --plan-gap: 20px; --plan-touch: 56px; }
+#component .planning-page, #component .planning-editor { font-size: var(--plan-body); }
+#component .planning-page h1 { font-size: var(--plan-heading); }
+#component .planning-page h2, #component .planning-editor h2 { font-size: var(--plan-body); }
+#component .planning-page :is(button, input, select, textarea), #component .planning-editor :is(button, input, select, textarea) { font-size: inherit; min-height: var(--plan-touch); }
+#component .planning-page input[type="checkbox"], #component .planning-editor input[type="checkbox"] { min-height: 20px; }
+#component .planning-page-heading { padding: var(--plan-gap); flex-wrap: wrap; }
+#component .planning-page-tabs { flex-wrap: wrap; }
+#component .planning-page-tabs button { flex: 1 0 auto; }
+#component .planning-page :is(h1,h2,h3,p,label), #component .planning-editor :is(h2,label,p) { overflow-wrap: anywhere; }
+#component .planning-page .planning-icon-button { min-width: var(--plan-touch); width: var(--plan-touch); height: var(--plan-touch); flex-basis: var(--plan-touch); }
+#component .planning-page :is(.planning-money strong, .planning-money small, .planning-chart-legend b, .planning-chart-values dd, .planning-day-finance strong, .planning-day-finance small, .planning-agenda-time, .planning-agenda-date h2 span, .planning-currency-summary span) { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
+#component .planning-page .planning-agenda-time > span { white-space: normal; word-break: keep-all; }
+#component .planning-page .planning-record-main, #component .planning-page .planning-agenda-content { min-width: 0; }
+.planning-page :is(button, input, select, textarea):focus-visible, .planning-editor :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--color-accent-focus); outline-offset: 2px; }
+.planning-page button:disabled, .planning-editor button:disabled { cursor: default; opacity: .55; }
+.planning-compact .projection-plan-row { height: auto; min-height: var(--row); }
+.planning-compact .projection-plan-row > span { white-space: normal; overflow-wrap: anywhere; }
+.planning-compact .projection-plan-row small { white-space: nowrap; }
+.planning-compact .projection-task-row { height: auto; min-height: var(--task-row); }
+.planning-compact .task-title strong { white-space: normal; overflow-wrap: anywhere; }
+.planning-compact .projection-budget-row { border-color: #d9dfe7; background: #f4f7fb; }

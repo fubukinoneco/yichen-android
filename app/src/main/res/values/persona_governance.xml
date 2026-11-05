@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_persona_tab_editor">人格设置</string>
+    <string name="ui_persona_tab_active">待处理</string>
+    <string name="ui_persona_tab_history">历史记录</string>
+    <string name="ui_persona_change">提交变更</string>
+    <string name="ui_persona_mode_option">%1$s · %2$s</string>
+    <string name="ui_persona_mode_edit">展开或收起工作状态</string>
+    <string name="ui_persona_deadline">表决截止：%1$s</string>
+    <string name="ui_persona_created">创建时间：%1$s</string>
+    <string name="ui_persona_page_count">共 %1$s 项</string>
+    <string name="ui_persona_page_number">第 %1$s 页</string>
+    <string name="ui_persona_active_empty">暂无待处理的人格提案</string>
+    <string name="ui_persona_history_empty">暂无人格提案历史</string>
+    <string name="ui_persona_vote_agree">同意</string>
+    <string name="ui_persona_vote_reject">否决</string>
+    <string name="ui_persona_already_voted">你已完成本提案的表决</string>
+    <string name="ui_persona_not_voter">当前账号不在本提案的选民名单中</string>
+    <string name="ui_persona_governed_summary">人格、名称与工作状态 · 提案与表决</string>
+    <string name="ui_persona_basic">基本人格</string>
+    <string name="ui_persona_name">北辰名称</string>
+    <string name="ui_persona_selection">采用后的全局工作状态</string>
+    <string name="ui_persona_add_mode">添加工作状态</string>
+    <string name="ui_persona_remove_mode">移除此工作状态</string>
+    <string name="ui_persona_remove_mode_confirm">从候选内容中移除此工作状态？正在使用的状态仍受原采用规则保护。</string>
+    <string name="ui_persona_vote_summary">赞成 %1$d · 需要 %2$d · 选民 %3$d</string>
+    <string name="ui_persona_recover">核对并继续采用</string>
+    <string name="ui_persona_create_unknown">提交结果未知。请先查看提案列表并核对，确认后再刷新候选。</string>
+    <string name="ui_persona_preview">查看人格提示</string>
+    <string name="ui_persona_preview_configuration">当前已采用配置</string>
+    <string name="ui_persona_preview_latest">最近实际调用</string>
+    <string name="ui_persona_preview_unavailable">暂无实际调用记录</string>
+</resources>

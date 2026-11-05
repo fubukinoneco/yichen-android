@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_sequence_form_reply">回复</string>
+    <string name="ui_sequence_form_json">JSON 回复</string>
+    <string name="ui_sequence_form_yes">是</string>
+    <string name="ui_sequence_form_no">否</string>
+    <string name="ui_sequence_form_unselected">未选择</string>
+    <string name="ui_sequence_form_optional">%1$s（可选）</string>
+    <string name="ui_sequence_form_required">%1$s *</string>
+    <string name="ui_sequence_form_missing_field">%1$s：请填写</string>
+    <string name="ui_sequence_form_invalid_field">%1$s：格式不正确</string>
+    <string name="ui_sequence_form_invalid_json">请输入有效的 JSON 回复</string>
+    <string name="ui_sequence_form_too_large">回复超过大小限制</string>
+</resources>

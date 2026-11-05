@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_completion_setting_state">任务提醒通知 · %1$s</string>
+    <string name="ui_completion_allowed">已允许</string>
+    <string name="ui_completion_needs_permission">未授权</string>
+    <string name="ui_completion_system_blocked">系统已关闭</string>
+    <string name="ui_completion_unavailable">暂不可用</string>
+</resources>

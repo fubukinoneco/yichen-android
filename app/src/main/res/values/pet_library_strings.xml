@@ -1,0 +1,23 @@
+<resources>
+    <string name="ui_pet_library_enable">显示桌宠</string>
+    <string name="ui_pet_library_selected">桌宠形象</string>
+    <string name="ui_pet_library_builtin">内置 · 小辰</string>
+    <string name="ui_pet_library_import">导入桌宠包</string>
+    <string name="ui_pet_library_remove">删除自制桌宠</string>
+    <string name="ui_pet_library_idle">待机形象</string>
+    <string name="ui_pet_library_locked">请先解锁本身份</string>
+    <string name="ui_pet_library_importing">正在校验完整 v2 桌宠包…</string>
+    <string name="ui_pet_library_added">桌宠已保存，可在形象列表中选择</string>
+    <string name="ui_pet_library_replaced">桌宠素材已替换，原选择已保留</string>
+    <string name="ui_pet_library_unavailable">本身份桌宠库不可读取，原文件未被重置</string>
+    <string name="ui_pet_library_changed">身份或桌宠库已变化，请重新选择；旧素材仍保留</string>
+    <string name="ui_pet_library_invalid">导入失败：需使用标准 v2 ZIP，根部只有 pet.json 与 spritesheet.webp，图集为 1536×2288 WebP；原素材未被替换</string>
+    <string name="ui_pet_library_incomplete">图集不完整：九行动作和十六方向必须都有素材；原素材未被替换</string>
+    <string name="ui_pet_library_too_large">桌宠包过大或可用存储不足；WebP 最多 32 MiB，用户桌宠最多 32 个</string>
+    <string name="ui_pet_library_picker_unavailable">文件选择器不可用，请检查系统文件应用</string>
+    <string name="ui_pet_library_replace_title">替换同名桌宠包？</string>
+    <string name="ui_pet_library_replace_message">“%1$s”的稳定 ID 已存在。确认后替换该桌宠素材，保留当前选择；取消则保留旧包。</string>
+    <string name="ui_pet_library_replace">替换素材</string>
+    <string name="ui_pet_library_remove_message">删除“%1$s”的本身份副本，并切回内置小辰？原导入文件不会删除。</string>
+    <string name="ui_pet_selected_reply_accessibility">%1$s：%2$s</string>
+</resources>

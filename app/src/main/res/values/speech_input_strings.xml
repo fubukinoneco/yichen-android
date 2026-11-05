@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_speech_input_role">%1$s · 语音输入</string>
+</resources>

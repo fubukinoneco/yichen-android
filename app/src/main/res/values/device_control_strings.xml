@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_device_control_service">易辰受控手机操作</string>
+    <string name="ui_device_control_description">仅在已授权的北辰任务中读取当前窗口的可见控件标签与状态、截图或执行手机操作。页面文字也可能发送到当前获准的非本地模型，须另有敏感读取与外传许可；已有系统开关不代替这些许可。密码及明确敏感页面不读取结构正文，不读取输入框已有正文，不自动输入密码、不自动提交；受保护截图由系统拒绝。只按需观察，不在空闲时扫描。可随时在系统设置关闭；升级后暂不可用时须手动重新开启服务。</string>
+</resources>

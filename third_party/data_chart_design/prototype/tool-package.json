@@ -1,0 +1,98 @@
+{
+  "status": "isolated-contract-candidate-not-registered",
+  "package": {
+    "schema_version": "1.0",
+    "package_id": "prototype.data_chart",
+    "display_name": "基础图表工具包",
+    "description": "固定登记表到图像的复用工具；不自行补造知识、不自行决定是否配图。隔离候选，不是正式注册。",
+    "parent_package_id": null
+  },
+  "definitions": [
+    {
+      "schema_version": "1.0",
+      "capability_id": "prototype.data_chart.design_stage",
+      "llm_name": "data_chart_design_stage",
+      "description": "数据图表设计：导航、所选登记表、提交后直接调用固定绘图工具；不调用模型。维护入口entry.json。",
+      "package_id": "prototype.data_chart",
+      "exposure_mode": "discoverable",
+      "access_profile": "ordinary",
+      "behavior_path": [],
+      "canonical_action_ref": null,
+      "prerequisite_kind": null,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "strict": true,
+      "enabled": true,
+      "llm_callable": true,
+      "foundational": false,
+      "side_effect": "process",
+      "failure_policy": "continue",
+      "timeout_seconds": null,
+      "allowed_control_modes": [
+        "workspace",
+        "project"
+      ]
+    },
+    {
+      "schema_version": "1.0",
+      "capability_id": "prototype.data_chart.render",
+      "llm_name": "data_chart_render",
+      "description": "从已完成的登记表生成PNG和校验记录。固定脚本，无模型调用，不接受任意代码或外部数据URL。",
+      "package_id": "prototype.data_chart",
+      "exposure_mode": "discoverable",
+      "access_profile": "ordinary",
+      "behavior_path": [],
+      "canonical_action_ref": null,
+      "prerequisite_kind": null,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "registration": {
+            "type": "object"
+          },
+          "out_dir": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "registration",
+          "out_dir"
+        ],
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object"
+      },
+      "strict": true,
+      "enabled": true,
+      "llm_callable": true,
+      "foundational": false,
+      "side_effect": "process",
+      "failure_policy": "continue",
+      "timeout_seconds": null,
+      "allowed_control_modes": [
+        "workspace",
+        "project"
+      ]
+    }
+  ],
+  "local_handlers": {
+    "prototype.data_chart.design_stage": "ability.mjs await dispatch(request)",
+    "prototype.data_chart.render": "toolkit.mjs renderChart(registration,{outDir:out_dir})"
+  },
+  "permission_boundary": "正式登记须由原owner完成D2、权限、路径授权与发布检查；本原型不获得任何正式权限。",
+  "dependency_boundary": "复用相邻实验目录中的固定版本供应商资产；不是可搬走即安装的正式分发包。"
+}

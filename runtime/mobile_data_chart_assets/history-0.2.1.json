@@ -1,0 +1,422 @@
+{
+  "schema_version": "1.0",
+  "protocol_id": "beichen.data_chart.design",
+  "protocol_name": "\u6570\u636e\u56fe\u8868\u8bbe\u8ba1",
+  "version": "0.2.1",
+  "description": "\u6570\u636e\u56fe\u8868\u8bbe\u8ba1\uff1a\u771f\u5b9e\u6559\u5b66\u3001\u5bf9\u8bdd\u8005\u660e\u786e\u8981\u6c42\u56fe\u793a\uff0c\u6216\u5df2\u6709\u89e3\u91ca\u4ecd\u660e\u786e\u4e0d\u7406\u89e3\u4e14\u56fe\u80fd\u89e3\u51b3\u5177\u4f53\u56f0\u96be\u65f6\u4f7f\u7528\u3002\u666e\u901a\u95ee\u7b54\u3001\u7b80\u77ed\u5b9a\u4e49\u3001\u6da6\u8272\u548c\u65e0\u56fe\u793a\u589e\u76ca\u65f6\u4e0d\u8fdb\u5165\uff1b\u5141\u8bb8\u9000\u51fa\u4e0d\u753b\u56fe\u3002 \u8c03\u7528\u524d\u5148\u7cbe\u8bfb\u672c\u80fd\u529b\u53ca\u4f9d\u8d56\u5de5\u5177beichen.data_chart.design_stage\uff1b\u4ec5\u9605\u8bfb\u80fd\u529b\u4e0d\u4f1a\u81ea\u52a8\u62ab\u9732\u4f9d\u8d56\u3002\u56fe\u578b\u5df2\u77e5\u53ef\u76f4\u63a5\u7cbe\u8bfbrender\u5e76\u8bfb\u53d6\u5176form\u3002",
+  "disclosure": "core",
+  "group_id": null,
+  "entry_node": "disclose",
+  "nodes": [
+    {
+      "schema_version": "1.0",
+      "node_id": "disclose",
+      "node_type": "tool",
+      "title": "\u6309\u4f1a\u8bdd\u9636\u6bb5\u62ab\u9732",
+      "description": "",
+      "interface_ref": {
+        "schema_version": "1.0",
+        "kind": "tool",
+        "ref_id": "beichen.data_chart.design_stage",
+        "display_name": null,
+        "registry_hint": null
+      },
+      "instruction": null,
+      "frontend_fields": {},
+      "metadata": {
+        "tool_argument_bindings": {
+          "request": {
+            "context_key": "request"
+          }
+        }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "node_id": "output",
+      "node_type": "output",
+      "title": "\u8fd4\u56de\u672c\u9636\u6bb5\u6750\u6599",
+      "description": "",
+      "interface_ref": null,
+      "instruction": null,
+      "frontend_fields": {},
+      "metadata": {}
+    }
+  ],
+  "bindings": [
+    {
+      "schema_version": "1.0",
+      "from_node": "disclose",
+      "to_node": "output",
+      "label": null,
+      "condition": null,
+      "is_default": false
+    }
+  ],
+  "allowed_node_types": [
+    "tool",
+    "mcp",
+    "skill",
+    "script",
+    "protocol",
+    "llm_step",
+    "condition",
+    "frontend",
+    "memory",
+    "output",
+    "policy"
+  ],
+  "when_to_use": "\u771f\u5b9e\u6559\u5b66\u3001\u660e\u786e\u56fe\u793a\u9700\u6c42\u3001\u5df2\u6709\u89e3\u91ca\u4ecd\u660e\u786e\u4e0d\u7406\u89e3\uff0c\u4e14\u56fe\u6709\u5177\u4f53\u589e\u76ca\u3002",
+  "when_not_to_use": "\u666e\u901a\u95ee\u7b54\u3001\u7b80\u77ed\u5b9a\u4e49\u3001\u6da6\u8272\u6216\u65e0\u56fe\u793a\u589e\u76ca\uff1b\u8fdb\u5165\u540e\u4ecd\u53efexit\u3002",
+  "output_contract": "\u4e09\u9636\u6bb5\u5b8c\u6574\u5bfc\u822a\u3001\u6240\u9009\u767b\u8bb0\u8868\u4e0e\u53ef\u586b\u6a21\u677f\u3001\u56fa\u5b9a\u751f\u6210PNG\u5f15\u7528\u3002\u5148\u8865\u5168\u771f\u5b9e\u4e8b\u5b9e\u518d\u63d0\u4ea4\uff1b\u751f\u6210\u4e0d\u53d1\u9001\uff0c\u53d1\u9001\u7531\u72ec\u7acb\u5de5\u5177\u660e\u786e\u51b3\u5b9a\u3002\u6b63\u5e38\u5bf9\u8bdd\u53ea\u8bb2\u89e3\u91ca\u548c\u5fc5\u8981\u6f84\u6e05\uff0c\u4e0d\u9010\u5b57\u6bb5\u64ad\u62a5\u5185\u90e8\u8bd5\u9519\u3002",
+  "repair_notes": "\u6267\u884c\u524d\u5148\u901a\u8fc7beichen_describe_capability\u7cbe\u8bfb\u672c\u80fd\u529b\u5b9a\u4e49\u4e0ebeichen.data_chart.design_stage\u5de5\u5177\uff0c\u4e24\u8005\u7f3a\u4e00\u4e0d\u53ef\uff1b\u5df2\u8bfb\u5f53\u524d\u5b9a\u4e49\u65e0\u9700\u53cd\u590d\u63cf\u8ff0\u3002\u80fd\u529b\u62ab\u9732\u4e0d\u81ea\u52a8\u6388\u4e88\u4f9d\u8d56\u5de5\u5177\uff0c\u4e0d\u7ed5\u8fc7D2\u3002\u9636\u6bb5\u6761\u4ef6\u89c1\u672c\u80fd\u529binput_schema.request\u8bf4\u660e\uff1b\u6309\u6bcf\u6b21next_request\u586b\u7a7a\u3002\u751f\u6210\u540e\u4ec5\u9700\u53d1\u9001\u65f6\u53e6\u8bfb\u5e76\u8c03\u7528beichen.data_chart.send\u3002\u8f93\u5165\u9519\u8bef\u6309issues\u4e00\u6b21\u4fee\u6b63\uff0c\u4e0d\u76f2\u6362session\u3002",
+  "allow_normal_users": false,
+  "frontend_fields": {},
+  "metadata": {
+    "publication": "android_data_chart_v1",
+    "model_calls": false,
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object",
+          "properties": {
+            "session": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+              "maxLength": 64,
+              "description": "\u5f53\u524dRun\u5185\u81ea\u5b9a\u7684\u4f1a\u8bdd/\u56fe\u5b9e\u4f8b\u7f16\u53f7\uff0c\u4f8b\u5982chart_1\u6216bars\uff1b\u4e0d\u7528\u70b9\u53f7\u3002\u4e0d\u662fbar.general.v2\u8fd9\u6837\u7684\u56fe\u7c7b\u578b\u6807\u8bc6\u3002"
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "navigate",
+                "select",
+                "submit",
+                "exit",
+                "form"
+              ],
+              "description": "\u6309request\u8bf4\u660e\u9009\u62e9\u9636\u6bb5\uff1a\u5bfc\u822a\u3001\u9009\u578b\u3001\u63d0\u4ea4\u3001\u9000\u51fa\u6216\u53ea\u8bfb\u5355\u578b\u8868\u5355"
+            },
+            "branch": {
+              "type": "string",
+              "enum": [
+                "architecture.general.v2",
+                "workflow.general.v2",
+                "sequence.general.v2",
+                "dataflow.general.v2",
+                "lifecycle.general.v2",
+                "erd.general.v2",
+                "class.general.v2",
+                "tree.general.v2",
+                "timeline.general.v2",
+                "waterfall.general.v2",
+                "mindmap.general.v2",
+                "line.general.v2",
+                "bar.general.v2",
+                "pie.general.v2"
+              ],
+              "description": "\u5b8c\u6574\u56fe\u7c7b\u578b\u53f6\u5b50\u6807\u8bc6\uff0c\u4f8b\u5982bar.general.v2\uff1b\u4f7f\u7528\u5bfc\u822a\u9996\u5217\u503c\uff0c\u4e0d\u7528bar/general\u5c55\u793a\u8def\u5f84\u3002"
+            },
+            "trigger": {
+              "type": "string",
+              "enum": [
+                "teaching",
+                "explicit_visual_request",
+                "persistent_confusion"
+              ],
+              "description": "navigate\u5fc5\u586b\uff1b\u6559\u5b66\u3001\u660e\u786e\u56fe\u793a\u8981\u6c42\u6216\u5df2\u6709\u89e3\u91ca\u4ecd\u4e0d\u7406\u89e3\u3002\u6240\u6709\u7c7b\u578b\u5747\u9700need/trigger_evidence/expected_gain"
+            },
+            "need": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000,
+              "description": "navigate\u5fc5\u586b\uff1a\u8981\u89e3\u51b3\u7684\u5177\u4f53\u7406\u89e3\u9700\u6c42"
+            },
+            "trigger_evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000,
+              "description": "navigate\u5fc5\u586b\uff1a\u5f53\u524d\u5bf9\u8bdd\u6ee1\u8db3trigger\u7684\u771f\u5b9e\u4f9d\u636e"
+            },
+            "expected_gain": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000,
+              "description": "navigate\u5fc5\u586b\uff0c\u5bf9\u6240\u6709trigger\u9002\u7528\uff1a\u56fe\u76f8\u5bf9\u7eaf\u6587\u5b57\u7684\u5177\u4f53\u589e\u76ca"
+            },
+            "confusion_evidence": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000,
+              "description": "persistent_confusion\u5fc5\u586b\uff1a\u5df2\u6709\u89e3\u91ca\u540e\u4ecd\u672a\u7406\u89e3\u7684\u771f\u5b9e\u4f9d\u636e"
+            },
+            "single_insufficient": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000,
+              "description": "select\u591a\u56fe\u5fc5\u586b\uff1a\u4e3a\u4f55\u4e00\u5f20\u56fe\u4e0d\u8db3\uff1b\u5355\u56fe\u7701\u7565"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000,
+              "description": "exit\u5fc5\u586b\uff1a\u9000\u51fa\u4e0d\u753b\u56fe\u7684\u7406\u7531"
+            },
+            "prior_explanation_refs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 8000
+              },
+              "description": "persistent_confusion\u5fc5\u586b\uff1a\u5f53\u524d\u5bf9\u8bdd\u4e2d\u5df2\u6709\u89e3\u91ca\u7684\u5f15\u7528\uff0c\u4e0d\u65b0\u9020\u8bc1\u636e"
+            },
+            "selection": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "description": "select\u5fc5\u586b\u3002\u5355\u56fe\u6700\u5c0f\u793a\u4f8b[{id:'bars',branch:'bar.general.v2'}]\uff1b\u591a\u56fe\u624d\u5fc5\u987b\u8865\u5404\u56fe\u89d2\u8272\u5b57\u6bb5\u3002",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                    "maxLength": 64,
+                    "description": "\u5f53\u524dRun\u5185\u81ea\u5b9a\u7684\u4f1a\u8bdd/\u56fe\u5b9e\u4f8b\u7f16\u53f7\uff0c\u4f8b\u5982chart_1\u6216bars\uff1b\u4e0d\u7528\u70b9\u53f7\u3002\u4e0d\u662fbar.general.v2\u8fd9\u6837\u7684\u56fe\u7c7b\u578b\u6807\u8bc6\u3002"
+                  },
+                  "branch": {
+                    "type": "string",
+                    "enum": [
+                      "architecture.general.v2",
+                      "workflow.general.v2",
+                      "sequence.general.v2",
+                      "dataflow.general.v2",
+                      "lifecycle.general.v2",
+                      "erd.general.v2",
+                      "class.general.v2",
+                      "tree.general.v2",
+                      "timeline.general.v2",
+                      "waterfall.general.v2",
+                      "mindmap.general.v2",
+                      "line.general.v2",
+                      "bar.general.v2",
+                      "pie.general.v2"
+                    ],
+                    "description": "\u5b8c\u6574\u56fe\u7c7b\u578b\u53f6\u5b50\u6807\u8bc6\uff0c\u4f8b\u5982bar.general.v2\uff1b\u4f7f\u7528\u5bfc\u822a\u9996\u5217\u503c\uff0c\u4e0d\u7528bar/general\u5c55\u793a\u8def\u5f84\u3002"
+                  },
+                  "object": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  },
+                  "angle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  }
+                },
+                "required": [
+                  "id",
+                  "branch"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "pairwise": {
+              "type": "array",
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                      "maxLength": 64,
+                      "description": "\u5f53\u524dRun\u5185\u81ea\u5b9a\u7684\u4f1a\u8bdd/\u56fe\u5b9e\u4f8b\u7f16\u53f7\uff0c\u4f8b\u5982chart_1\u6216bars\uff1b\u4e0d\u7528\u70b9\u53f7\u3002\u4e0d\u662fbar.general.v2\u8fd9\u6837\u7684\u56fe\u7c7b\u578b\u6807\u8bc6\u3002"
+                    }
+                  },
+                  "distinction": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000
+                  }
+                },
+                "required": [
+                  "ids",
+                  "distinction"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "registrations": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                    "maxLength": 64,
+                    "description": "\u5f53\u524dRun\u5185\u81ea\u5b9a\u7684\u4f1a\u8bdd/\u56fe\u5b9e\u4f8b\u7f16\u53f7\uff0c\u4f8b\u5982chart_1\u6216bars\uff1b\u4e0d\u7528\u70b9\u53f7\u3002\u4e0d\u662fbar.general.v2\u8fd9\u6837\u7684\u56fe\u7c7b\u578b\u6807\u8bc6\u3002"
+                  },
+                  "branch": {
+                    "type": "string",
+                    "enum": [
+                      "architecture.general.v2",
+                      "workflow.general.v2",
+                      "sequence.general.v2",
+                      "dataflow.general.v2",
+                      "lifecycle.general.v2",
+                      "erd.general.v2",
+                      "class.general.v2",
+                      "tree.general.v2",
+                      "timeline.general.v2",
+                      "waterfall.general.v2",
+                      "mindmap.general.v2",
+                      "line.general.v2",
+                      "bar.general.v2",
+                      "pie.general.v2"
+                    ],
+                    "description": "\u5b8c\u6574\u56fe\u7c7b\u578b\u53f6\u5b50\u6807\u8bc6\uff0c\u4f8b\u5982bar.general.v2\uff1b\u4f7f\u7528\u5bfc\u822a\u9996\u5217\u503c\uff0c\u4e0d\u7528bar/general\u5c55\u793a\u8def\u5f84\u3002"
+                  },
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "architecture",
+                      "workflow",
+                      "sequence",
+                      "dataflow",
+                      "lifecycle",
+                      "erd",
+                      "class",
+                      "tree",
+                      "timeline",
+                      "waterfall",
+                      "mindmap",
+                      "line",
+                      "bar",
+                      "pie"
+                    ],
+                    "description": "\u5feb\u6377render\u7684\u660e\u786e\u56fe\u578b\uff1bsubmit\u901a\u5e38\u7701\u7565\u7ee7\u627f\uff0c\u4e0d\u4e0ebranch\u77db\u76fe"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u56fe\u6807\u9898"
+                  },
+                  "note_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u6765\u6e90\u7b14\u8bb0/\u8bf4\u660e\u6750\u6599\u7f16\u53f7"
+                  },
+                  "audience": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u56fe\u7684\u8bfb\u8005"
+                  },
+                  "question": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u5177\u4f53\u8981\u89e3\u91ca\u7684\u95ee\u9898"
+                  },
+                  "prototype": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u53ef\u72ec\u7acb\u6210\u7acb\u7684\u8bb2\u89e3\uff0c\u5305\u542b\u7406\u7531\u3001\u6761\u4ef6\u548c\u672a\u77e5\uff0c\u4e0d\u80fd\u53ea\u5199\u56fe\u6807\u9898"
+                  },
+                  "object": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u56fe\u4e2d\u7684\u5bf9\u8c61\uff1bselect\u5df2\u586b\u5219submit\u53ef\u7701\u7565\u7ee7\u627f\uff0c\u91cd\u586b\u987b\u9010\u5b57\u4e00\u81f4"
+                  },
+                  "angle": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u89e3\u91ca\u89d2\u5ea6\uff1bselect\u5df2\u586b\u5219submit\u53ef\u7701\u7565\u7ee7\u627f\uff0c\u91cd\u586b\u987b\u9010\u5b57\u4e00\u81f4"
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u5177\u4f53\u7406\u89e3\u589e\u76ca\uff1bselect\u5df2\u586b\u5219submit\u53ef\u7701\u7565\u7ee7\u627f\uff0c\u91cd\u586b\u987b\u9010\u5b57\u4e00\u81f4"
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u6570\u636e\u6765\u6e90\u5e76\u660e\u786e\u5b9e\u5f55\u3001\u8ba1\u5212\u6216\u6a21\u62df\uff0c\u4e0d\u80fd\u634f\u9020\u771f\u5b9e\u6765\u6e90"
+                  },
+                  "limits": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "\u56fe\u4e0d\u80fd\u8bc1\u660e\u4ec0\u4e48\u6216\u6709\u610f\u7701\u7565\u4ec0\u4e48"
+                  },
+                  "note_version": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "\u8bf4\u660e\u6750\u6599\u7684\u6b63\u6574\u6570\u7248\u672c\uff0c\u6a21\u677fnull\u987b\u586b\u5199"
+                  },
+                  "semantics": {
+                    "type": "object",
+                    "description": "\u5b8c\u6574\u56de\u7b54\u6240\u9009\u8868\u5355semanticFields\u7684\u6bcf\u4e2a\u4e13\u5c5e\u95ee\u9898\uff1b\u672a\u77e5\u5e94\u6f84\u6e05\uff0c\u4e0d\u586b\u7a7a\u503c"
+                  },
+                  "data": {
+                    "type": "object",
+                    "description": "\u6309\u6240\u9009\u8868\u5355dataContract\u586b\u5199\uff1b\u5148form\u53ef\u8bfb\u7ed3\u6784\u6a21\u677f\uff0c\u4e0d\u731c\u5b57\u6bb5\u3001\u4e0d\u63d0\u4f9b\u4ee3\u7801"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false,
+                "description": "\u6a21\u677f\u4e0d\u662f\u53ef\u76f4\u63a5\u6267\u884c\u7684\u6570\u636e\uff1a\u7a7a\u5b57\u7b26\u4e32/null/\u7a7a\u6570\u7ec4\u987b\u6309\u771f\u5b9e\u6750\u6599\u586b\u5168\uff0c\u4e0d\u80fd\u7528\u6a21\u677f\u503c\u634f\u9020\u4e8b\u5b9e\u3002\u9700\u6709id\u3001title\u3001note_id\u3001\u6b63\u6574\u6570note_version\u3001audience\u3001question\u3001prototype\u3001object\u3001angle\u3001purpose\u3001source\u3001limits\u3001semantics\u3001data\u3002source\u660e\u786e\u5b9e\u5f55/\u8ba1\u5212/\u6a21\u62df\u53ca\u6765\u6e90\uff1b\u7f3a\u4e4f\u4e8b\u5b9e\u6216\u5206\u652f\u8bed\u4e49\u65f6\u5148\u6f84\u6e05/\u9000\u51fa\u3002submit\u4e2d\u5df2\u9009\u5b9a\u7684branch/type\u548cobject/angle/purpose\u53ef\u7701\u7565\u7ee7\u627f\uff0c\u82e5\u586b\u5199\u5fc5\u987b\u539f\u6587\u4e00\u81f4\u3002"
+              },
+              "description": "submit\u5fc5\u586b\uff1a\u6bcf\u4e2a\u5df2\u9009\u5b9e\u4f8b\u4e00\u4efd\u767b\u8bb0\uff1b\u6cbfselect\u8fd4\u56denext_request\u6a21\u677f\u586b\u7a7a\uff0c\u89d2\u8272\u9501\u5b9a\u5b57\u6bb5\u53ef\u7701\u7565"
+            }
+          },
+          "required": [
+            "action",
+            "session"
+          ],
+          "additionalProperties": false,
+          "description": "navigate\u5fc5\u987b\u7ed9trigger\u3001need\u3001trigger_evidence\u3001expected_gain\uff1bpersistent_confusion\u53e6\u7ed9prior_explanation_refs\u548cconfusion_evidence\u3002select\u53ea\u9700session\u548cselection\uff1b\u5355\u56fe\u63a8\u8350\u4ec5{id:'bars',branch:'bar.general.v2'}\uff0cid\u662f\u81ea\u5b9a\u5b9e\u4f8b\u540d\uff0cbranch\u624d\u662f\u5bfc\u822a\u5b8c\u6574\u7c7b\u578b\u6807\u8bc6\u3002\u591a\u56fe\u53e6\u7ed9\u5404\u56feobject/angle/purpose\u3001single_insufficient\u3001pairwise\u5168\u90e8\u56fe\u5bf9\u5dee\u5f02\u3002submit\u63d0\u4ea4registrations\uff1b\u5df2\u9009branch/type\u53ca\u89d2\u8272\u5b57\u6bb5\u7701\u7565\u5373\u53ef\u7ee7\u627f\uff0c\u82e5\u91cd\u586b\u5fc5\u987b\u539f\u6587\u4e00\u81f4\u3002form\u53ea\u8bfb\u5355\u4e00branch\u7684\u5b8c\u6574\u8868\u5355\u548c\u6a21\u677f\uff0c\u4e0d\u521b\u5efa\u4f1a\u8bdd\u3001\u4e0d\u51fa\u56fe\u3002exit\u7ed9reason\u3002"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "generation_sends": false,
+    "maintenance_owner": "android_data_chart"
+  },
+  "tags": [
+    "android",
+    "education",
+    "visual-explanation"
+  ]
+}

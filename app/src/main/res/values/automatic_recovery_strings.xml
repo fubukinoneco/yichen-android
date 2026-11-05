@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_automatic_recovery_title">自动任务需要处理</string>
+    <string name="ui_automatic_recovery_login">请打开易辰并输入密码，恢复自动任务的定时唤醒。</string>
+    <string name="ui_automatic_recovery_channel">已保存的模型渠道不可用，请检查模型选择、授权和已保存密钥。自动任务恢复未完成。</string>
+    <string name="ui_automatic_recovery_disconnected">模型连接已由你断开，自动任务不会自行重新连接。</string>
+    <string name="ui_automatic_recovery_failed">自动任务恢复未确认，请打开易辰检查身份、模型渠道和后台授权。</string>
+</resources>

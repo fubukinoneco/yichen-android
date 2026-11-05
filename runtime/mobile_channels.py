@@ -1,0 +1,365 @@
+"""One physical-call FIFO shared by mobile Beichen and the workbench.
+
+The wrapper is installed at the existing transport, not around a whole Run.
+Private request-budget and generation hooks are pinned to the immutable source
+snapshot; they do not alter provider payloads, authentication or tool contracts.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+import threading
+
+from channel_call_queue import (
+    ChannelCallCancelled, ChannelCallQueue, ChannelCallTimeout,
+    ChannelQueueClosed, ChannelQueueFull,
+)
+from core.llm_core.config_store import ConfigStore, ConfigStoreError
+from core.llm_core.contracts import ChannelsConfig, ErrorInfo, Operation
+from core.llm_core.remote_call.base import ProviderAdapter, ProviderError
+from core.llm_core.remote_call.http_transport import HttpTransport, _REQUEST_BUDGET
+from core.llm_core.runtime import LLMCoreRuntime
+from mobile_formal_wire_diagnostics import (
+    formal_worker_request, forget_formal_request, new_wire_call, observe_core_lifecycle,
+    observe_core_result, observed_stream, wire_event, wire_finish, wire_receive,
+)
+
+
+class QueuedHttpTransport:
+    def __init__(self, transport: HttpTransport, queue: ChannelCallQueue, channel_id: str,
+                 credential_check=None):
+        self.transport = transport
+        self.queue = queue
+        self.channel_id = channel_id
+        self.credential_check = credential_check
+
+    def _check_credential(self):
+        if self.credential_check is None:
+            return
+        try:
+            self.credential_check()
+        except Exception as exc:
+            raise ProviderError(ErrorInfo(code="AUTH-001", module="AUTH",
+                message="Shared mobile channel authority is unavailable")) from exc
+
+    @contextmanager
+    def _slot(self, diagnostic_call=None):
+        budget = _REQUEST_BUDGET.get()
+        lease = None
+        try:
+            self._check_credential()
+            if budget is not None:
+                self.transport._check_budget(budget)
+            ticket = self.queue.enqueue(
+                self.channel_id, deadline=None if budget is None else budget.deadline,
+            )
+            wire_event(diagnostic_call, "wire.queue.wait")
+            lease = self.queue.acquire(
+                ticket, cancellation_check=None if budget is None else budget.cancellation_check,
+            )
+            wire_event(diagnostic_call, "wire.queue.acquired")
+        except ChannelCallCancelled as exc:
+            raise ProviderError(ErrorInfo(code="TASK-CANCELLED", module="TASK",
+                                          message="Queued provider call cancelled")) from exc
+        except ChannelCallTimeout as exc:
+            raise self.transport._total_budget_error() from exc
+        except (ChannelQueueClosed, ChannelQueueFull) as exc:
+            raise ProviderError(ErrorInfo(code="QUEUE-001", module="QUEUE",
+                                          message="Mobile channel admission unavailable", retryable=True)) from exc
+        try:
+            self._check_credential()
+            if budget is not None:
+                self.transport._check_budget(budget)
+            yield
+        finally:
+            if lease is not None:
+                lease.release()
+
+    def request_json(self, *args, **kwargs):
+        call = new_wire_call("json", kwargs.get("json_body"))
+        try:
+            with self._slot(call):
+                wire_event(call, "wire.transport.enter")
+                result = self.transport.request_json(*args, **kwargs)
+                wire_receive(call, result)
+            wire_finish(call)
+            return result
+        except BaseException as error:
+            wire_finish(call, error)
+            raise
+
+    def stream_sse(self, *args, **kwargs):
+        call = new_wire_call("sse", kwargs.get("json_body"))
+        try:
+            with self._slot(call):
+                wire_event(call, "wire.transport.enter")
+                stream = iter(self.transport.stream_sse(*args, **kwargs))
+                try:
+                    yield from observed_stream(stream, call)
+                finally:
+                    close = getattr(stream, "close", None)
+                    if close is not None:
+                        close()
+            wire_finish(call)
+        except BaseException as error:
+            wire_finish(call, error)
+            raise
+
+    def stream_json_lines(self, *args, **kwargs):
+        call = new_wire_call("json_lines", kwargs.get("json_body"))
+        try:
+            with self._slot(call):
+                wire_event(call, "wire.transport.enter")
+                stream = iter(self.transport.stream_json_lines(*args, **kwargs))
+                try:
+                    yield from observed_stream(stream, call)
+                finally:
+                    close = getattr(stream, "close", None)
+                    if close is not None:
+                        close()
+            wire_finish(call)
+        except BaseException as error:
+            wire_finish(call, error)
+            raise
+
+    def reconnect(self):
+        self.transport.reconnect()
+
+    def close(self):
+        # An active synchronous call retains the FIFO lease until it returns.
+        self.transport.close()
+
+
+_WEBSOCKET_SPEECH_OPERATIONS = {
+    "qwen": {Operation.SPEECH_TO_TEXT},
+    "volcengine": {Operation.SPEECH_TO_TEXT, Operation.TEXT_TO_SPEECH},
+}
+
+
+class _QueuedWebSocketSpeechAdapter(ProviderAdapter):
+    """Keep the original WebSocket speech protocol inside the shared FIFO."""
+
+    def __init__(self, adapter):
+        super().__init__(adapter.channel, adapter.runtime, adapter.artifacts)
+        self.delegate = adapter
+        self.provider_id = adapter.provider_id
+        self.transport = adapter.transport
+
+    def execute(self, request, progress=None, resume_state=None):
+        if request.operation not in _WEBSOCKET_SPEECH_OPERATIONS[self.provider_id]:
+            return self.delegate.execute(request, progress, resume_state)
+        # These pinned provider operations call ws_connect directly and never
+        # use request_json; wrapping HTTP operations here would double-acquire.
+        with self.transport._slot():
+            result = self.delegate.execute(request, progress, resume_state)
+            self.transport._check_credential()
+            budget = _REQUEST_BUDGET.get()
+            if budget is not None:
+                self.transport.transport._check_budget(budget)
+            return result
+
+    def stream(self, request):
+        yield from self.delegate.stream(request)
+
+    def reconnect(self):
+        self.delegate.reconnect()
+
+    def close(self):
+        self.delegate.close()
+
+    def health(self):
+        return self.delegate.health()
+
+
+def install_channel_queue(runtime, queue: ChannelCallQueue, *, credential_checks=None):
+    for channel_id, adapter in tuple(runtime.manager._adapters.items()):
+        from mobile_speech import MobileLocalSpeechAdapter
+        if isinstance(adapter, MobileLocalSpeechAdapter):
+            if adapter.shared_call_queue is not queue:
+                raise ValueError("Local speech is attached to another mobile channel queue")
+            continue
+        transport = getattr(adapter, "transport", None)
+        if isinstance(transport, QueuedHttpTransport):
+            if transport.queue is not queue:
+                raise ValueError("Provider is already attached to another mobile channel queue")
+            if credential_checks is not None:
+                transport.credential_check = credential_checks.get(channel_id)
+        else:
+            if not isinstance(transport, HttpTransport):
+                raise ValueError("Mobile shared channels currently require the original HTTP transport")
+            adapter.transport = QueuedHttpTransport(transport, queue, channel_id,
+                None if credential_checks is None else credential_checks.get(channel_id))
+        if adapter.provider_id in _WEBSOCKET_SPEECH_OPERATIONS and not isinstance(adapter, _QueuedWebSocketSpeechAdapter):
+            runtime.manager._adapters[channel_id] = _QueuedWebSocketSpeechAdapter(adapter)
+
+
+class _MobileChannelsConfigView:
+    """Expose the published runtime routes without persisting their credentials."""
+
+    def __init__(self, store: ConfigStore, channels):
+        self._store = store
+        self._channels = channels
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    def load_channels(self) -> ChannelsConfig:
+        return self._channels().model_copy(deep=True)
+
+    def load_all(self):
+        # Reuse the original read/error contract, with only channels redirected.
+        return ConfigStore.load_all(self)
+
+    def _reject_channel_write(self, *args, **kwargs):
+        raise ConfigStoreError("mobile.channels.shared_catalog_required")
+
+    add_channel = _reject_channel_write
+    update_channel = _reject_channel_write
+    delete_channel = _reject_channel_write
+    enable_channels = _reject_channel_write
+    replace_channels = _reject_channel_write
+    create_channel_from_template = _reject_channel_write
+    save_channels = _reject_channel_write
+
+    def _write_model(self, path, model):
+        if isinstance(model, ChannelsConfig) or Path(path).resolve() == self.channels_path.resolve():
+            self._reject_channel_write()
+        return self._store._write_model(path, model)
+
+    def _write_raw_json(self, path, value):
+        if Path(path).resolve() == self.channels_path.resolve():
+            self._reject_channel_write()
+        return self._store._write_raw_json(path, value)
+
+
+class MobileCoreRuntime(LLMCoreRuntime):
+    def __init__(self, config_dir, *, shared_call_queue: ChannelCallQueue,
+                 channels_config_override=None, credential_checks=None, speech_port=None,
+                 physical_work_settled=None):
+        self.shared_call_queue = shared_call_queue
+        self._mobile_channels_override = channels_config_override
+        self._mobile_credential_checks = credential_checks
+        self._mobile_speech_port = speech_port
+        self._physical_tasks_lock = threading.RLock()
+        self._physical_tasks = set()
+        self._physical_finished = set()
+        self._physical_work_settled = physical_work_settled
+        self._physical_activity_observer = None
+        self._physical_activity_error = None
+        self._mobile_publication_cleanup_unknown = False
+        super().__init__(config_dir)
+
+    def submit(self, request):
+        # Publication and the original capacity/ownership admission are atomic.
+        with self._lifecycle_lock:
+            try:
+                return super().submit(request)
+            except BaseException:
+                forget_formal_request(request)
+                raise
+
+    def _observe(self, stage, *, record=None, **details):
+        super()._observe(stage, record=record, **details)
+        observe_core_lifecycle(stage, record=record, **details)
+
+    def _emit(self, record, event_type, **fields):
+        result = super()._emit(record, event_type, **fields)
+        observe_core_result(record.request, event_type, **fields)
+        return result
+
+    def _run_task(self, record):
+        key = (record.generation, record.task_id)
+        with self._physical_tasks_lock:
+            self._physical_tasks.add(key)
+        try:
+            self._publish_physical_activity()
+            with formal_worker_request(record.request, record=record):
+                return super()._run_task(record)
+        finally:
+            with self._physical_tasks_lock:
+                self._physical_tasks.discard(key)
+                self._physical_finished.add(key)
+            self._publish_physical_activity()
+            if self._physical_work_settled is not None:
+                self._physical_work_settled()
+
+    def physical_execution_active_count(self):
+        """Only original dispatched workers; logical cancellation is not return."""
+        with self._physical_tasks_lock:
+            return len(self._physical_tasks)
+
+    def bind_physical_activity_observer(self, observer):
+        if observer is not None and not callable(observer):
+            raise TypeError("physical activity observer must be callable")
+        with self._physical_tasks_lock:
+            self._physical_activity_observer = observer
+        self._publish_physical_activity()
+
+    def _publish_physical_activity(self):
+        with self._physical_tasks_lock:
+            observer = self._physical_activity_observer
+        if observer is not None:
+            try:
+                # Never hold physical ownership across native/business publication.
+                observer()
+                self._physical_activity_error = None
+            except Exception as error:
+                # Projection failure must not replace provider work or its cleanup.
+                self._physical_activity_error = type(error).__name__
+
+    def sequence_task_physically_active(self, task_id, generation):
+        """A logical cancel/generation switch is not physical completion."""
+        with self._physical_tasks_lock:
+            key = (generation, task_id)
+            if key in self._physical_tasks:
+                return True
+            if key in self._physical_finished:
+                return False
+            if generation != self._generation:
+                return None
+            with self._worker_lock, self._task_cancellations_lock:
+                return task_id in self._task_ownership or task_id in self._task_cancellations
+
+    def publish_mobile_channels(self, channels, credential_checks):
+        """Use the original generation reload only after all physical work ends."""
+        with self._lifecycle_lock, self._physical_tasks_lock:
+            with self._worker_lock:
+                if (self._physical_tasks or self._task_ownership or self._active_workers
+                        or not self._input_queue.empty() or self.queue_manager.snapshot()):
+                    return False
+            previous = (self._mobile_channels_override, self._mobile_credential_checks, self.channels_config)
+            lifecycle = (self._generation, self.manager, self._running, self._coordinator, self._executor)
+            self._mobile_channels_override = channels
+            self._mobile_credential_checks = credential_checks
+            self.channels_config = channels.model_copy(deep=True)
+            try:
+                self.reload_repair()
+            except BaseException:
+                current = (self._generation, self.manager, self._running, self._coordinator, self._executor)
+                self._mobile_publication_cleanup_unknown = current != lifecycle
+                if not self._mobile_publication_cleanup_unknown:
+                    self._mobile_channels_override, self._mobile_credential_checks, self.channels_config = previous
+                raise
+            return True
+
+    def _build_generation(self):
+        if self._mobile_channels_override is not None:
+            self.channels_config = self._mobile_channels_override.model_copy(deep=True)
+            if not isinstance(self.config_store, _MobileChannelsConfigView):
+                self.config_store = _MobileChannelsConfigView(
+                    self.config_store, lambda: self.channels_config,
+                )
+        super()._build_generation()
+        from mobile_speech import install_mobile_speech_adapters
+        install_mobile_speech_adapters(self, port=self._mobile_speech_port,
+            shared_call_queue=self.shared_call_queue, credential_checks=self._mobile_credential_checks)
+        from mobile_deepseek import install_mobile_deepseek_adapters
+        install_mobile_deepseek_adapters(self)
+        from mobile_minimax import install_mobile_compatible_reasoning
+        install_mobile_compatible_reasoning(self)
+        from mobile_openai_adapter import install_mobile_openai_adapters
+        install_mobile_openai_adapters(self)
+        from mobile_ollama import install_mobile_ollama_adapters
+        install_mobile_ollama_adapters(self)
+        install_channel_queue(self, self.shared_call_queue,
+                              credential_checks=self._mobile_credential_checks)

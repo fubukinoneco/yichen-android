@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_b_processing">处理中</string>
+    <string name="ui_b_retry_read">重新读取设置</string>
+    <string name="ui_b_stale_draft">设置版本已变化，编辑内容已保留；返回列表重新打开可载入新版本。</string>
+    <string name="ui_b_loading">正在读取设置</string>
+    <string name="ui_b_back_unknown">无法确认当前编辑状态。仍然返回可能丢失未保存内容。</string>
+    <string name="ui_b_back_stay">留在此页</string>
+    <string name="ui_b_back_leave">仍然返回</string>
+</resources>

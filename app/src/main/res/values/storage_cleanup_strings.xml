@@ -1,0 +1,21 @@
+<resources>
+    <string name="ui_storage_cleanup_title">选择清理本地文件</string>
+    <string name="ui_storage_cleanup_uploads">上传附件</string>
+    <string name="ui_storage_cleanup_speech">成功语音</string>
+    <string name="ui_storage_cleanup_next">检查所选文件</string>
+    <string name="ui_storage_cleanup_next_page">下一页</string>
+    <string name="ui_storage_cleanup_all_page">全选本页 %1$d 项</string>
+    <string name="ui_storage_cleanup_selection_limit">每次最多选择 %1$d 项，请分批操作。</string>
+    <string name="ui_storage_cleanup_empty">本页没有可选文件。</string>
+    <string name="ui_storage_cleanup_copy_names">应用内副本名称、大小与修改时间</string>
+    <string name="ui_storage_cleanup_partial_list">列表未完整读取，仅显示已确认的副本。</string>
+    <string name="ui_storage_cleanup_confirm_title">确认删除所选副本？</string>
+    <string name="ui_storage_cleanup_warning">仅删除本应用内的所选副本，不修改原文件、历史正文、认知或回执。历史消息和记忆中的这些文件引用将无法再打开，所选语音也将无法播放。此操作无法撤销。</string>
+    <string name="ui_storage_cleanup_total">%1$d 个副本，共 %2$s</string>
+    <string name="ui_storage_cleanup_delete">删除这些副本</string>
+    <string name="ui_storage_cleanup_busy">请等待任务、录音、播放和待发送附件结束后重新选择。</string>
+    <string name="ui_storage_cleanup_changed">所选文件或确认已变化，请取消并重新选择。</string>
+    <string name="ui_storage_cleanup_failed">操作不可用，登录、连接或文件状态可能已改变。未报告成功的项目不要视为已删除。</string>
+    <string name="ui_storage_cleanup_result">已删除 %1$d 个副本，%2$s；未删除 %3$d 个。旧文件引用将按不可用处理。</string>
+    <string name="ui_storage_cleanup_failure_item">%1$s：未删除，请重新检查文件状态。</string>
+</resources>

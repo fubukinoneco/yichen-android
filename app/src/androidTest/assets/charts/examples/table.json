@@ -1,0 +1,32 @@
+{
+  "id": "standard_table",
+  "branch": "table.general.v2",
+  "type": "table",
+  "title": "材料处理记录",
+  "note_id": "synthetic-presentation",
+  "note_version": 1,
+  "audience": "Host test reader",
+  "question": "Which source values are known, zero, missing or exact strings?",
+  "prototype": "Synthetic exact structured cells, not inferred data.",
+  "object": "Structured table",
+  "angle": "Exact comparison",
+  "purpose": "Test blanks, numeric formatting and column units",
+  "source": "Synthetic table fixture",
+  "limits": "No inferred values",
+  "semantics": {"data_fidelity": "Keep every exact cell, null blank and zero visible", "measurement": "Units are per column; original row identifiers remain in the first column"},
+  "data": {
+    "width": 960,
+    "columns": [
+      {"id": "source", "label": "材料", "width": 3, "align": "left"},
+      {"id": "duration", "label": "已读时长", "width": 2, "align": "right", "unit": "秒"},
+      {"id": "status", "label": "说明", "width": 4, "align": "left"}
+    ],
+    "rows": [
+      {"id": "subtitle", "cells": ["字幕 001", "53.000", "保留已核验时间定位"]},
+      {"id": "frames", "cells": ["画面 002", 0, "0是实测值，不代表缺失"]},
+      {"id": "unknown", "cells": ["音轨 003", null, "未知时长保持空白，不补0"]},
+      {"id": "precise", "cells": ["原文 004", "9007199254740993.00", "大数和小数位作为字符串原样显示"]}
+    ],
+    "notes": ["演示数据，不对应真实媒体研究结果。"]
+  }
+}

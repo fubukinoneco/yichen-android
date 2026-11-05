@@ -1,0 +1,8 @@
+<resources>
+    <string name="ui_persona_avatar">北辰头像</string>
+    <string name="ui_persona_avatar_choose">选择头像</string>
+    <string name="ui_persona_avatar_clear">恢复默认头像</string>
+    <string name="ui_persona_avatar_loading">正在读取所选头像…</string>
+    <string name="ui_persona_avatar_unavailable">当前无法选择头像，请确认连接后重试。</string>
+    <string name="ui_persona_avatar_invalid">无法读取头像。请选择可读取的 PNG、JPEG、WebP 或 GIF 图片（不超过 20 MiB、1.44 亿像素）。</string>
+</resources>

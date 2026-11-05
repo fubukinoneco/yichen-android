@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_quick_title">北辰快捷对话</string>
+    <string name="ui_quick_add_tile">添加快捷对话按钮</string>
+    <string name="ui_quick_close">关闭小窗</string>
+    <string name="ui_quick_resize">调整小窗大小</string>
+    <string name="ui_quick_resize_done">完成调整</string>
+    <string name="ui_quick_more">更多小窗操作</string>
+    <string name="ui_quick_appearance">快捷对话外观</string>
+    <string name="ui_quick_background_color">小窗背景颜色</string>
+    <string name="ui_quick_background_transparency">小窗背景透明度</string>
+    <string name="ui_quick_font_size">小窗字体大小</string>
+    <string name="ui_quick_recording">正在录音 · %1$d 秒</string>
+    <string name="ui_quick_microphone_denied">系统未允许小窗录音，请在易辰中检查录音权限。</string>
+    <string name="ui_quick_unavailable">快捷对话未开启，请检查悬浮窗权限或系统快捷设置。</string>
+</resources>

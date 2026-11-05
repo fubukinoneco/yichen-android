@@ -1,0 +1,116 @@
+{
+  "schema_version": "1.0",
+  "protocol_id": "prototype.data_chart.design",
+  "protocol_name": "数据图表设计",
+  "version": "0.2.0",
+  "description": "数据图表设计：真实教学、对话者明确要求图示，或已有解释仍明确不理解且图能解决具体困难时使用。普通问答、简短定义、润色和无图示增益时不进入；允许退出不画图。",
+  "disclosure": "on_request",
+  "group_id": null,
+  "entry_node": "disclose",
+  "nodes": [
+    {
+      "schema_version": "1.0",
+      "node_id": "disclose",
+      "node_type": "tool",
+      "title": "按会话阶段披露",
+      "description": "",
+      "interface_ref": {
+        "schema_version": "1.0",
+        "kind": "tool",
+        "ref_id": "prototype.data_chart.design_stage",
+        "display_name": null,
+        "registry_hint": null
+      },
+      "instruction": null,
+      "frontend_fields": {},
+      "metadata": {
+        "argument_bindings": {
+          "request": {
+            "context_key": "request"
+          }
+        }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "node_id": "output",
+      "node_type": "output",
+      "title": "返回本阶段材料",
+      "description": "",
+      "interface_ref": null,
+      "instruction": null,
+      "frontend_fields": {},
+      "metadata": {
+        "argument_bindings": {
+          "result": {
+            "node_output": {
+              "node_id": "disclose",
+              "path": []
+            }
+          }
+        }
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "schema_version": "1.0",
+      "from_node": "disclose",
+      "to_node": "output",
+      "label": null,
+      "condition": null,
+      "is_default": false
+    }
+  ],
+  "allowed_node_types": [
+    "tool",
+    "mcp",
+    "skill",
+    "script",
+    "protocol",
+    "llm_step",
+    "condition",
+    "frontend",
+    "memory",
+    "output",
+    "policy"
+  ],
+  "when_to_use": "真实教学、明确图示需求、连续解释仍不理解，且有具体图示增益。",
+  "when_not_to_use": "普通问答、简短定义、无图示增益；进入后可退出。",
+  "output_contract": "三步：完整导航、所选登记表、提交后固定工具直接出图。允许退出。第三步不回显整表、不再转交给模型调用render。",
+  "repair_notes": "",
+  "allow_normal_users": false,
+  "frontend_fields": {
+    "prototype_only": true,
+    "business_stages": [
+      "navigate",
+      "select",
+      "submit"
+    ],
+    "maintenance_entry": "entry.json",
+    "materials": [
+      "entry.json",
+      "forms-v2/",
+      "ability.mjs",
+      "toolkit.mjs"
+    ],
+    "not_production_registered": true
+  },
+  "metadata": {
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "request"
+      ]
+    }
+  },
+  "tags": [
+    "education",
+    "visual-explanation"
+  ]
+}

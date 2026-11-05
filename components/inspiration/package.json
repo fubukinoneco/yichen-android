@@ -1,0 +1,13 @@
+{
+  "name": "yichen-android-inspiration",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "lucide-react": "1.22.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1"
+  }
+}

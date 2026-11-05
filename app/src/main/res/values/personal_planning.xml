@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_personal_profile">个人资料</string>
+    <string name="ui_planning_archive">归档</string>
+    <string name="ui_new">新建</string>
+</resources>

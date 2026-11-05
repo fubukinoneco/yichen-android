@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>日志</title><link rel="stylesheet" href="styles.css"><script type="module" src="main.js"></script></head>
+<body><main>
+  <div class="folder-tools"><p id="folder-state" class="cache-note">正在检查 AI 文件夹…</p><button id="choose-folder" class="icon" title="选择或补权 AI 文件夹" aria-label="选择或补权 AI 文件夹">{{FolderOpen}}</button><button id="refresh" class="icon" title="刷新文件夹" aria-label="刷新文件夹">{{RefreshCw}}</button></div>
+  <p id="feedback" role="status" aria-live="polite" hidden></p>
+  <section id="library" aria-label="历史日志">
+    <div class="toolbar"><h1>记录 <span id="count"></span></h1><button id="create" class="primary" disabled>{{Plus}}<span>新日志</span></button></div>
+    <p id="empty" class="empty">正在读取日志目录…</p><p id="other-files" class="cache-note" hidden></p><div id="entries"></div><button id="more" class="more" hidden>加载更多</button>
+  </section>
+  <section id="editor" aria-label="编辑日志" hidden><form id="entry-form">
+    <div class="toolbar editor-tools">
+      <button id="back" type="button" class="icon" aria-label="返回记录" title="返回记录">{{ArrowLeft}}</button><span id="edit-state">新日志</span>
+      <button id="remove" type="button" class="icon danger" aria-label="删除日志" title="删除日志" hidden>{{Trash2}}</button>
+      <button id="save" type="submit" class="primary">{{Save}}<span>保存</span></button>
+    </div>
+    <label for="date">日期</label><input id="date" type="date" required>
+    <label for="title">标题 <span class="optional">可不填</span></label><input id="title" type="text" maxlength="120" autocomplete="off">
+    <label for="body">正文</label><textarea id="body" rows="14" maxlength="20000" required></textarea>
+    <p class="editor-meta"><span id="length">0 / 20000</span><span id="saved-at"></span></p>
+    <button id="inspect" type="button" hidden>检查保存与恢复状态</button>
+    <section id="recovery" aria-label="处理上次保存" hidden><h2>上次保存未完成或未确认</h2><p id="recovery-note"></p><label for="current-preview">当前文件</label><textarea id="current-preview" rows="5" readonly></textarea><label for="recovery-preview">恢复副本</label><textarea id="recovery-preview" rows="5" readonly></textarea><div class="recovery-actions"><button id="keep-current" type="button">保留当前稿</button><button id="restore-backup" type="button">恢复旧稿</button><button id="use-pending" type="button">采用此草稿</button><button id="discard-pending" type="button" class="danger">删除未完成草稿</button></div></section>
+  </form></section>
+</main>
+<dialog id="decision" aria-labelledby="decision-title"><h2 id="decision-title"></h2><p id="decision-text"></p><div class="dialog-actions"><button id="cancel-decision">取消</button><button id="confirm-decision" class="primary"></button></div></dialog>
+</body></html>

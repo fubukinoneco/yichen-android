@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_module_preview">模块功能预览</string>
+    <string name="ui_module_preview_summary">当前模块与组件</string>
+    <string name="ui_module_preview_modules">模块</string>
+    <string name="ui_module_preview_workbench">执行北辰中枢之外的 AI 任务，并承接北辰分派的智能体任务。</string>
+    <string name="ui_module_preview_planning">管理日历事件、任务与子任务、重复安排、收支预算及归档。</string>
+    <string name="ui_module_preview_inspiration">按自定义模板生成灵感，筛选候选内容并组合结果。</string>
+    <string name="ui_component_page_unavailable">暂时无法打开组件</string>
+    <string name="ui_component_page_loading">正在打开组件</string>
+</resources>

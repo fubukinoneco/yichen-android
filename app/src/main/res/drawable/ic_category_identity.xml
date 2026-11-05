@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Original Yichen category artwork; commands keep their standard symbols. -->
+    <path android:fillColor="@android:color/transparent" android:strokeColor="#397DB1"
+        android:strokeWidth="1.6" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M12,4.5A3.5,3.5 0,1 1,12,11.5A3.5,3.5 0,1 1,12,4.5 M5,21V18A7,7 0,0 1,19,18V21 M3,4H6 M18,4H21" />
+</vector>

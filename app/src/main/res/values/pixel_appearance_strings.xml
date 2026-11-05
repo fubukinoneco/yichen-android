@@ -1,0 +1,36 @@
+<resources>
+    <string name="ui_pixel_appearance_title">像素小屋形象</string>
+    <string name="ui_pixel_appearance_selected">已选中</string>
+    <string name="ui_pixel_appearance_choose">形象</string>
+    <string name="ui_pixel_appearance_import">导入</string>
+    <string name="ui_pixel_appearance_restore">恢复默认</string>
+    <string name="ui_pixel_appearance_builtin">小辰 · 默认</string>
+    <string name="ui_pixel_appearance_action">动作</string>
+    <string name="ui_pixel_appearance_direction">朝向</string>
+    <string name="ui_pixel_appearance_idle">静止</string>
+    <string name="ui_pixel_appearance_walk">行走</string>
+    <string name="ui_pixel_appearance_sit">坐下</string>
+    <string name="ui_pixel_appearance_lie">躺下</string>
+    <string name="ui_pixel_appearance_work">工作</string>
+    <string name="ui_pixel_appearance_work_seated">坐着工作</string>
+    <string name="ui_pixel_appearance_exercise">运动</string>
+    <string name="ui_pixel_appearance_down">正面</string>
+    <string name="ui_pixel_appearance_left">左侧</string>
+    <string name="ui_pixel_appearance_up">背面</string>
+    <string name="ui_pixel_appearance_right">右侧</string>
+    <string name="ui_pixel_appearance_loading">正在读取</string>
+    <string name="ui_pixel_appearance_importing">正在导入</string>
+    <string name="ui_pixel_appearance_locked">请先解锁本身份</string>
+    <string name="ui_pixel_appearance_unavailable">形象暂不可用，未重置已有记录</string>
+    <string name="ui_pixel_appearance_unknown">形象保存结果未确认</string>
+    <string name="ui_pixel_appearance_cleanup_pending">已保存，旧素材清理未完成</string>
+    <string name="ui_pixel_appearance_changed">形象选择或工作区已改变，请重新选择</string>
+    <string name="ui_pixel_appearance_invalid">角色文件无效，原选择已保留</string>
+    <string name="ui_pixel_appearance_too_large">角色文件或形象库已达上限</string>
+    <string name="ui_pixel_appearance_picker_unavailable">无法打开文件选择器</string>
+    <string name="ui_pixel_appearance_added">已导入并选中</string>
+    <string name="ui_pixel_appearance_replace_title">替换同名角色？</string>
+    <string name="ui_pixel_appearance_replace_message">确认替换“%1$s”的本机素材？取消将保留原选择。</string>
+    <string name="ui_pixel_appearance_replace">替换</string>
+    <string name="ui_pixel_appearance_replaced">已替换并选中</string>
+</resources>

@@ -1,0 +1,14 @@
+<resources>
+    <string name="ui_sequence_title">序轨协议</string>
+    <string name="ui_sequence_registry">工具包与能力协议</string>
+    <string name="ui_sequence_refresh">刷新目录</string>
+    <string name="ui_sequence_disconnected">解锁身份后读取当前目录</string>
+    <string name="ui_sequence_loading">正在读取目录</string>
+    <string name="ui_sequence_empty">尚未注册手机专用能力协议</string>
+    <string name="ui_sequence_count">%1$d 项工具 · %2$d 项协议</string>
+    <string name="ui_sequence_packages">工具包</string>
+    <string name="ui_sequence_protocols">能力协议</string>
+    <string name="ui_sequence_alias">兼容入口</string>
+    <string name="ui_sequence_definition">定义</string>
+    <string name="ui_sequence_error">目录读取失败，请重试</string>
+</resources>

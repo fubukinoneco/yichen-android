@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_tts_voice_heading">本地 TTS 音色</string>
+    <string name="ui_tts_voice_local_only">仅用于内置语音合成渠道；外部渠道的音色沿用各渠道参数。</string>
+    <string name="ui_tts_voice_summary">%1$s · %2$s</string>
+    <string name="ui_tts_voice_model_button">音色模型：%1$s</string>
+    <string name="ui_tts_voice_speaker_button">说话人：%1$s</string>
+    <string name="ui_tts_voice_model_title">选择音色模型</string>
+    <string name="ui_tts_voice_speaker_title">选择说话人</string>
+    <string name="ui_tts_voice_model_item">%1$s（%2$d 个音色）</string>
+    <string name="ui_tts_voice_speaker_item">音色 %1$d</string>
+    <string name="ui_tts_voice_import">导入音色模型</string>
+    <string name="ui_tts_voice_remove">删除导入模型</string>
+    <string name="ui_tts_voice_refresh">重新读取音色库</string>
+    <string name="ui_tts_voice_remove_confirm">删除“%1$s”的应用内副本？不会删除原文件。当前选用的模型不可删除，请先选择其他模型。</string>
+    <string name="ui_tts_voice_import_notice">选择已导出为 sherpa-onnx VITS 中文词典格式的 ZIP 包，内含 voice.json、model.onnx、tokens.txt、lexicon.txt。训练原始 pth、ckpt 或其他引擎格式不支持。包不超过 300 MiB，模型不超过 256 MiB。导入会校验并加载模型，可能耗时、占用内存和耗电；不联网、不合成、不播放，也不自动切换当前音色。</string>
+    <string name="ui_tts_voice_choose_file">选择 ZIP 包</string>
+    <string name="ui_tts_voice_not_loaded">尚未读取</string>
+    <string name="ui_tts_voice_loading">读取音色库…</string>
+    <string name="ui_tts_voice_saving">保存音色选择…</string>
+    <string name="ui_tts_voice_importing">等待选择或校验音色模型…</string>
+    <string name="ui_tts_voice_imported">模型已导入；当前音色保持不变。</string>
+    <string name="ui_tts_voice_busy">语音模型、录音、播放、唤醒或存储清理正在使用资源，请停止后重新读取。</string>
+    <string name="ui_tts_voice_outcome_unknown">保存结果尚未确认，请重新读取音色库，不要重复导入或提交。</string>
+    <string name="ui_tts_voice_revision_conflict">音色库已改变，本次未提交，请重新读取后选择。</string>
+    <string name="ui_tts_voice_scope_changed">身份或页面已改变，本次操作未确认。重新进入后读取音色库。</string>
+    <string name="ui_tts_voice_space">手机可用存储不足，原音色库未替换。</string>
+    <string name="ui_tts_voice_memory">可用内存不足以安全加载此模型，原音色保持不变。</string>
+    <string name="ui_tts_voice_limit">模型文件、包大小或音色库数量超出上限，未新增模型。</string>
+    <string name="ui_tts_voice_selected_in_use">当前音色模型不能删除，请先选择其他模型。</string>
+    <string name="ui_tts_voice_library_invalid">音色库或文件校验失败，未自动重置或替换。请检查文件并重新读取。</string>
+    <string name="ui_tts_voice_package_invalid">文件缺失、校验不符或不是当前支持的完整 VITS 中文音色包。原音色保持不变。</string>
+    <string name="ui_tts_voice_receipt_invalid">音色回执无效，请重新读取；不要重复提交。</string>
+    <string name="ui_tts_voice_failed">无法读取或保存音色。请重新读取后再操作。</string>
+    <string name="ui_tts_voice_worker_failed">音色模型未能加载或合成，独立语音进程已停止。原音色库保留；请检查导出模型。</string>
+    <string name="ui_tts_voice_worker_unknown">独立语音进程是否已停止尚未确认。已保留文件并暂停修改和清理；不要重复提交，请稍后重新读取。</string>
+</resources>

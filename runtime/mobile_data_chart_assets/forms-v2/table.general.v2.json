@@ -1,0 +1,18 @@
+{
+  "id": "table.general.v2",
+  "name": "标准表格",
+  "notationScope": "独立标准表格图型；白底、清晰表头和细分隔线，不属于文本作图，不是电子表格编辑器。",
+  "semanticFields": {
+    "data_fidelity": "结构化表头、行列和单元格是否原样？精确数值用字符串保留格式；null/空串保持空白，不补0、不补数据。",
+    "measurement": "各列单位、比较口径和关键行标识是什么？列宽/对齐与注释如何保证可读，不隐去未知值？"
+  },
+  "dataContract": [
+    "width可选480..3200整数，默认960。columns:[{id,label,width?,align?,unit?}]，1..16列，id唯一；width为正比例权重0.1..100，align=left|center|right。",
+    "rows:[{id,cells:[string|finite_number|null]}]，1..1000行，行id唯一，每行cells长度须等于列数。按输入顺序显示；null渲染空白，不当0。",
+    "保留精确格式/大数/小数位/前导0时使用字符串。标题来自registration.title；单位来自各列unit；notes:[string]为已写好的原样注释，可省略。",
+    "固定可读字号24像素，按列宽自然换行；优先一张自然长图，现有高度<=12000、像素<=8000000、PNG<=8MiB。",
+    "确实超限才两张，重复表头和列单位，整行续页，保留调用方原关键标识，不拆坏单元格。两张仍超限明确失败，不截行/截字/缩成不可读，不自动增加第三张。"
+  ],
+  "commonDataRule": "只接收数据，不接收HTML/CSS/图片/嵌套图。超宽需要用户重新选择列或布局，不静默省略列。生成不发送、不自动保存。",
+  "sources": []
+}

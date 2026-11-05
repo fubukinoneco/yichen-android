@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_speech_retry_settings">重新读取语音设置</string>
+    <string name="ui_wake_retry_settings">重新读取唤醒设置</string>
+    <string name="ui_speech_reply_heading">语音回复</string>
+    <string name="ui_speech_tts_output">开启 TTS 语音回复</string>
+    <string name="ui_speech_auto_play">自动播放语音回复</string>
+    <string name="ui_speech_with_text">语音同时显示文字</string>
+    <string name="ui_speech_channel_models">STT / TTS 渠道与模型</string>
+    <string name="ui_speech_preferences_summary">语音输入、回复与播放</string>
+    <string name="ui_speech_saving">正在同步语音设置</string>
+    <string name="ui_speech_settings_failed">无法同步语音设置，请返回后重试</string>
+    <string name="ui_speech_microphone">按住说话</string>
+    <string name="ui_speech_recording">正在录音</string>
+    <string name="ui_speech_transcribing">正在识别语音</string>
+    <string name="ui_speech_input_failed">语音输入失败，未发送消息</string>
+    <string name="ui_speech_play">播放语音</string>
+    <string name="ui_speech_stop">停止播放</string>
+</resources>

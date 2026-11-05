@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_memory_subjective_notice">记忆库是客观记录。其他为主观认知，如有修改需求，推荐和ai沟通，让ai自己来认识到问题，自己修改。</string>
+    <string name="ui_social_natural_language_notice">推荐使用自然语言和ai沟通了解功能，并且用自然语言沟通让ai来修改，而不是自己手动修改。</string>
+    <string name="ui_memory_cognition_read_only">认知</string>
+    <string name="ui_memory_knowledge_read_only">知识</string>
+    <string name="ui_memory_weekly_read_only">周记</string>
+    <string name="ui_memory_monthly_read_only">月记</string>
+    <string name="ui_memory_yearly_read_only">年记</string>
+    <string name="ui_memory_read_only_summary">查看记录</string>
+</resources>

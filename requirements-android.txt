@@ -1,0 +1,38 @@
+# Native availability is a build gate, not an assumption.
+pydantic==2.12.4
+pydantic-core==2.41.5
+jsonschema==4.25.0
+jsonschema-specifications==2025.9.1
+rpds-py==0.28.0
+httpx==0.28.1
+websockets==16.0
+regex==2024.9.11
+Pillow==11.0.0
+markdown-it-py==4.0.0
+mdurl==0.1.2
+pypdf==6.16.1
+olefile==0.47
+defusedxml==0.7.1
+tzdata==2026.2
+annotated-types==0.8.0
+typing-extensions==4.16.0
+typing-inspection==0.4.4
+attrs==26.1.0
+referencing==0.37.0
+anyio==4.15.1
+certifi==2026.10.19
+httpcore==1.0.9
+idna==3.20
+h11==0.16.0
+pypinyin==0.55.0
+# Official MCP client import closure. SDK sources and license are unchanged in third_party.
+httpx-sse==0.4.3
+pydantic-settings==2.12.0
+python-dotenv==1.1.1
+sse-starlette==3.0.3
+starlette==0.49.3
+uvicorn==0.38.0
+click==8.2.1
+python-multipart==0.0.20
+# Extraction only: no downloads/postprocessors, plugins, cookies or external JS.
+yt-dlp==2026.10.26

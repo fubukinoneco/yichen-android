@@ -1,0 +1,339 @@
+:root {
+  color-scheme: light;
+  --body:16px;
+  --meta:13px;
+  --heading:18px;
+  --ink:#1e2429;
+  --muted:#57636c;
+  --accent:#147b67;
+  --line:#d8dfe2;
+  font-family:
+    system-ui,
+    "Microsoft YaHei",
+    sans-serif;
+  color: var(--ink);
+  background: #fff;
+  font-size: var(--body);
+  letter-spacing: 0;
+}
+:root[data-display-percent="50"] {
+  --body:12px;
+  --meta:12px;
+  --heading:15px;
+}
+:root[data-display-percent="75"] {
+  --body:14px;
+  --meta:12px;
+  --heading:16px;
+}
+:root[data-display-percent="125"] {
+  --body:18px;
+  --meta:15px;
+  --heading:20px;
+}
+:root[data-display-percent="150"] {
+  --body:21px;
+  --meta:17px;
+  --heading:23px;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 760px;
+  margin: auto;
+  padding: 12px 16px 24px;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  letter-spacing: 0;
+}
+button {
+  min-height: 48px;
+  min-width: 48px;
+  border: 0;
+  border-radius: 6px;
+  background: #f0f3f4;
+  color: var(--ink);
+  padding: 8px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+}
+button:hover {
+  background: #e4eaea;
+}
+button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+.primary {
+  background: var(--accent);
+  color: #fff;
+}
+.primary:hover {
+  background: #106653;
+}
+.danger {
+  color: #a42932;
+}
+.icon {
+  background: transparent;
+  padding: 12px;
+}
+.icon:hover {
+  background: #edf2f1;
+}
+svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  stroke-width: 1.8;
+}
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #2f608c;
+  outline-offset: 3px;
+}
+::selection {
+  background: #cde9df;
+}
+input,
+textarea {
+  caret-color: var(--accent);
+}
+[hidden] {
+  display: none !important;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  margin: 0 0 12px;
+}
+.toolbar h1 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--heading);
+  font-weight: 650;
+}
+.toolbar h1 span {
+  color: var(--muted);
+  font-size: var(--meta);
+  font-weight: 400;
+  margin-inline-start: 4px;
+}
+.cache-note {
+  font-size: var(--meta);
+  line-height: 1.55;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  background: #fff4db;
+  color: #704807;
+  border-radius: 4px;
+}
+.folder-tools {
+  display: flex;
+  align-items: start;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.folder-tools .cache-note {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: #edf3f7;
+  color: #2f608c;
+  margin: 0;
+}
+.folder-tools button {
+  flex: 0 0 48px;
+}
+#other-files { overflow-wrap: anywhere; }
+#recovery {
+  border-top: 1px solid var(--line);
+  margin-top: 24px;
+  padding-top: 16px;
+}
+#recovery h2 { font-size: var(--heading); margin: 0; }
+#recovery p { font-size: var(--meta); line-height: 1.6; }
+#recovery textarea { min-height: 140px; }
+.recovery-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+#feedback {
+  font-size: var(--meta);
+  line-height: 1.5;
+  padding: 8px 10px;
+  margin: 0 0 12px;
+  background: #eaf4ed;
+  color: #286a49;
+  border-radius: 4px;
+}
+#feedback[data-kind=error] {
+  background: #fcedef;
+  color: #a42932;
+}
+.empty {
+  color: var(--muted);
+  line-height: 1.7;
+  padding: 32px 0;
+  text-align: center;
+}
+.entry {
+  width: 100%;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  padding: 14px 0;
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  text-align: start;
+}
+.entry:hover {
+  background: #f4f8f7;
+}
+.entry-date {
+  color: #2f608c;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--meta);
+}
+.entry-day {
+  display: block;
+  font-size: var(--heading);
+  font-weight: 600;
+}
+.entry-content {
+  min-width: 0;
+}
+.entry-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.5;
+}
+.entry-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: var(--meta);
+  color: var(--muted);
+  margin-top: 4px;
+  line-height: 1.6;
+}
+.entry-year {
+  display: block;
+  color: var(--muted);
+}
+.more {
+  margin: 16px auto 0;
+  display: flex;
+  background: transparent;
+  color: var(--accent);
+}
+.editor-tools {
+  position: sticky;
+  top: 0;
+  background: #fff;
+  padding: 4px 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+}
+#edit-state {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--meta);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+label {
+  display: block;
+  margin: 16px 0 6px;
+  font-size: var(--meta);
+  font-weight: 600;
+}
+.optional {
+  font-weight: 400;
+  color: var(--muted);
+  margin-inline-start: 6px;
+}
+input,
+textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 48px;
+  background: #f7f9fa;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  line-height: 1.6;
+}
+textarea {
+  min-height: 320px;
+  resize: vertical;
+}
+.editor-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: var(--meta);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+dialog {
+  width: calc(100% - 32px);
+  max-width: 400px;
+  padding: 20px;
+  border: 0;
+  border-radius: 8px;
+  box-shadow: 0 8px 32px #0003;
+  color: var(--ink);
+  background: #fff;
+}
+dialog::backdrop {
+  background: #18252266;
+}
+dialog h2 {
+  margin: 0;
+  font-size: var(--heading);
+}
+dialog p {
+  line-height: 1.6;
+  font-size: var(--body);
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dialog-actions .primary.danger {
+  background: #a42932;
+  color: #fff;
+}
+@media (min-width: 600px) {
+  main {
+    padding: 16px 24px 32px;
+  }
+  textarea {
+    min-height: 400px;
+  }
+}

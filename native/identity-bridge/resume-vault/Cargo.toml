@@ -1,0 +1,12 @@
+[package]
+name = "yichen-android-resume-vault"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+host-resume-tests = []
+
+[dependencies]
+yichen-identity = { path = "../android-identity" }
+serde_json = "=1.0.149"
+zeroize = "=1.9.0"

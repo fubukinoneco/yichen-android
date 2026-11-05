@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_policy_debug">对话调试</string>
+    <string name="ui_policy_cot">显示思考内容（CoT）</string>
+    <string name="ui_cot_truncated">思考记录已截断</string>
+</resources>

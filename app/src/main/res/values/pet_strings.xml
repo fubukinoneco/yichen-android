@@ -1,0 +1,7 @@
+<resources>
+    <string name="ui_pet_name">小辰</string>
+    <string name="ui_pet_enable">显示小辰</string>
+    <string name="ui_pet_wave">打个招呼</string>
+    <string name="ui_pet_appearance">桌宠</string>
+    <string name="ui_pet_reply_accessibility">小辰：%1$s</string>
+</resources>

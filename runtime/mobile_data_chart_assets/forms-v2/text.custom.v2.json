@@ -1,0 +1,20 @@
+{
+  "id": "text.custom.v2",
+  "name": "文本作图 / 自定义结构",
+  "notationScope": "Android纯文本块自由布局，一次填写完整设计稿；不是固定A/B/C模板，不接受HTML/CSS/脚本或图像。",
+  "semanticFields": {
+    "explicit_need": "用户明确要求文字转图/图片总结的依据是什么？普通文字回答保持直接文本，不自动作图。",
+    "fidelity": "document为已整理原稿，所有段落各引用一次、顺序不变；确认未摘要/润色/增删，未补造标题或来源。",
+    "layout": "全稿如何分块、阅读、分配位置和比例？字号可读，所有矩形无重叠/越界；渲染器只换行不改字。"
+  },
+  "dataContract": [
+    "document:{paragraphs:[{id,text,locator?}]}；text为原样纯文字，不解释Markdown标记，保留正文符号；需要强调用role，不提交裸露格式语法。",
+    "canvas:{width:480..3200整数,height:1..12000整数}，像素乘积<=8000000。blocks:[{id,order,refs:[原段落id],x,y,width,height,role,font_size?,align?}]。",
+    "blocks一次提交全稿，order严格1..块数；refs整体顺序必须与document完全一致且每段恰好一次。x/y/width/height为画布像素，可有限小数；块不重叠不越界。",
+    "role=title|heading|subheading|body|bullet|emphasis|note；font_size可选18..72像素，不自动缩字；align=left|center|right。默认body24、标题42。",
+    "可选locator:{kind:time|paragraph,start,end,source_ref}仅保留已核验原文定位；time单位秒，paragraph原文段落编号从1起。自定义布局不自动添加这些文字。",
+    "实际换行后检查全部文本块溢出，一次反馈整稿问题。自定义画布输出一张；超限须调整布局，不能截文、嵌图或自动扩预算。"
+  ],
+  "commonDataRule": "正文与布局分离。registration的prototype/purpose等为登记说明，不自动拼入图片；所有需要显示的正文必须在document中。生成不发送、不自动保存。",
+  "sources": []
+}

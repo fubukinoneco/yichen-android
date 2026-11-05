@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_chat_voice_not_open">暂未开放</string>
+    <string name="ui_workspaces_summary">本机与已加入的工作区</string>
+</resources>

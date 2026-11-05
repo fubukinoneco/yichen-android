@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_completion_channel">任务提醒</string>
+    <string name="ui_completion_channel_description">任务完成或需要你确认时的无声通知</string>
+    <string name="ui_completion_title">易辰任务已完成</string>
+    <string name="ui_confirmation_title">北辰有操作待你确认</string>
+    <string name="ui_completion_permission_title">任务提醒通知</string>
+    <string name="ui_completion_permission_message">允许易辰发布任务完成和待确认提醒？通知不含消息正文，不改变模型或文件权限。</string>
+    <string name="ui_completion_permission_allow">继续系统授权</string>
+</resources>

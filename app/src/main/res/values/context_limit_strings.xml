@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="status_context_limit_exceeded">上下文容量不足</string>
+</resources>

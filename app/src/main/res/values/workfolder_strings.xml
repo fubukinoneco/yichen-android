@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_workfolder_choose">北辰工作文件夹</string>
+    <string name="ui_workfolder_required">请到框架权限授权北辰工作文件夹；已有目录需补充原目录读写授权。</string>
+    <string name="ui_workfolder_read_only">原工作文件夹只有读取授权，可浏览；保存或管理前请到框架权限补充读写授权。</string>
+    <string name="ui_workfolder_guide_missing">北辰工作文件夹未绑定或缺少读写授权</string>
+    <string name="ui_workfolder_guide_description">仅选择一个北辰工作文件夹，无需开放整个手机。普通工作文档和手写日志使用其中 beichendata 下的目录；表情库保存在软件内部，不依赖此授权。额外只读资料目录不替代工作文件夹；AI 工具范围和删除确认不变。</string>
+</resources>

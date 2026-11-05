@@ -1,0 +1,9 @@
+<resources>
+    <string name="frontend_form_delegate">授权北辰填写</string>
+    <string name="frontend_form_delegate_description">仅授权北辰填写当前问题，不批准后续手机或文件操作</string>
+    <string name="frontend_form_delegated">授权北辰填写当前问题。</string>
+    <string name="frontend_form_text_boundary">当前文本入口不支持空值或首尾空白，请调整后提交。</string>
+    <string name="frontend_form_open">填写回复</string>
+    <string name="frontend_form_send">发送回复</string>
+    <string name="frontend_form_invalid">请检查必填项和输入格式</string>
+</resources>

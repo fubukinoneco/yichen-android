@@ -1,0 +1,37 @@
+# Local dependencies, build products, and diagnostics
+.cache/
+.gradle/
+.kotlin/
+.pytest_cache/
+**/__pycache__/
+*.py[cod]
+**/node_modules/
+**/build/
+**/target/
+**/dist/
+**/artifacts/
+/evidence/
+/reports/
+/test-channels/
+local.properties
+
+# Signing material and user-specific configuration
+.env
+.env.*
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+
+# Download model weights locally; they are not part of the source repository
+*.onnx
+*.onnx.data
+*.safetensors
+*.gguf
+*.ggml
+*.tflite
+*.ckpt
+*.pth
+*.pt
+pytorch_model.bin
