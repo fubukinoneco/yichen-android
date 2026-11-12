@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /** A reference to the exact native upload used by this Human message, never a library lookup. */
 internal data class FrameworkStickerProjection private constructor(val token: String, val mimeType: String,
-    val sizeBytes: Long, val sha256: String, private val stickerJson: String) {
+    val sizeBytes: Long, val sha256: String, private val stickerJson: String, val filename: String) {
     val tags: List<String> get() = JSONObject(stickerJson).getJSONArray("tags").let { values ->
         (0 until values.length()).map { values.getString(it) }
     }
@@ -21,14 +21,17 @@ internal data class FrameworkStickerProjection private constructor(val token: St
             require(token.matches(Regex("[0-9a-f]{32}")) && sha256.matches(Regex("[0-9a-f]{64}")))
             require(mimeType in mimes && sizeBytes in 1..1024L * 1024)
             require(sticker.keys().asSequence().toSet() == setOf("id", "tags"))
-            require(sticker.getString("id").matches(Regex("st_[0-9a-f]{32}")))
+            val id = sticker.getString("id")
+            require(id.matches(Regex("st_[0-9a-f]{32}")))
             val values = sticker.getJSONArray("tags")
             val tags = (0 until values.length()).map { values.get(it) as? String ?: error("Invalid sticker tag") }
             require(tags.size in 1..64 && tags.distinct().size == tags.size && tags.all {
                 it == it.trim() && it.codePointCount(0, it.length) in 1..32 && it.none(Char::isISOControl)
             })
+            // The registered filename is derived, not part of the persisted authority record.
+            val suffix = if (mimeType == "image/jpeg") "jpg" else mimeType.substringAfter('/')
             return FrameworkStickerProjection(token, mimeType, sizeBytes, sha256,
-                JSONObject().put("id", sticker.getString("id")).put("tags", JSONArray(tags)).toString())
+                JSONObject().put("id", id).put("tags", JSONArray(tags)).toString(), "sticker-$id.$suffix")
         }
 
         fun fromStored(value: String?): FrameworkStickerProjection? = try {

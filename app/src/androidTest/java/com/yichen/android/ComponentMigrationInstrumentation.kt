@@ -42,6 +42,7 @@ class ComponentMigrationInstrumentation : Instrumentation() {
     private var liveApproved = false
     private var measureResources = false
     private var loginPassword = ""
+    private var release020Argument: String? = null
     private val strictHumanPhases = setOf("starreadonly", "pet_saf", "inspirationpresentation", "conversationpreservation")
     private var starReadOnlyArgumentsValid = true
     private var memoryReadGateArgumentsValid = true
@@ -57,6 +58,7 @@ class ComponentMigrationInstrumentation : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         phase = arguments?.getString("phase") ?: "ui"
+        release020Argument = arguments?.takeIf { it.containsKey("release_020") }?.getString("release_020", "")
         memoryReadGateArgumentsValid = phase != "memory_read_gate" || arguments?.keySet()?.all { it == "phase" } != false
         avatarArgumentsValid = phase != "avatarpresentation" || arguments?.keySet()?.all { it == "phase" } != false
         resumeBatchId = arguments?.getString("resumeBatchId").orEmpty()
@@ -83,6 +85,13 @@ class ComponentMigrationInstrumentation : Instrumentation() {
 
     override fun onStart() {
         try {
+            if (release020Argument != null) {
+                checkSafe(release020Argument == "true" && phase == "planningchanges" && !liveApproved &&
+                    configPath.isEmpty() && !measureResources, "release_020.invalid_arguments")
+                val installed = targetContext.packageManager.getPackageInfo(targetContext.packageName, 0)
+                checkSafe(installed.versionName == "0.2.0" && installed.longVersionCode == 83L, "release_020.wrong_target")
+                report.put("release_020", true)
+            }
             checkSafe(!preserveTargetProcess || phase == "phonecontrol", "phone_control_process_preservation_scope_invalid")
             if (preserveTargetProcess) checkSafe(expectedProcessId.toIntOrNull() == Process.myPid(),
                 "phone_control_target_process_changed")
@@ -182,7 +191,15 @@ class ComponentMigrationInstrumentation : Instrumentation() {
                 if (phase == "documentharness") { verifyDocumentHarness(); verifyManagementDisconnected() }
                 if (phase == "workbenchdocs") { verifyWorkbenchDocuments(); inspectReadOnly() }
                 if (phase == "promptpreview") { verifyPersonaPrompt(); inspectReadOnly() }
-                if (phase == "planningchanges") { verifyPlanningChanges(); inspectReadOnly() }
+                if (phase == "planningchanges") {
+                    val governanceBefore = if (release020Argument == "true") {
+                        val bridge = Python.getInstance().getModule("android_bridge")
+                        JSONObject(bridge.callAttr("governance_status").toString())
+                    } else null
+                    if (governanceBefore != null) verifyReleasePlanningSidebarNavigation()
+                    verifyPlanningChanges()
+                    inspectReadOnly(governanceBefore)
+                }
                 if (phase == "presentationviews") { verifyPlanningChanges(); verifyPersonaPrompt(); inspectReadOnly() }
                 if (phase == "inspirationpresentation") verifyInspirationPresentation()
                 if (phase == "conversationpreservation") report.put("conversation_preservation",
@@ -1133,11 +1150,19 @@ class ComponentMigrationInstrumentation : Instrumentation() {
             .put("excludes", "webview_child_processes_peak_workload_real_phone_power_and_battery"))
     }
 
-    private fun inspectReadOnly() {
+    private fun inspectReadOnly(governanceBefore: JSONObject? = null) {
         val bridge = Python.getInstance().getModule("android_bridge")
         val governance = JSONObject(bridge.callAttr("governance_status").toString())
-        checkSafe(!governance.optBoolean("beichen_core_enabled"), "unexpected_core_admin_enabled")
-        report.put("core_admin_unchanged_false", true)
+        if (governanceBefore == null) {
+            checkSafe(!governance.optBoolean("beichen_core_enabled"), "unexpected_core_admin_enabled")
+            report.put("core_admin_unchanged_false", true)
+        } else {
+            // A retained install may already have the core enabled. Verify preservation, not a reset.
+            val fields = listOf("person_id", "governance_revision", "beichen_core_enabled", "tool_auto_approve")
+            checkSafe(fields.all { !governanceBefore.isNull(it) && !governance.isNull(it) &&
+                governanceBefore.get(it) == governance.get(it) }, "release_020.governance_changed")
+            report.put("planning_release_governance_unchanged", true)
+        }
         report.put("formal_ready", JSONObject(bridge.callAttr("identity_status").toString()).optBoolean("formal_ready"))
     }
 
@@ -1732,6 +1757,36 @@ class ComponentMigrationInstrumentation : Instrumentation() {
         inspectReadOnly()
     }
 
+    private fun openPlanningProjectionSection(label: String, section: String, tab: String): WebView {
+        val sidebar = currentWeb()
+        val selector = "[aria-label='$label']"
+        await(30, "planning_sidebar_button_missing_$section") {
+            js(sidebar, "!!document.querySelector(" + JSONObject.quote(selector) + ")") == true
+        }
+        clickWeb(sidebar, selector)
+        await(30, section + "_navigation_missing") { onMain { (property(current(), "navigation") as List<*>).last() == "planning" } }
+        val page = currentWeb()
+        await(20, section + "_navigation_wrong_section") {
+            js(page, "document.querySelector('.planning-page-tabs [aria-current=page]')?.textContent.trim()") == tab
+        }
+        return page
+    }
+
+    private fun verifyReleasePlanningSidebarNavigation() {
+        status("release_020_real_planning_sidebar_navigation")
+        for ((view, label, tab) in listOf(Triple("plans", "打开计划", "计划"),
+            Triple("tasks", "打开任务", "任务"), Triple("finance", "打开记账", "收支"))) {
+            onMain { click("nav:drawer") }
+            val page = openPlanningProjectionSection(label, view, tab)
+            checkSafe(js(page, "window.yichenPlanningTarget?.view") == view, "release_020.planning_target_lost")
+            if (view == "finance") checkSafe(js(page, "window.yichenPlanningTarget?.financeSection") == "records",
+                "finance_records_target_lost")
+            onMain { click("nav:back") }
+            await(20, "release_020.planning_back_missing") { onMain { (property(current(), "navigation") as List<*>).last() != "planning" } }
+        }
+        report.put("planning_real_sidebar_sections_opened", true)
+    }
+
     private fun verifyPlanningProjections() {
         val bridge = Python.getInstance().getModule("android_bridge")
         val snapshot = JSONObject(bridge.callAttr("planning_sidebar", java.time.LocalDate.now().toString(),
@@ -1787,10 +1842,7 @@ class ComponentMigrationInstrumentation : Instrumentation() {
                 report.put("occurrence_click_exact_original_instance", true)
             }
         }
-        clickWeb(currentWeb(), "[aria-label='打开记账']")
-        await(30, "finance_navigation_missing") { onMain { (property(current(), "navigation") as List<*>).last() == "planning" } }
-        val finance = currentWeb()
-        await(20, "finance_navigation_wrong_section") { js(finance, "document.querySelector('.planning-page-tabs [aria-current=page]')?.textContent.trim()") == "收支" }
+        val finance = openPlanningProjectionSection("打开记账", "finance", "收支")
         checkSafe(js(finance, "window.yichenPlanningTarget.financeSection") == "records", "finance_records_target_lost")
         onMain { click("nav:back"); click("nav:drawer") }
         verifyProjectionFixture(snapshot)

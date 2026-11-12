@@ -3,8 +3,10 @@ package com.yichen.android
 /** Ordering is a view projection only; callers retain their original message/part order. */
 internal data class ChatMediaDescriptor(val id: String, val displayName: String, val mimeType: String,
     val byteLength: Long, val compactImage: Boolean = false, val automaticImage: Boolean = true,
-    val localReference: Boolean = false) {
+    val localReference: Boolean = false, val imageHint: Boolean = false) {
     val previewMime: String get() = ChatMediaMime.preview(mimeType, displayName)
+    val isImage: Boolean get() = previewMime.startsWith("image/") || (imageHint && ChatMediaMime.generic(mimeType))
+    val nameInTranscript: String? get() = displayName.takeUnless { isImage }
     val presentationRank: Int get() = when {
         previewMime.startsWith("image/") -> 0
         previewMime.startsWith("audio/") -> 1

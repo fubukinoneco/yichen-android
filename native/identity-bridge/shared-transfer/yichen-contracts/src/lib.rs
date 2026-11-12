@@ -49,6 +49,8 @@ mod media_source;
 mod mod_repository;
 mod mobile_server_member;
 pub use mobile_server_member::*;
+mod conversation_session;
+pub use conversation_session::*;
 mod pagination;
 mod pdi_client;
 mod pdi_relay;

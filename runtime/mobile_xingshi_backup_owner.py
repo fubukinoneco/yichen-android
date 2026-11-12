@@ -157,6 +157,39 @@ def _plain_path(path, *, directory=False):
     return value.resolve(strict=True)
 
 
+def _reclaim_cold_preview_inputs(data_root):
+    """The cold main-process bridge calls this before any preview can exist."""
+    prefix, suffix = "xingshi-input-", ".zip"
+    try:
+        root = _plain_path(data_root, directory=True)
+        directory = _plain_path(root / "backup-staging", directory=True)
+        if directory.parent != root:
+            return
+        with os.scandir(directory) as entries:
+            for count, entry in enumerate(entries):
+                if count >= 1024:
+                    break
+                name = entry.name
+                if not name.startswith(prefix) or not name.endswith(suffix):
+                    continue
+                ref = name[len(prefix):-len(suffix)]
+                if len(ref) != 32 or any(c not in "0123456789abcdef" for c in ref):
+                    continue
+                try:
+                    # Windows DirEntry metadata does not include link counts.
+                    info = os.lstat(entry.path)
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+                            or hasattr(os, "getuid") and info.st_uid != os.getuid()):
+                        continue
+                    os.unlink(entry.path)
+                except OSError:
+                    continue
+    except (OSError, MobileXingshiBackupError):
+        # Optional scratch reclamation must not prevent identity startup.
+        return
+
+
 def _digest(path):
     path = _plain_path(path)
     info = path.stat()
@@ -357,8 +390,19 @@ class MobileXingshiBackupOwner:
         # The optional entity-format marker has no new tables; old complete
         # archives are upgraded in the private candidate, not rejected here.
         components.setdefault(framing.BUSINESS_CONTRACT_COMPONENT, framing.BUSINESS_CONTRACT_VERSION)
-        if (len(evidence.table_rows) != sum(map(len, framing.TABLES.values()))
-                or components != framing.COMPONENT_VERSIONS):
+        table_ids = tuple((domain, table) for domain, table, _ in evidence.table_rows)
+        current = tuple((domain, table) for domain, tables in framing.TABLES.items() for table in tables)
+        inventories = (current,)
+        if framing.RECEIPT_COMPONENT not in components:
+            # Receipt-less archives must match the exact previous complete
+            # inventory (or explicitly describe the absent optional table).
+            previous = tuple((domain, table) for domain, tables in
+                framing.PRE_BUSINESS_RECEIPT_TABLES.items() for table in tables)
+            if any(table == framing.RECEIPT_TABLE and count != 0 for _, table, count in evidence.table_rows):
+                _reject("incomplete_inventory")
+            inventories = (current, previous)
+            components[framing.RECEIPT_COMPONENT] = framing.RECEIPT_VERSION
+        if table_ids not in inventories or components != framing.COMPONENT_VERSIONS:
             _reject("incomplete_inventory")
 
     @staticmethod

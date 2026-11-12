@@ -280,8 +280,9 @@ class MobileToolDisclosureDirectory:
                 guide = item["guide"]
                 lines.append(f"- [tool_package] {item['display_name']} (package_id={item['package_id']}): "
                     f"{item['description'][:160]} Guide: {guide[:160]}")
-        lines.append("Use beichen_explore_package for this mutable directory, and beichen_describe_capability "
-            "for exact executable tool parameters. Directory references do not grant execution permission "
+        lines.append("Use tools already supplied in this request directly. For a known exact tool name, use "
+            "beichen_describe_capability only when its valid definition is missing; use beichen_explore_package "
+            "when the target is not yet known. Directory references do not grant execution permission "
             "or require an ability protocol. Already disclosed tools retain their exact execution pins. "
             "Workbench task delegation and component-page materials use their registered tools here, "
             "not a separate framework capability directory or dynamic invoke envelope.")

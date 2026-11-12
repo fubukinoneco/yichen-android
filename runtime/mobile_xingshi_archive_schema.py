@@ -256,7 +256,8 @@ def _groups():
         memory = {table for table in framing.TABLES["formal"]
                   if _profile(reference, table) is not None}
     other = set(framing.TABLES["formal"]) - memory - {
-        "xingshi_job_queue", "xingshi_memory_maintenance_proofs", "backup_change_ledger", *SEGMENT_TABLES}
+        "xingshi_job_queue", "xingshi_memory_maintenance_proofs", "backup_change_ledger",
+        framing.RECEIPT_TABLE, *SEGMENT_TABLES}
     return {
         "formal_memory": ("formal", memory),
         "xingshi.jobs": ("formal", {"xingshi_job_queue"}),
@@ -283,6 +284,10 @@ def _check_groups(present, versions):
         _reject("business_requires_jobs")
     if ("formal", "backup_change_ledger") in present and "xingshi.formal.business" not in versions:
         _reject("mutation_history_requires_business")
+    receipts = ("formal", framing.RECEIPT_TABLE) in present
+    if (receipts != (framing.RECEIPT_COMPONENT in versions)
+            or receipts and "xingshi.formal.business" not in versions):
+        _reject("business_receipt_component_presence")
     maintenance = ("formal", "xingshi_memory_maintenance_proofs") in present
     if maintenance != ("xingshi.formal.maintenance" in versions or "xingshi.formal.business" in versions):
         _reject("maintenance_presence")
@@ -427,6 +432,9 @@ def _run_row(connection, run_id):
 
 
 def _business_closure(connection, business):
+    from mobile_business_mutation_receipts import project_business_receipt
+    for row in connection.execute("SELECT * FROM business_mutation_receipts"):
+        project_business_receipt(row)
     for row in connection.execute("SELECT * FROM xingshi_job_queue"):
         XingshiJobQueue._parse(row)
     indexed = {
@@ -444,7 +452,7 @@ def _business_closure(connection, business):
             value = _object(row["record_json"])
             _same(value, row, fields, table)
             if value.get("origin_run_id") is not None:
-                if (table in {item[0] for item in DATASETS.values()}
+                if ((table in {item[0] for item in DATASETS.values()} or table == "social_organization_memberships")
                         and isinstance(value.get("origin_step_id"), str)
                         and re.fullmatch(r"business_[0-9a-f]{32}", value["origin_step_id"])):
                     _direct_business_origin(connection, table, value)
@@ -541,13 +549,16 @@ def _business_closure(connection, business):
 
 def _direct_business_origin(connection, table, value):
     """Direct cognition rows have mutation-ledger lineage, not a fictitious formal Run."""
-    key = next(key for candidate, key in DATASETS.values() if candidate == table)
+    keys = (("organization_id", "person_record_id") if table == "social_organization_memberships"
+        else (next(key for candidate, key in DATASETS.values() if candidate == table),))
+    row_key = ":".join(value[key] for key in keys)
     rows = connection.execute("SELECT row_json FROM backup_change_ledger WHERE workspace_id=? AND table_name=? AND row_key=?",
-        (value["workspace_id"], table, value[key]))
+        (value["workspace_id"], table, row_key))
     origin_confirmed = current_confirmed = False
     for row in rows:
         snapshot = _object(row[0])
-        if (snapshot.get("workspace_id") != value["workspace_id"] or snapshot.get(key) != value[key]):
+        if (snapshot.get("workspace_id") != value["workspace_id"]
+                or any(snapshot.get(key) != value[key] for key in keys)):
             _reject("direct_mutation_ledger_binding")
         if (snapshot.get("origin_run_id") == value["origin_run_id"]
                 and snapshot.get("origin_step_id") == value["origin_step_id"]

@@ -109,6 +109,13 @@ App经验是另一份本机身份私有JSON长期资料，不随close、Run结�
 # Keep the shipped graph material exact for private protocols pinned to 2.0.0.
 PHONE_GUIDE_2_0_0 = PHONE_GUIDE
 PHONE_ABILITY_PRIORITY_2_0_0 = PHONE_ABILITY_PRIORITY
+PHONE_EXECUTION_GUIDANCE_2_0_0 = PHONE_EXECUTION_GUIDANCE
+
+PHONE_EXECUTION_GUIDANCE = PHONE_EXECUTION_GUIDANCE_2_0_0.replace(
+    "默认安静执行，只在必要澄清、批准、重要进展、异常和结束时简要告知用户。",
+    "截图、点击和规划维护不逐次播报；阶段事实有独立价值或用户明确要求时，按实际动作与观察回执报告，不附下一步预告。"
+    "必要澄清、批准与影响结果的真实阻碍及时说；终答交付已核实的结果和仍未完成的范围。",
+)
 
 PHONE_ABILITY_PRIORITY = (
     "通常优先使用已有能力；只有一两步的简单任务可直接用已披露工具。"

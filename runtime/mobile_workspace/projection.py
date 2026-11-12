@@ -45,6 +45,11 @@ class WorkspaceIdentityProjectionPort:
                 # Outer Host ownership or a role label never supplies a subject.
                 return self.original.resolve_identity(request)
             if source.incoming["actor"]["kind"] == "bot":
+                if (derived is None and source.issued is not None
+                        and source.issued.event.origin.source_ref is not None):
+                    # The original exact lookup may recognize the current
+                    # software self only; it never supplies a human principal.
+                    return self.original.resolve_identity(request)
                 return IdentityProjection(status=ProjectionStatus.UNRESOLVED,
                     revision="android.workspace.external_bot.v1", evidence=(ProjectionEvidence(
                         provider="android.workspace.accepted_source.v1",

@@ -19,6 +19,7 @@ from core.beichen_hub.information_control.contracts import SenderPersonProfile
 from core.beichen_hub.runtime import BeichenHubRuntime
 from mobile_identity import MobileIdentityError
 from mobile_governance_schema import DDL
+from xingshi_self_identity import BEICHEN_SELF_PERSON_ID, SELF_DISPLAY_NAME
 
 
 def _json(value):
@@ -151,7 +152,11 @@ class MobileGovernanceRepository:
                 self._owner_receipts[command.proposal_id] = binding
                 result = self.call(binding)
                 self._owner_receipts.pop(command.proposal_id, None)
-                return result
+            if receipt.applied and command.kind == "persona_update":
+                reconcile = getattr(owner, "reconcile_applied_appearance", None)
+                if reconcile is not None:
+                    reconcile()
+            return result
         finally:
             self._effect_lock.release()
 
@@ -378,6 +383,8 @@ class MobileGovernanceRepository:
             native_identity_person_id=native_identity)
 
     def _assign_social_group(self, db, person_id, group_id, expected):
+        if person_id == BEICHEN_SELF_PERSON_ID:
+            return 0
         item = self._social_person_row(db, person_id)
         if item is None or item[0]["revision"] != expected:
             return 0
@@ -434,8 +441,10 @@ class MobileGovernanceRepository:
                         raise RuntimeError("beichen.governance.relationship_integrity")
                     profile = self._social_person_row(db, row[0])[2]
                     names = [name for group in profile.channel_identities.values() for name in group.nicknames]
-                    records.append({**item, "display_name": names[0] if names else row[0],
-                        "protected": row[0] == self._root(db)["person_id"] or db.execute("SELECT 1 FROM mobile_external_core_admins WHERE person_id=? AND status='active'", (row[0],)).fetchone() is not None})
+                    label = (profile.objective_identity_attributes.get("display_name", SELF_DISPLAY_NAME)
+                        if row[0] == BEICHEN_SELF_PERSON_ID else names[0] if names else row[0])
+                    records.append({**item, "display_name": label,
+                        "protected": row[0] in {BEICHEN_SELF_PERSON_ID, self._root(db)["person_id"]} or db.execute("SELECT 1 FROM mobile_external_core_admins WHERE person_id=? AND status='active'", (row[0],)).fetchone() is not None})
             else:
                 total = db.execute("SELECT count(*) FROM governance_proposals WHERE proposal_kind IN ('add_external_core_admin','remove_external_core_admin')").fetchone()[0]
                 records = [self._proposal(db, row[0]) for row in db.execute("SELECT proposal_id FROM governance_proposals WHERE proposal_kind IN ('add_external_core_admin','remove_external_core_admin') ORDER BY created_at_unix_ms DESC,proposal_id DESC LIMIT ? OFFSET ?", (limit, offset))]

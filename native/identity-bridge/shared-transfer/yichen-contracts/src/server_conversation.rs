@@ -766,10 +766,11 @@ impl ServerConversationMessagePage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[cfg_attr(feature = "typescript", ts(export))]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ServerConversationMessageTarget {
     PublicRoom,
     DirectMember { member_id: String },
+    DirectThread { thread_id: String },
     Group { thread_id: String },
 }
 
@@ -778,6 +779,7 @@ impl ServerConversationMessageTarget {
         match self {
             Self::PublicRoom => Ok(()),
             Self::DirectMember { member_id } => validate_lower_hex("member_id", member_id, 32),
+            Self::DirectThread { thread_id } => validate_lower_hex("thread_id", thread_id, 32),
             Self::Group { thread_id } => validate_lower_hex("thread_id", thread_id, 32),
         }
     }

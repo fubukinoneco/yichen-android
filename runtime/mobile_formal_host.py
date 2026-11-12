@@ -11,7 +11,7 @@ from dataclasses import replace
 from functools import wraps
 
 from core.beichen_hub.information_control.host_projection import (
-    HostIdentityProjectionPort, HostGovernanceProjectionPort, HostCurrentEffectAuthorizer,
+    HostCurrentEffectAuthorizer,
 )
 from mobile_governance import MobileGovernance
 from mobile_memory_segments import LogicalMemoryMaterialBudgetError
@@ -119,8 +119,9 @@ class MobileFormalHost:
         except BaseException:
             self.database.close()
             raise
-        self.identity_port = HostIdentityProjectionPort(self)
-        self.governance_port = HostGovernanceProjectionPort(self)
+        from mobile_self_echo import MobileIdentityProjectionPort, MobileGovernanceProjectionPort
+        self.identity_port = MobileIdentityProjectionPort(self)
+        self.governance_port = MobileGovernanceProjectionPort(self)
         self.effect_authorizer = HostCurrentEffectAuthorizer(self)
         self.app = None
         self._workspace_store = None
@@ -142,6 +143,7 @@ class MobileFormalHost:
         self._formal_manual = None
         self._owned_design_workspace = None
         self._business_error = None
+        self._self_identity_status = {"state": "deferred", "error_code": None}
         self._business_cleanup_failed = False
         self._canonical_port = canonical_port
         self._closed = False
@@ -293,6 +295,57 @@ class MobileFormalHost:
         from mobile_information_journal import install_mobile_information_journal
         self._information_journal = install_mobile_information_journal(app, self)
         app.information_control.bind_final_information_observer(self._observe, strict=True)
+
+    def reconcile_beichen_self_identity(self, app, *, retry_deferred=False):
+        """Update the reserved row from the current local settings owner only."""
+        from core.beichen_hub.contracts import HubLifecycleStatus
+        from xingshi_self_identity import SelfIdentityConflict, reconcile_self_identity
+
+        if retry_deferred and self._self_identity_status["state"] != "deferred":
+            return
+        try:
+            with self.identity.authenticated_operation():
+                self.governance.authorize(self.scope, action="xingshi.formal.install")
+                if self._closed or self.app is not app:
+                    raise XingshiAccessDenied()
+                runtime, scope = app.runtime, self.cognition_scope
+                if not runtime._lock.acquire(blocking=False):
+                    raise XingshiAccessDenied()
+                try:
+                    generation = runtime.generation
+                    if runtime.lifecycle_status != HubLifecycleStatus.RUNNING:
+                        raise XingshiAccessDenied()
+                finally:
+                    runtime._lock.release()
+                name = app.hub_settings.load_appearance()["ai_name"]
+                self.ensure_business()
+                with self._business_lock:
+                    if not runtime._lock.acquire(blocking=False):
+                        raise XingshiAccessDenied()
+                    try:
+                        if (self._closed or self.app is not app or app.runtime is not runtime
+                                or runtime.generation != generation or runtime.lifecycle_status != HubLifecycleStatus.RUNNING
+                                or self.cognition_scope != scope):
+                            raise XingshiAccessDenied()
+                        if self.namespace_registry is not None:
+                            registry = self.namespace_registry
+                            if scope != registry.write_scope:
+                                raise XingshiAccessDenied()
+                            registry.storage_authority(scope).authorize(scope, action="formal_memory.read")
+                        with self.database.transaction() as db:
+                            self.memory._binding(db, scope)
+                            state = reconcile_self_identity(db, scope.workspace_id, name, self.now())
+                            self.identity.authorize(self.scope, action="xingshi.formal.install")
+                    finally:
+                        runtime._lock.release()
+                self._self_identity_status = {"state": state, "error_code": None}
+        except SelfIdentityConflict as error:
+            self._self_identity_status = {"state": "conflict", "error_code": error.code}
+        except Exception:
+            # No model/scheduler effect or settings rollback depends on this
+            # projection. A single foreground retry may recover a busy owner.
+            self._self_identity_status = {"state": "deferred",
+                "error_code": "xingshi.formal.beichen_self_identity_not_ready", "retry_pending": not retry_deferred}
 
     def bind_automatic_organizer(self, *, execution_admission, request_tick):
         """First-party serial owner hooks; no model-supplied admission or timer."""
@@ -1034,6 +1087,31 @@ class MobileFormalHost:
         feedback = self._workspace_feedback_source(checked)
         return feedback.owner_source if feedback is not None else self._workspace_source(checked)
 
+    def _current_self_projection(self, payload):
+        from mobile_governance_identity import resolve_exact_identity
+        from xingshi_self_identity import BEICHEN_SELF_PERSON_ID, SelfIdentityConflict, read_self_identity
+
+        if self._closed or self.app is None or self._self_identity_status["state"] == "conflict":
+            return {"status": "unavailable"}
+        scope = self.cognition_scope
+        if self.namespace_registry is not None:
+            registry = self.namespace_registry
+            if scope != registry.write_scope:
+                return {"status": "unavailable"}
+            registry.storage_authority(scope).authorize(scope, action="formal_memory.read")
+        with self.database.transaction(write=False) as db:
+            self.memory._binding(db, scope)
+            result = resolve_exact_identity(db, scope.workspace_id, payload["ingress_domain"],
+                payload["stable_endpoint"], payload["channel_account_id"])
+            if result.get("person_id") != BEICHEN_SELF_PERSON_ID:
+                return result if result["status"] == "unavailable" else {"status": "unresolved"}
+            try:
+                if read_self_identity(db, scope.workspace_id) is None:
+                    return {"status": "unavailable"}
+            except SelfIdentityConflict:
+                return {"status": "unavailable"}
+        return result
+
     def _require_workspace_subject(self, source, person_id, permission_group_id=None):
         if source.incoming["actor"]["kind"] != "user":
             raise XingshiAccessDenied("mobile.formal_host.workspace_actor_not_person")
@@ -1057,7 +1135,7 @@ class MobileFormalHost:
             raise XingshiAccessDenied("mobile.formal_host.query_path_mismatch")
         return TrustedContextScope(self.cognition_scope, final.path)
 
-    def request(self, run_id, operation, payload):
+    def request(self, run_id, operation, payload, *, business_mutation_id=None):
         if operation == _COGNITION_PREPARE:
             return self._task_bound_cognition(run_id, payload)
         if operation in {"xingshi.cognition.get", "xingshi.cognition.audit"}:
@@ -1096,12 +1174,16 @@ class MobileFormalHost:
                 tools = MobileXingshiNamespaceTools(self)
                 tools.prepare(operation, payload)
                 return self._request_authenticated(run_id, operation, payload, business=business, namespace_tools=tools)
-            return self._request_authenticated(run_id, operation, payload, business=business)
+            return self._request_authenticated(run_id, operation, payload, business=business,
+                                               business_mutation_id=business_mutation_id)
         return self._request_authenticated(run_id, operation, payload)
 
     @authenticated_operation
-    def _request_authenticated(self, run_id, operation, payload, *, business=None, namespace_tools=None):
+    def _request_authenticated(self, run_id, operation, payload, *, business=None, namespace_tools=None,
+                               business_mutation_id=None):
         if operation == "xingshi.identity.resolve":
+            from xingshi_self_identity import SELF_CHANNEL
+
             source = self._workspace_request_source(run_id)
             if source is not None and source.origin_route_version is not None:
                 expected = {"ingress_domain": "external_channel", "stable_endpoint": "yichen_framework:" + source.workspace_id,
@@ -1110,6 +1192,20 @@ class MobileFormalHost:
                     raise XingshiAccessDenied("mobile.formal_host.workspace_identity_path_mismatch")
                 if source.has_native_person_basis:
                     raise XingshiAccessDenied("mobile.formal_host.native_person_projection_required")
+                if source.incoming["actor"]["kind"] == "bot":
+                    if source.issued is None or source.issued.event.origin.source_ref is None:
+                        return {"status": "unresolved"}
+                    return self._current_self_projection(payload)
+            elif source is None and payload == dict(zip(
+                    ("ingress_domain", "stable_endpoint", "channel_account_id"), SELF_CHANNEL)):
+                from core.beichen_hub.information_control.contracts import InformationActorKind
+                record = self.trusted_run(run_id)
+                information = self.app.runtime_state.information_adapter.adapt(record.root_event)
+                if (information.actor.kind == InformationActorKind.BEICHEN
+                        and (information.path.ingress_domain.value, information.path.stable_endpoint,
+                             information.actor.channel_account_id) == SELF_CHANNEL):
+                    return self._current_self_projection(payload)
+                return {"status": "unresolved"}
             return self.governance.resolve_identity(**payload)
         if operation == "beichen.governance.project":
             source = self._workspace_request_source(run_id)
@@ -1133,7 +1229,19 @@ class MobileFormalHost:
             value = self.governance.authorize_beichen(payload["permission"])
             return {**value, "allowed": False} if self._workspace_feedback_source(record) is not None else value
         if operation in {"xingshi.business.query", "xingshi.business.get", "xingshi.business.mutate"}:
-            self.trusted_run(run_id)
+            record = self.trusted_run(run_id)
+            if (operation == "xingshi.business.mutate" and payload["dataset"] == "relationship_records"
+                    and payload["action"] == "delete"):
+                root = record.root_event
+                expected = self.governance.trusted_host_scope(root.session.session_id)
+                if (business_mutation_id is None or record.state.status.value != "running"
+                        or root.event_type.value != "message" or root.session.scope.value != "direct"
+                        or root.source.adapter != "native_frontend" or root.source.instance_id != "native-default"
+                        or root.actor.kind.value != "user" or root.actor.external_id != expected["principal_id"]
+                        or root.source.metadata.get("beichen_trusted_host_scope") != expected
+                        or root.source.metadata.get("mobile_workspace") is not None
+                        or root.metadata.get("beichen_agent_task_feedback") is True):
+                    raise XingshiAccessDenied("xingshi.business.person_delete_local_owner_required")
             self.catch_up()
             if self.namespace_registry is not None and operation != "xingshi.business.mutate":
                 if namespace_tools is None:
@@ -1146,7 +1254,7 @@ class MobileFormalHost:
                 raise XingshiAccessDenied("mobile.formal_host.business_unavailable")
             from mobile_cognition_tools import SqliteCognitionToolAdapter
             return SqliteCognitionToolAdapter(business, self.cognition_scope).request(operation, payload,
-                beichen_run_id=str(run_id), now_unix_ms=self.now())
+                beichen_run_id=str(run_id), now_unix_ms=self.now(), business_mutation_id=business_mutation_id)
         raise RuntimeError("mobile.host_operation.not_available:" + operation)
 
     def request_beichen_service(self, permission):

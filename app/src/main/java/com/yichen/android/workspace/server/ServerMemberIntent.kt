@@ -233,6 +233,8 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
                     "public_room" -> { ServerMemberProtocol.keys(targetJson, setOf("kind")); ServerMessageTarget.PublicRoom }
                     "direct_member" -> { ServerMemberProtocol.keys(targetJson, setOf("kind", "member_id"))
                         ServerMessageTarget.DirectMember(ServerMemberProtocol.hex(targetJson, "member_id")) }
+                    "direct_thread" -> { ServerMemberProtocol.keys(targetJson, setOf("kind", "thread_id"))
+                        ServerMessageTarget.DirectThread(ServerMemberProtocol.hex(targetJson, "thread_id")) }
                     "group" -> { ServerMemberProtocol.keys(targetJson, setOf("kind", "thread_id"))
                         ServerMessageTarget.Group(ServerMemberProtocol.hex(targetJson, "thread_id")) }
                     else -> serverInvalid()

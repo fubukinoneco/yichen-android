@@ -12,6 +12,7 @@ export function mountPlanningSidebar(element: HTMLElement) {
     const [revision, update] = useState(0);
     const [state, setState] = useState<{ data?: SidebarSnapshot; error?: boolean }>({});
     const [navigationError, setNavigationError] = useState(false);
+    const navigationAttempt = useRef(0);
     const sidebar = useRef<HTMLElement>(null);
     const gesture = useRef<{ panel: HTMLElement; startY: number; released: boolean } | null>(null);
     const releaseOuter = () => { void invokeHost("presentation.scroll_intercept", { disallow: false }).catch(() => undefined); };
@@ -40,8 +41,11 @@ export function mountPlanningSidebar(element: HTMLElement) {
       return () => { active = false; };
     }, [revision]);
     const open = (target: Record<string, unknown>) => {
+      const attempt = ++navigationAttempt.current;
       setNavigationError(false);
-      void invokeHost("presentation.open", target).catch(() => setNavigationError(true));
+      void invokeHost("presentation.open", target).catch(() => {
+        if (attempt === navigationAttempt.current) setNavigationError(true);
+      });
     };
     const data = state.data;
     useEffect(() => {

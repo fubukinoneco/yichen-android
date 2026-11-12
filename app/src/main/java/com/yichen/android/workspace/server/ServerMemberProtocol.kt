@@ -184,16 +184,20 @@ internal data class ServerRosterPage(val kinds: Map<String, ServerActorKind>, va
 internal sealed class ServerMessageTarget {
     data object PublicRoom : ServerMessageTarget()
     data class DirectMember(val memberId: String) : ServerMessageTarget()
+    data class DirectThread(val threadId: String) : ServerMessageTarget()
     data class Group(val threadId: String) : ServerMessageTarget()
 
     fun json(): JSONObject = when (this) {
         PublicRoom -> JSONObject().put("kind", "public_room")
         is DirectMember -> JSONObject().put("kind", "direct_member").put("member_id", serverHex(memberId))
+        is DirectThread -> JSONObject().put("kind", "direct_thread").put("thread_id", serverHex(threadId))
         is Group -> JSONObject().put("kind", "group").put("thread_id", serverHex(threadId))
     }
 }
 
 internal enum class ServerMemberAction(val wire: String) {
+    SESSION_LIST("conversation.session_list"), SESSION_CREATE("conversation.session_create"),
+    SESSION_RENAME("conversation.session_rename"), SESSION_CLOSE("conversation.session_close"),
     DIRECTORY("conversation.directory"), GUEST_AI_DIRECTORY("conversation.guest_ai_directory"),
     THREADS("conversation.threads_list"), MESSAGES("conversation.messages_list"),
     THREAD_MEMBERS("conversation.thread_members"), SEND("conversation.message_send"),
@@ -559,6 +563,7 @@ internal object ServerMemberProtocol {
         when (target) {
             ServerMessageTarget.PublicRoom -> if (thread.kind != ServerThreadKind.PUBLIC_ROOM) serverInvalid()
             is ServerMessageTarget.DirectMember -> if (thread.kind != ServerThreadKind.DIRECT || thread.peerMemberId != target.memberId) serverInvalid()
+            is ServerMessageTarget.DirectThread -> if (thread.kind != ServerThreadKind.DIRECT || thread.threadId != target.threadId) serverInvalid()
             is ServerMessageTarget.Group -> if (thread.kind != ServerThreadKind.GROUP || thread.threadId != target.threadId) serverInvalid()
         }
         return ServerMessageSendResult(thread, message)

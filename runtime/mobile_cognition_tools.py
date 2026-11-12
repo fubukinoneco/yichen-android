@@ -7,7 +7,6 @@ browser's pure query/projection helpers, never its human authority.
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import re
 import traceback
@@ -30,10 +29,12 @@ from xingshi_tools import only_formal_memory_registrations
 from core.beichen_hub.errors import HubRuntimeError, HUB_CAPABILITY_HANDLER_FAILED
 from xingshi_contracts import XingshiError
 from mobile_business_mutation_contract import (
-    normalize_business_mutation, person_create_branch, validate_person_create_response,
-    adapt_business_mutation_schema,
+    business_mutation_input_schema, business_mutation_output_schema, normalize_business_mutation,
+    validate_business_mutation_response,
 )
+from mobile_business_guidance import BUSINESS_MUTATION_GUIDE, BUSINESS_WRITE_SHAPES, PERSON_CREATE_GUIDE
 from mobile_formal_diagnostics import xingshi_detail_debug_enabled
+from xingshi_business_contracts import identifier, sha_parts
 
 
 OPERATIONS = frozenset((XINGSHI_BUSINESS_QUERY_OPERATION,
@@ -102,17 +103,17 @@ class _CognitionMutationHandler:
         self.delegate, self.diagnostic = delegate, diagnostic
 
     def execute(self, arguments, context):
-        from xingshi_business_direct import normalize_reference_channels
         try:
-            if arguments.get("dataset") != "event_records":
-                from core.beichen_hub.capabilities import yichen_gateway as gateway
-                payload = normalize_business_mutation(normalize_reference_channels(arguments))
-                response = gateway._request_host_gateway(self.delegate._bridge, str(context.run_id),
-                    XINGSHI_BUSINESS_MUTATE_OPERATION, payload)
-                if payload["dataset"] == "relationship_records" and payload["action"] == "create":
-                    return validate_person_create_response(response, payload)
-                return gateway._validate_xingshi_business_mutation_response(response, payload)
-            return self.delegate.execute(normalize_reference_channels(arguments), context)
+            payload = normalize_business_mutation(arguments)
+            run_id = identifier(str(context.run_id))
+            execution = identifier(getattr(context, "current_execution_id", None))
+            mutation_id = "business_" + sha_parts("xingshi.android.business-invocation.v1", run_id, execution)[:32]
+            response = self.delegate._bridge.request(run_id, XINGSHI_BUSINESS_MUTATE_OPERATION,
+                payload, business_mutation_id=mutation_id)
+            receipt = validate_business_mutation_response(response, payload)
+            if receipt["mutation_id"] != mutation_id:
+                raise XingshiIntegrityError("xingshi.business.mutation_receipt_binding_mismatch")
+            return receipt
         except Exception as error:
             code = getattr(error, "code", "mobile.xingshi.mutation_failed")
             if isinstance(error, XingshiError) and re.fullmatch(r"[a-z][a-z0-9_.]{1,160}", str(error)):
@@ -134,55 +135,11 @@ class _CognitionMutationHandler:
 
 
 def _mutation_registration(item, diagnostic):
-    schema = copy.deepcopy(item.definition.input_schema)
-    schema["oneOf"].append(person_create_branch())
-    schema = adapt_business_mutation_schema(schema)
-    for branch in schema["oneOf"]:
-        if branch["properties"]["dataset"].get("const") != "relationship_records":
-            continue
-        channels = branch["properties"]["payload"]["properties"].get("channel_identities")
-        if channels is None:
-            continue
-        channels["description"] = "已知渠道账号的认知登记；可仅给 channel=qq/wechat 等渠道名，不需要机器人端点或已接入渠道。"
-        patch = channels["items"]
-        patch["properties"]["channel"] = {"type": "string", "minLength": 1, "maxLength": 128,
-            "description": "渠道名称，例如 qq、wechat；认知记录不授予登录、权限或连接器认证。"}
-        patch["required"] = ["action", "channel_account_id"]
-        patch["oneOf"] = [
-            {"required": ["channel"], "not": {"anyOf": [{"required": ["ingress_domain"]}, {"required": ["stable_endpoint"]}]}},
-            {"required": ["ingress_domain", "stable_endpoint"], "not": {"required": ["channel"]}},
-        ]
-    description = (
-        "直接创建、更新、删除或停用非记忆认知业务；北辰不需要开启核心管理员资格，不必启动整理任务。"
-        "正式记忆只读，治理权限、原生登录绑定及派生索引不可通过本工具修改。"
-        "按 dataset/action 的真实参数提交；更新使用 person_id（人物）或 record_id，"
-        "可复用当前上下文中 query/get 或上次成功修改回执的 ID 和 modified_at，原样填入 expected_modified_at。"
-        "get 精读统一用 record_id，人物 update 只用 person_id，不回传完整读取对象。"
-        "事件 source_refs 至少一项；其他业务可省略或用[]。提供引用时必须逐字使用星识记忆查询/读取返回的 memory_id 或 canonical_memory_id，"
-        "或查询明确返回的可解析来源别名；不能用 info_ 信息 ID、Run ID 或渠道消息 ID。"
-        "非事件业务不为凑引用搜索或回查。"
-        "历史摘要中旧引用也可能已失效；source_not_found 时不保留或猜造坏ID。"
-        "事件或确需出处时按内容定向查询真实来源；非事件若该引用并非必要可省略，不为补ID继续搜索。"
-        "人物关系支持 create/update；用户明确陈述的普通人物可直接 create，无需整理任务或人物审核。"
-        "create 的 objective_identity_attributes 仅含已知键，全部未知可保持空对象；其他认识字段按 schema 可选，未知字段省略；"
-        "宿主分配真实 PID_，未知账号保持空。"
-        "不伪造完整身份，不授予登录或权限。先查询避免重复人物；已有 PID_ 使用 update。"
-        "人物 update 可仅提交关系字段，不要求 objective_identity_attributes；其他数据集 update 仍遵守各自必填 payload。"
-        "姓名、性别、国籍等使用 objective_identity_attributes 按键合并。"
-        "QQ/微信等账号使用 payload.channel_identities，例如 [{action:'upsert',channel:'qq',channel_account_id:'用户提供的QQ号'}]。"
-        "这是普通认知记录，不要求机器人端点、渠道已经连接或用户另行授权；宿主计算记录键。"
-        "旧 ingress_domain+stable_endpoint 写法仍兼容，不与 channel 混填。认知登记不产生登录或管理权限。"
-        "person_relationships 替换全部出向关系，使用已获得的目标真实 PID_，缺少时再查询；保留无关边，省略保留，[] 清空。"
-        "query 只有边数量，整体替换前须已有完整边，缺少时 get 精读并保留无关边；成功后只有具体内容疑点才 get 核对，不固定追加回查。"
-        "delete/retire 不传 payload。"
-        "modified_at_conflict 表示版本变化，必须重新查询并重新评估修改，不原样重试。"
-        "本工具 status=succeeded 且返回与请求动作匹配的 disposition、mutation_id 的真实成功回执表示该次动作已落库，不是准备中；"
-        "这不等于新增记录，按 disposition 区分该次新增、更新、删除或退役等结果。"
-        "据此推进后续或报告，不重放同一成功写入，也不把口头计划当作已执行。"
-        "没有具体新疑点时不重复同一查询或最后核实；失败或效果未知仍按真实错误处理。"
-    )
-    return replace(item, definition=item.definition.model_copy(update={"input_schema": schema,
-        "description": description}), handler=_CognitionMutationHandler(item.handler, diagnostic))
+    return replace(item, definition=item.definition.model_copy(update={
+        "input_schema": business_mutation_input_schema(),
+        "output_schema": business_mutation_output_schema(),
+        "description": BUSINESS_MUTATION_GUIDE + PERSON_CREATE_GUIDE + BUSINESS_WRITE_SHAPES,
+    }), handler=_CognitionMutationHandler(item.handler, diagnostic))
 
 
 def cognition_tool_registrations(registrations, *, diagnostic=None):
@@ -246,14 +203,14 @@ class SqliteCognitionToolAdapter:
         with self.business._transaction(self.scope, "read_business", write=False) as db:
             yield db
 
-    def request(self, operation, payload, *, beichen_run_id, now_unix_ms):
+    def request(self, operation, payload, *, beichen_run_id, now_unix_ms, business_mutation_id=None):
         if operation == XINGSHI_BUSINESS_QUERY_OPERATION:
             return self.query(payload)
         if operation == XINGSHI_BUSINESS_GET_OPERATION:
             return self.get(payload)
         if operation == XINGSHI_BUSINESS_MUTATE_OPERATION:
             return self.business.mutate_business(self.scope, payload,
-                beichen_run_id=beichen_run_id, now_unix_ms=now_unix_ms)
+                beichen_run_id=beichen_run_id, now_unix_ms=now_unix_ms, mutation_id=business_mutation_id)
         raise XingshiInvalidRequest("xingshi.formal.android_operation_unavailable")
 
     def query(self, payload):

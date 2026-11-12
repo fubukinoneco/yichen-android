@@ -2,6 +2,8 @@
     <string name="ui_response_attachment_save_as">另存为</string>
     <string name="ui_response_attachment_size_unknown">大小未确认</string>
     <string name="ui_response_attachment_reference_unavailable">附件引用不可用</string>
+    <string name="ui_chat_media_image">图片</string>
+    <string name="ui_chat_media_sticker">表情包</string>
     <string name="ui_response_attachment_unavailable">附件无法读取或另存，请确认当前身份及原文件是否可用</string>
     <string name="ui_response_attachment_busy">附件另存正在进行</string>
     <string name="ui_response_attachment_saved">附件已另存</string>

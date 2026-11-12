@@ -83,6 +83,21 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
     private val fileDraft = vertical()
     private var renderedFiles = ""
     private val groupInfo = icon(R.drawable.ic_ui_info, "群成员").apply { tag = "workspace:group-info" }
+    private val directoryBack = icon(R.drawable.ic_ui_arrow_left, "返回").apply { setOnClickListener { handleBack() } }
+    private val drawer = icon(R.drawable.ic_ui_menu, "打开侧栏").apply { setOnClickListener { openDrawer() } }
+    private val newSession = icon(R.drawable.ic_ui_plus, "新建会话").apply { setOnClickListener { sessionList.create() } }
+    private val sessionMenu = icon(R.drawable.ic_ui_more_vertical, "会话操作").apply {
+        setOnClickListener { anchor -> owner.snapshot().selectedSession?.let { sessionList.showMenu(anchor, it) } }
+    }
+    private val targets = vertical()
+    private val sessionList = OnlineSessionListView(context, displayProfile, { sourceScope() }, ::durableSourceScope,
+        { render() }, owner::onlineSessions, owner::mutateSession, owner::selectOnlineSession)
+    private val directoryScroll = ScrollView(context).apply {
+        addView(vertical().apply { addView(targets); addView(sessionList.view) })
+        visibility = View.GONE
+    }
+    private lateinit var input: View
+    private var targetSource: String? = null
     private var appearance = ChatAppearanceValues()
     private var rendering = false
     private var closed = false
@@ -102,7 +117,8 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
 
     init {
         val toolbar = ChatChrome.toolbar(context, displayProfile)
-        toolbar.addView(icon(R.drawable.ic_ui_menu, "打开侧栏").apply { setOnClickListener { openDrawer() } }, targetParams())
+        toolbar.addView(directoryBack, targetParams())
+        toolbar.addView(drawer, targetParams())
         val identity = vertical().apply {
             minimumHeight = dp(displayProfile.touchTarget)
             gravity = Gravity.CENTER_VERTICAL
@@ -117,6 +133,8 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
         }
         toolbar.addView(identity, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         toolbar.addView(groupInfo.apply { setOnClickListener { owner.snapshot().selectedGroup?.let(::showGroupMembers) } }, targetParams())
+        toolbar.addView(newSession, targetParams())
+        toolbar.addView(sessionMenu, targetParams())
         toolbar.addView(icon(R.drawable.ic_ui_home, context.getString(R.string.ui_open_home)).apply {
             tag = "workspace:home"; setOnClickListener { openHome() }
         }, targetParams())
@@ -126,8 +144,9 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
         state.setPadding(gap(12), gap(4), gap(12), gap(8)); chatView.addView(state)
         messages.setPadding(gap(12), gap(4), gap(12), gap(12))
         chatView.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        chatView.addView(directoryScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         chatView.addView(fileDraft)
-        val input = ChatChrome.composer(context, displayProfile, composer, leading = listOf(attachments, microphone), trailing = listOf(stickers, send)).apply {
+        input = ChatChrome.composer(context, displayProfile, composer, leading = listOf(attachments, microphone), trailing = listOf(stickers, send)).apply {
             tag = "workspace:input-form"
         }
         chatView.addView(input)
@@ -161,7 +180,7 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
             if (before.isBlank() && snapshotFiles() == null || sending) return@setOnClickListener
             sending = true; updateSend()
             owner.submit(before) { accepted, error ->
-                if (closed) return@submit
+                if (closed || scope != capturedScope) return@submit
                 sending = false
                 if (accepted && scope == capturedScope && composer.text.toString() == before) {
                     rendering = true; composer.setText(""); rendering = false
@@ -179,20 +198,84 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
         appearance = value; renderedMessages = ""; render()
     }
 
+    fun handleBack(): Boolean {
+        if (!chatView.isShown || targetSource != sourceScope()) return false
+        when {
+            owner.snapshot().selectedSession != null -> owner.leaveOnlineSession()
+            sessionList.active() -> { owner.leaveOnlineSession(); sessionList.reset() }
+            else -> targetSource = null
+        }
+        render()
+        return true
+    }
+
+    private fun showOnlineTargets() {
+        targetSource = sourceScope(); sessionList.reset()
+        owner.leaveOnlineSession()
+        render(); changed()
+    }
+
+    private fun openExisting(conversation: String) {
+        targetSource = null; sessionList.reset()
+        owner.selectContact(conversation); render(); changed()
+    }
+
+    private fun showTarget(contact: WorkspaceContact) {
+        val actor = contact.actorId ?: return
+        targetSource = sourceScope()
+        owner.leaveOnlineSession()
+        sessionList.open(OnlineSessionTarget("actor", actor), contact.name)
+        render(); changed()
+    }
+
     fun render() {
         if (closed) return
         val snapshot = owner.snapshot()
+        if (targetSource != null && targetSource != sourceScope(snapshot)) {
+            targetSource = null; sessionList.reset()
+        }
+        val managed = snapshot.selectedSession
+        if (managed != null && targetSource == null) {
+            targetSource = sourceScope(snapshot)
+            sessionList.open(managed.target, snapshot.selectedContact?.name ?: "联网北辰")
+        }
+        val onlineDirectory = targetSource != null && (managed == null || !sessionList.targets(managed.target))
+        val onlineTargetList = onlineDirectory && !sessionList.active()
+        val onlineSessionList = onlineDirectory && !onlineTargetList
+        directoryBack.visibility = if (targetSource != null) View.VISIBLE else View.GONE
+        drawer.visibility = if (targetSource == null || onlineTargetList) View.VISIBLE else View.GONE
+        newSession.visibility = if (onlineSessionList) View.VISIBLE else View.GONE
+        sessionMenu.visibility = if (snapshot.selectedSession?.let { it.rename || it.close } == true) View.VISIBLE else View.GONE
+        directoryScroll.visibility = if (onlineDirectory) View.VISIBLE else View.GONE
+        targets.visibility = if (onlineTargetList) View.VISIBLE else View.GONE
+        sessionList.view.visibility = if (onlineSessionList) View.VISIBLE else View.GONE
+        scroll.visibility = if (onlineDirectory) View.GONE else View.VISIBLE
+        input.visibility = if (onlineDirectory) View.GONE else View.VISIBLE
+        if (onlineTargetList) {
+            targets.removeAllViews()
+            val contacts = snapshot.contacts.filterNot { it.public }
+            if (contacts.isEmpty()) targets.addView(text(if (snapshot.busy) "正在加载" else "暂无联网北辰", 14).apply {
+                setPadding(gap(12), gap(8), gap(12), gap(8))
+            })
+            contacts.forEach { contact -> targets.addView(onlineDirectoryRow(context, displayProfile,
+                R.drawable.ic_ui_sparkles, contact.name, contactPresence(snapshot, contact)) { showTarget(contact) }) }
+            if (snapshot.directoryHasMore) targets.addView(command("更多北辰", R.drawable.ic_ui_chevron_down) { owner.loadMoreContacts() })
+        }
         val nextScope = "${sourceScope(snapshot)}\u0000${snapshot.selectedConversationId}"
         if (groupDialogSource != sourceScope(snapshot)) {
             groupDialog?.dismiss(); groupDialog = null
         }
         avatarCache.project("${snapshot.identity}\u0000${snapshot.scopeEpoch}")
         if (scope != nextScope) {
-            scope = nextScope; renderedMessages = ""; composer.error = null; stickerSending = false
+            scope = nextScope; renderedMessages = ""; composer.error = null; stickerSending = false; sending = false
             rendering = true; composer.setText(snapshot.draft); composer.setSelection(composer.length()); rendering = false
         }
         val peer = snapshot.peers.find { it.id == snapshot.selectedPeerId }
-        title.text = snapshot.selectedConversationName ?: peer?.label ?: "工作区"
+        title.text = when {
+            onlineTargetList -> "联网北辰"
+            onlineSessionList -> sessionList.title ?: "会话"
+            else -> snapshot.selectedConversationName ?: peer?.label ?: "工作区"
+        }
         val presenceLabel = contactPresence(snapshot, snapshot.selectedContact)
         val connected = presenceLabel == "在线"
         online.text = snapshot.selectedGroup?.let { "群聊 · ${it.memberCount} 人" } ?: presenceLabel
@@ -209,7 +292,7 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
         state.setTextColor(if (snapshot.error?.contains("incompatible") == true) Palette.muted else Palette.error)
         state.visibility = if (state.text.isEmpty()) View.GONE else View.VISIBLE
         groupInfo.visibility = if (snapshot.selectedGroup != null) View.VISIBLE else View.GONE
-        composer.isEnabled = snapshot.identity != null && snapshot.selectedConversationId != null && snapshot.selectedCachedConversation == null
+        composer.isEnabled = !onlineDirectory && snapshot.identity != null && snapshot.canSend
         attachments.isEnabled = composer.isEnabled && !sending && !snapshot.busy && pickFiles != null
         val filesKey = snapshot.draftFiles?.json.orEmpty() + scope
         if (filesKey != renderedFiles) {
@@ -221,8 +304,8 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
                 row.addView(icon(R.drawable.ic_ui_x, "\u79fb\u9664\u6587\u4ef6").apply { setOnClickListener { owner.removeFile(id) } }, targetParams())
                 fileDraft.addView(row)
             }
-            fileDraft.visibility = if (snapshot.draftFiles == null) View.GONE else View.VISIBLE
         }
+        fileDraft.visibility = if (onlineDirectory || snapshot.draftFiles == null) View.GONE else View.VISIBLE
         updateSend()
         val messageKey = snapshot.messages.joinToString("|") { it.id + ":" + it.author.avatar.hashCode() + ":" + it.content?.json.hashCode() + ":" + it.files?.json.hashCode() } +
             snapshot.pending.joinToString("|") { it.mutationId + ":" + it.state + ":" + it.error } + ":" + snapshot.historyHasMore +
@@ -259,7 +342,7 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
             if (message.files != null) {
                 message.files.textFromBody(message.body).takeIf { it.isNotBlank() }?.let { row.addView(body(it)) }
                 row.addView(RemoteMessageContentView(context, displayProfile, message.id, JSONObject(), ::body,
-                    currentScope = { owner.fileScope() }, presentationVisible = { !closed && chatView.isShown },
+                    currentScope = { owner.snapshot().receivedFileScope }, presentationVisible = { !closed && chatView.isShown },
                     loadMedia = loadMedia, saveMedia = saveMedia, mediaAvailable = owner::mediaAvailable,
                     fileAttachments = message.files.attachments).also(mediaContents::add))
             } else if (ordered == null) row.addView(body(message.body))
@@ -310,7 +393,10 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
                 isSelected = snapshot.selectedContact?.conversationId == contact.conversationId
                 setBackgroundColor(if (isSelected) Palette.accentSoft else Palette.surface)
                 contentDescription = "${contact.name}，${contact.deviceId}，${contact.workspaceId}"
-                setOnClickListener { owner.selectContact(contact.conversationId); changed() }
+                setOnClickListener {
+                    if (contact.public) openExisting(contact.conversationId)
+                    else showTarget(contact)
+                }
             }
             val edge = avatarEdge()
             row.addView(avatar(contact.key, contact.revision, contact.avatar), LinearLayout.LayoutParams(edge, edge))
@@ -329,7 +415,7 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
         snapshot.contacts.filter { it.public }.forEach(::contactRow)
         snapshot.cachedConversations.filter { cached -> snapshot.contacts.none { it.conversationId == cached.conversationId } &&
             snapshot.groups.none { it.conversationId == cached.conversationId } }.forEach { cached ->
-            contactListView.addView(command("${cached.title} · \u7f13\u5b58", R.drawable.ic_ui_message) { owner.selectContact(cached.conversationId); changed() })
+            contactListView.addView(command("${cached.title} · \u7f13\u5b58", R.drawable.ic_ui_message) { openExisting(cached.conversationId) })
         }
         val groupHeader = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(gap(12), gap(4), gap(4), 0)
@@ -343,7 +429,7 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
                 tag = "workspace:group:${group.conversationId}"; isSelected = snapshot.selectedGroup?.conversationId == group.conversationId
                 setBackgroundColor(if (isSelected) Palette.accentSoft else Palette.surface)
                 contentDescription = "${group.name}，群聊，${group.memberCount} 人"
-                setOnClickListener { owner.selectContact(group.conversationId); changed() }
+                setOnClickListener { openExisting(group.conversationId) }
             }
             row.addView(android.widget.ImageView(context).apply {
                 setImageResource(R.drawable.ic_ui_layers); imageTintList = ColorStateList.valueOf(Palette.muted)
@@ -376,12 +462,19 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
         }
         if (snapshot.groupsHasMore) contactListView.addView(command("更多群聊", R.drawable.ic_ui_chevron_down) { owner.loadMoreGroups() })
         contactListView.addView(text("私聊", 14, true).apply { setPadding(gap(12), gap(12), gap(12), gap(4)) })
+        if (snapshot.selectedPeerId != null) contactListView.addView(onlineDirectoryRow(context, displayProfile,
+            R.drawable.ic_ui_sparkles, "联网北辰", "") { showOnlineTargets() })
         snapshot.contacts.filterNot { it.public }.forEach(::contactRow)
         if (snapshot.directoryHasMore) contactListView.addView(command("更多联系人", R.drawable.ic_ui_chevron_down) { owner.loadMoreContacts() })
     }
 
     private fun sourceScope(snapshot: WorkspaceSnapshot = owner.snapshot()) =
         "${snapshot.identity}\u0000${snapshot.scopeEpoch}\u0000${snapshot.selectedPeerId}"
+
+    private fun durableSourceScope(): String = owner.snapshot().let { snapshot ->
+        val peer = snapshot.peers.find { it.id == snapshot.selectedPeerId }
+        "personal\u0000${snapshot.identity}\u0000${peer?.id}\u0000${peer?.deviceId}\u0000${peer?.workspaceId}"
+    }
 
     private fun participantLabel(participant: WorkspaceParticipant) = participant.name ?:
         "${if (participant.ref.kind == "ai") "AI" else "人类"} ${participant.ref.actorId.take(8)}"
@@ -730,11 +823,11 @@ internal class WorkspaceUi(private val context: Context, private val owner: Work
 
     fun release() {
         if (closed) return
-        closed = true; unobserve(); dialog?.dismiss(); importDialog?.dismiss(); sourceActionDialog?.dismiss(); groupDialog?.dismiss(); avatarCache.release()
+        closed = true; unobserve(); sessionList.release(); dialog?.dismiss(); importDialog?.dismiss(); sourceActionDialog?.dismiss(); groupDialog?.dismiss(); avatarCache.release()
         mediaContents.forEach { it.release() }; mediaContents.clear()
     }
     private fun stickerIdentityScope(): String? = owner.snapshot().takeIf {
-        !closed && it.identity != null && it.selectedPeerId != null && it.selectedConversationId != null && it.selectedCachedConversation == null
+        !closed && it.identity != null && it.selectedPeerId != null && it.canSend && directoryScroll.visibility != View.VISIBLE
     }?.let { "${sourceScope(it)}\u0000${it.selectedConversationId}" }
 
     private fun stickerScope(): String? = stickerIdentityScope()?.takeIf { chatView.isShown }

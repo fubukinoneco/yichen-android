@@ -73,27 +73,54 @@ internal data class ConversationDebugProjection(val revision: Long, val enabled:
     }
 }
 
+private class ConversationDebugCandidate(val entry: ConversationDebugEntry,
+    scrubReasoningText: (String) -> String, normalizePublicText: (String) -> String) {
+    val sizedReasoning by lazy(LazyThreadSafetyMode.NONE) {
+        val safe = entry.reasoning.copy(text = scrubReasoningText(entry.reasoning.text))
+        safe to safe.text.toByteArray(Charsets.UTF_8).size
+    }
+    private val publicText by lazy(LazyThreadSafetyMode.NONE) {
+        entry.publicText.map { raw -> lazy(LazyThreadSafetyMode.NONE) { normalizePublicText(raw) } }
+    }
+    fun matchesText(text: String) = publicText.any { it.value == text }
+}
+
 internal fun decorateConversationReasoning(messages: List<ChatMessage>, entries: List<ConversationDebugEntry>,
-    normalizePublicText: (String) -> String): List<ChatMessage> {
+    scrubReasoningText: (String) -> String = { it }, normalizePublicText: (String) -> String): List<ChatMessage> {
+    // Index exact correlations in wire order; text work is lazy and shared by rows in this render.
+    val tools = mutableMapOf<Pair<String, String>, MutableList<ConversationDebugCandidate>>()
+    val replies = mutableMapOf<Pair<String, String>, MutableList<ConversationDebugCandidate>>()
+    for (entry in entries) {
+        val candidate = ConversationDebugCandidate(entry, scrubReasoningText, normalizePublicText)
+        when (entry.reasoning.scope) {
+            "tool_round" -> for (id in entry.reasoning.toolCallIds) {
+                tools.getOrPut(entry.runId to id) { mutableListOf() }.add(candidate)
+            }
+            "reply" -> replies.getOrPut(entry.runId to entry.inboundEventId) { mutableListOf() }.add(candidate)
+        }
+    }
     val seen = mutableSetOf<Pair<String, String>>()
     return messages.map { message ->
-        var remaining = 64 * 1024
-        val reasoning = entries.mapNotNull { entry ->
-            val item = entry.reasoning
-            val key = entry.runId to item.invocationId
-            val matches = message.sourceRunId == entry.runId && when (item.scope) {
-                "tool_round" -> message.progress?.phase == "tool_call" && message.progress?.toolCallId in item.toolCallIds
-                "reply" -> message.role == MessageRole.HUB && message.progress == null &&
-                    message.sourceInboundEventId == entry.inboundEventId &&
-                    entry.publicText.any { normalizePublicText(it) == message.text }
-                else -> false
-            }
-            val size = item.text.toByteArray(Charsets.UTF_8).size
-            if (!matches || key in seen || size > remaining) null else {
-                seen.add(key); remaining -= size; item
-            }
+        val runId = message.sourceRunId
+        val progress = message.progress
+        val candidates = when {
+            runId == null -> null
+            progress?.phase == "tool_call" -> progress.toolCallId?.let { tools[runId to it] }
+            message.role == MessageRole.HUB && progress == null ->
+                message.sourceInboundEventId?.let { replies[runId to it] }
+            else -> null
         }
-        message.copy(reasoning = reasoning)
+        var remaining = 64 * 1024
+        val reasoning = candidates?.mapNotNull { candidate ->
+            val key = candidate.entry.runId to candidate.entry.reasoning.invocationId
+            if (key in seen || (progress == null && !candidate.matchesText(message.text))) return@mapNotNull null
+            val (item, size) = candidate.sizedReasoning
+            if (size > remaining) return@mapNotNull null
+            seen.add(key)
+            remaining -= size
+            item
+        }.orEmpty()
+        if (message.reasoning == reasoning) message else message.copy(reasoning = reasoning)
     }
 }
 

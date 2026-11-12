@@ -22,6 +22,14 @@ fn visible_business_account_id(value: &Value) -> Option<&str> {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "action", content = "arguments", deny_unknown_fields)]
 pub(crate) enum ConversationCall {
+    #[serde(rename = "conversation.session_list")]
+    SessionList(ConversationSessionListRequestV1),
+    #[serde(rename = "conversation.session_create")]
+    SessionCreate(ConversationSessionCreateRequestV1),
+    #[serde(rename = "conversation.session_rename")]
+    SessionRename(ConversationSessionRenameRequestV1),
+    #[serde(rename = "conversation.session_close")]
+    SessionClose(ConversationSessionCloseRequestV1),
     #[serde(rename = "conversation.file_capabilities_v1")]
     FileCapabilities(Empty),
     #[serde(rename = "conversation.file_prepare_v1")]
@@ -126,6 +134,10 @@ pub(crate) struct PreparedCall {
 impl ConversationCall {
     pub(crate) fn action(&self) -> &'static str {
         match self {
+            Self::SessionList(_) => "conversation.session_list",
+            Self::SessionCreate(_) => "conversation.session_create",
+            Self::SessionRename(_) => "conversation.session_rename",
+            Self::SessionClose(_) => "conversation.session_close",
             Self::FileCapabilities(_)=>CONVERSATION_FILE_CAPABILITIES_ACTION,
             Self::FilePrepare(_)=>CONVERSATION_FILE_PREPARE_ACTION,
             Self::FileSend(_)=>CONVERSATION_FILE_SEND_ACTION,
@@ -148,7 +160,10 @@ impl ConversationCall {
         match self { Self::Send(value) => Some(&value.mutation_id), Self::Read(value) => Some(&value.mutation_id),
             Self::Presence(value) => Some(&value.mutation_id), Self::ContentSend(value)=>Some(&value.mutation_id),
             Self::ContentPrepare(value)=>Some(&value.mutation_id), Self::FilePrepare(value)=>Some(&value.mutation_id),
-            Self::FileSend(value)=>Some(&value.mutation_id), _ => None }
+            Self::FileSend(value)=>Some(&value.mutation_id),
+            Self::SessionCreate(value) => Some(&value.mutation_id),
+            Self::SessionRename(value) => Some(&value.mutation_id),
+            Self::SessionClose(value) => Some(&value.mutation_id), _ => None }
     }
     pub(crate) fn pending_message_id(&self) -> Option<&str> {
         match self {Self::Send(value)=>Some(&value.mutation_id),Self::ContentSend(value)=>Some(&value.mutation_id),Self::FileSend(value)=>Some(&value.mutation_id),_=>None}
@@ -175,6 +190,25 @@ impl ConversationCall {
             }};
         }
         let (action, arguments) = match self {
+            Self::SessionList(v) => {
+                if let Some(cursor) = &v.cursor { hex_id(cursor, 32)?; }
+                (self.action(), serde_json::to_value(v).map_err(|_| INVALID)?)
+            }
+            Self::SessionCreate(v) => {
+                v.validate().map_err(|_| INVALID)?;
+                if !matches!(&v.target, ConversationSessionTargetV1::Member { .. }) { return Err(INVALID); }
+                (self.action(), serde_json::to_value(v).map_err(|_| INVALID)?)
+            }
+            Self::SessionRename(v) => {
+                v.validate().map_err(|_| INVALID)?;
+                validate_session_ref(&v.session, &session.workspace_id)?;
+                (self.action(), serde_json::to_value(v).map_err(|_| INVALID)?)
+            }
+            Self::SessionClose(v) => {
+                v.validate().map_err(|_| INVALID)?;
+                validate_session_ref(&v.session, &session.workspace_id)?;
+                (self.action(), serde_json::to_value(v).map_err(|_| INVALID)?)
+            }
             Self::FileCapabilities(_)=>(CONVERSATION_FILE_CAPABILITIES_ACTION,json!({})),
             Self::FilePrepare(v)=>{
                 native_session.validate().map_err(|_|INVALID)?;v.target.validate().map_err(|_|INVALID)?;
@@ -313,6 +347,13 @@ impl PreparedCall {
             }};
         }
         let clean = match &self.call {
+            ConversationCall::SessionList(_) | ConversationCall::SessionCreate(_) |
+            ConversationCall::SessionRename(_) | ConversationCall::SessionClose(_) => {
+                if data.as_object().is_none_or(|map| map.len() != 1) { return Err(RESPONSE.into()); }
+                let result = data.get("result").ok_or(RESPONSE)?;
+                self.validate_session_result(result)?;
+                json!({"result": result})
+            }
             ConversationCall::FileCapabilities(_)=>{
                 let value:ConversationFilesCapabilitiesV1=serde_json::from_value(data.get("capabilities").cloned().ok_or(RESPONSE)?).map_err(|_|RESPONSE)?;
                 if value!=ConversationFilesCapabilitiesV1::default() {return Err(RESPONSE.into());}
@@ -321,7 +362,8 @@ impl PreparedCall {
             ConversationCall::FilePrepare(v)=>{
                 let value:ConversationFilePrepareResultV1=serde_json::from_value(data.get("result").cloned().ok_or(RESPONSE)?).map_err(|_|RESPONSE)?;
                 if value.version!=1 || hex_id(&value.conversation_id,32).is_err() ||
-                    matches!(&v.target,ServerConversationMessageTarget::Group {thread_id} if thread_id!=&value.conversation_id) {return Err(RESPONSE.into());}
+                    matches!(&v.target,ServerConversationMessageTarget::Group {thread_id} | ServerConversationMessageTarget::DirectThread {thread_id}
+                        if thread_id!=&value.conversation_id) {return Err(RESPONSE.into());}
                 json!({"result":value})
             }
             ConversationCall::FileSend(v)=>{
@@ -368,7 +410,8 @@ impl PreparedCall {
             ConversationCall::ContentPrepare(v)=>{
                 let value:ServerConversationContentPrepareResultV1=serde_json::from_value(data.get("result").cloned().ok_or(RESPONSE)?).map_err(|_|RESPONSE)?;
                 if value.version!=1 || value.thread_id.len()!=32 || !value.thread_id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))
-                    || matches!(&v.target,ServerConversationMessageTarget::Group {thread_id} if thread_id!=&value.thread_id) {return Err(RESPONSE.into());}
+                    || matches!(&v.target,ServerConversationMessageTarget::Group {thread_id} | ServerConversationMessageTarget::DirectThread {thread_id}
+                        if thread_id!=&value.thread_id) {return Err(RESPONSE.into());}
                 json!({"result":value})
             }
             ConversationCall::ContentSend(v)=>{
@@ -459,6 +502,53 @@ impl PreparedCall {
         };
         Ok(json!({"content_id":result.content_id,"action":result.action,"data":clean}))
     }
+
+    fn validate_session_result(&self, result: &Value) -> Result<(), ClientError> {
+        use ConversationSessionStateV1::{Closed, Open};
+        let workspace = &self.invocation.workspace_id;
+        let summary = |row: &ConversationSessionSummaryV1, state| {
+            validate_session_ref(&row.session, workspace).is_ok()
+                && matches!(&row.target, ConversationSessionTargetV1::Member { member_id } if hex_id(member_id, 32).is_ok())
+                && validate_conversation_session_title(&row.title).is_ok_and(|title| title == row.title)
+                && row.revision > 0 && row.created_at_unix_ms > 0 && row.updated_at_unix_ms >= row.created_at_unix_ms
+                && row.state == state
+                && (state == Open || !(row.capabilities.send || row.capabilities.rename || row.capabilities.close))
+        };
+        if let ConversationCall::SessionList(request) = &self.call {
+            let page: ConversationSessionPageV1 = serde_json::from_value(result.clone()).map_err(|_| RESPONSE)?;
+            let mut after = request.cursor.as_deref();
+            for row in &page.sessions {
+                let id = row.session.conversation_id.as_str();
+                if !summary(row, request.state) || after.is_some_and(|cursor| cursor >= id) {
+                    return Err(RESPONSE.into());
+                }
+                after = Some(id);
+            }
+            if page.next_cursor.as_deref().is_some_and(|cursor| page.sessions.is_empty() || Some(cursor) != after) {
+                return Err(RESPONSE.into());
+            }
+            return Ok(());
+        }
+        let receipt: ConversationSessionMutationReceiptV1 = serde_json::from_value(result.clone()).map_err(|_| RESPONSE)?;
+        let row = &receipt.session;
+        let valid = match &self.call {
+            ConversationCall::SessionCreate(v) => summary(row, Open) && receipt.mutation_id == v.mutation_id &&
+                row.target == v.target && row.title == v.title.trim() && row.revision == 1,
+            ConversationCall::SessionRename(v) => summary(row, Open) && receipt.mutation_id == v.mutation_id &&
+                row.session == v.session && row.title == v.title.trim() && row.revision.checked_sub(1) == Some(v.expected_revision),
+            ConversationCall::SessionClose(v) => summary(row, Closed) && receipt.mutation_id == v.mutation_id &&
+                row.session == v.session && row.revision.checked_sub(1) == Some(v.expected_revision),
+            _ => false,
+        };
+        if valid { Ok(()) } else { Err(RESPONSE.into()) }
+    }
+}
+
+fn validate_session_ref(value: &ConversationSessionRefV1, workspace: &str) -> Result<(), &'static str> {
+    if value.authority != ConversationSessionAuthorityV1::Server || value.source_workspace_id != workspace {
+        return Err(INVALID);
+    }
+    hex_id(&value.conversation_id, 32)
 }
 
 fn hex_id(value:&str,length:usize)->Result<(),&'static str> {
@@ -517,6 +607,7 @@ fn validate_sent(sent:&ServerConversationMessageSendResult,v:&Send,member_id:&st
     let matches=match &v.target {
         ServerConversationMessageTarget::PublicRoom => sent.thread.kind==ServerConversationThreadKind::PublicRoom,
         ServerConversationMessageTarget::DirectMember {member_id} => sent.thread.kind==ServerConversationThreadKind::Direct && sent.thread.peer_member_id.as_deref()==Some(member_id),
+        ServerConversationMessageTarget::DirectThread {thread_id} => sent.thread.kind==ServerConversationThreadKind::Direct && sent.thread.thread_id==*thread_id,
         ServerConversationMessageTarget::Group {thread_id} => sent.thread.kind==ServerConversationThreadKind::Group && sent.thread.thread_id==*thread_id,
     };
     if !matches {return Err(RESPONSE.into());} Ok(())
@@ -610,7 +701,8 @@ mod tests {
         RemoteWireResponse::Session {response:Box::new(RemoteResponseEnvelope {protocol_version:call.request.protocol_version,
             trace:call.request.trace.clone(),request_id:call.request.request_id.clone(),server_time_unix_ms:2,
             outcome:RemoteResponseOutcome::Succeeded {data:json!({"content_id":call.invocation.content_id,"action":call.invocation.action,"data":data})},
-            idempotency:None})}
+            idempotency:call.request.idempotency.as_ref().map(|item|
+                IdempotencyResult::new(item.key.clone(), IdempotencyResultOrigin::Executed).unwrap())})}
     }
     #[test]
     fn only_fixed_actions_and_no_caller_session() {
@@ -618,6 +710,48 @@ mod tests {
             assert!(serde_json::from_value::<ConversationCall>(json!({"action":action,"arguments":{}})).is_err());
         }
         assert!(serde_json::from_value::<ConversationCall>(json!({"action":"conversation.directory","arguments":{"limit":10,"session":{}}})).is_err());
+    }
+    #[test]
+    fn session_mutation_replay_keeps_exact_arguments_and_rejects_wrong_source_receipt() {
+        let mutation = "7".repeat(32);
+        let target = json!({"kind":"member","member_id":"8".repeat(32)});
+        let call: ConversationCall = serde_json::from_value(json!({
+            "action":"conversation.session_create",
+            "arguments":{"mutation_id":mutation,"target":target,"title":"First"}
+        })).unwrap();
+        let source = session();
+        let first = call.prepare(&source, 2).unwrap();
+        let replay = call.prepare(&source, 3).unwrap();
+        assert_eq!(first.invocation.arguments, replay.invocation.arguments);
+        assert_eq!(first.request.idempotency, replay.request.idempotency);
+        let mut read_only = source.clone();
+        read_only.granted_capabilities.retain(|capability| capability != "conversation.write");
+        assert!(call.prepare(&read_only, 2).is_err());
+        let mut result = json!({"result":{
+            "mutation_id":mutation,
+            "session":{
+                "session":{"authority":"server","source_workspace_id":source.workspace_id,"conversation_id":"9".repeat(32)},
+                "target":target,"title":"First","state":"open","revision":1,"created_at_unix_ms":2,"updated_at_unix_ms":2,
+                "capabilities":{"send":true,"rename":true,"close":true}
+            }
+        }});
+        assert!(first.decode_at(response(&first, result.clone()), 3).is_ok());
+        result["result"]["session"]["session"]["source_workspace_id"] = json!("f".repeat(32));
+        assert!(first.decode_at(response(&first, result), 3).is_err());
+    }
+    #[test]
+    fn explicit_direct_thread_is_not_rewritten_to_a_default_member_target() {
+        let thread = "9".repeat(32);
+        let target = json!({"kind":"direct_thread","thread_id":thread});
+        let call: ConversationCall = serde_json::from_value(json!({
+            "action":"conversation.message_send",
+            "arguments":{"mutation_id":"7".repeat(32),"target":target,"reply_to_message_id":null,"body_text":"synthetic"}
+        })).unwrap();
+        let sent = call.prepare(&session(), 2).unwrap();
+        assert_eq!(sent.invocation.arguments["target"], target);
+        let mut invalid = sent.invocation.arguments;
+        invalid["target"]["member_id"] = json!("8".repeat(32));
+        assert!(serde_json::from_value::<ConversationCall>(json!({"action":"conversation.message_send","arguments":invalid})).is_err());
     }
     #[test]
     fn receipt_is_readonly_reconstructs_original_hash_and_never_settles_missing_or_mismatched() {

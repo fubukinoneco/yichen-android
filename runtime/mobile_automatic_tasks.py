@@ -15,7 +15,7 @@ from typing import Any
 from core.automation.free_plan_script_port import FreePlanScriptPort
 from core.beichen_hub.capabilities.builtins import FoundationCapabilityProvider
 from core.beichen_hub.contracts import (
-    EventType, HubRunStatus, ScheduleOccurrence, ScheduleOccurrenceStatus, ScheduledTask, utc_now,
+    EventType, HubRunStatus, ScheduleOccurrence, ScheduleOccurrenceStatus, ScheduleOwnership, ScheduledTask, utc_now,
 )
 from core.beichen_hub.automation_event_policy import (
     AUTOMATION_NOTIFICATION_EVENT, AUTOMATION_SOURCE_INSTANCE, AUTOMATION_SOURCE_MODULE,
@@ -50,6 +50,60 @@ def bind_automatic_task_executor(app, current_beichen_authorizer):
         authorizer=_CurrentBeichenScriptAuthorizer(current_beichen_authorizer),
     )
     return app.free_plan_script_port
+
+
+def match_original_automatic_run(repository, runs, record) -> ScheduleOccurrence | None:
+    """Match a stored run to its exact original scheduler occurrence; no execution grant."""
+    event = record.root_event
+    if (runs._database is not repository._database or event.source.adapter != "beichen_internal"
+            or event.source.instance_id != AUTOMATION_SOURCE_INSTANCE
+            or event.source.module_id != AUTOMATION_SOURCE_MODULE
+            or event.metadata.get("trusted_internal_event") is not True
+            or event.metadata.get("beichen_automation_task") is not True):
+        return None
+    if event.event_type == EventType.SCHEDULED_TASK_TRIGGER:
+        key = event.payload.metadata.get("occurrence_key")
+        schedule_id = event.payload.schedule_id
+        review = False
+    elif (event.event_type == EventType.SYSTEM_EVENT
+            and event.payload.event_name == AUTOMATION_NOTIFICATION_EVENT
+            and event.metadata.get("notification") is True):
+        key = event.payload.data.get("occurrence_key")
+        schedule_id = event.payload.data.get("schedule_id")
+        review = True
+    else:
+        return None
+    if not isinstance(key, str) or not isinstance(schedule_id, str):
+        return None
+    row = repository._database.read_one("""SELECT * FROM schedule_occurrences
+        WHERE occurrence_key=? AND schedule_id=?""", (key, schedule_id))
+    if row is None:
+        return None
+    occurrence = ScheduleOccurrence.model_validate(repository._decode_payload(row))
+    task = repository.get(schedule_id)
+    if (occurrence.occurrence_key != key or occurrence.schedule_id != schedule_id
+            or task.schedule_id != schedule_id or task.ownership != ScheduleOwnership.FREE_PLAN):
+        return None
+    factory = notification_event_for_occurrence if review else event_for_occurrence
+    expected = factory(task, occurrence)
+    saved_run_id = occurrence.notification_run_id if review else occurrence.run_id
+    saved_event_id = occurrence.notification_event_id if review else occurrence.trigger_event_id
+    # Registration can commit before the occurrence's submission receipt. In
+    # that window the original inbound index is the durable run association.
+    if (saved_run_id not in {None, record.state.run_id} or saved_event_id not in {None, event.event_id}
+            or record.state.inbound_event_id != event.event_id
+            or event.event_id != expected.event_id or event.deduplication_key != expected.deduplication_key
+            or event.source != expected.source or event.actor != expected.actor
+            or event.session != expected.session or event.reply_target is not None
+            or event.metadata != expected.metadata):
+        return None
+    if review:
+        if event.payload.data.get("scheduled_for") != occurrence.scheduled_for.isoformat():
+            return None
+    elif event.payload.scheduled_for != occurrence.scheduled_for:
+        return None
+    indexed = runs.find_by_deduplication_key(event.deduplication_key)
+    return occurrence if indexed == record else None
 
 
 class MobileScheduleRepository(SQLiteScheduleRepository):
@@ -233,37 +287,8 @@ class MobileAutomaticTaskColdGate:
         """, (HubRunStatus.QUEUED.value, HubRunStatus.RUNNING.value))
         for row in rows:
             record = self._runs.get(row["run_id"])
-            event = record.root_event
-            if (event.source.adapter != "beichen_internal"
-                    or event.source.instance_id != AUTOMATION_SOURCE_INSTANCE
-                    or event.source.module_id != AUTOMATION_SOURCE_MODULE
-                    or event.metadata.get("trusted_internal_event") is not True
-                    or event.metadata.get("beichen_automation_task") is not True):
-                continue
-            if event.event_type == EventType.SCHEDULED_TASK_TRIGGER:
-                key = event.payload.metadata.get("occurrence_key")
-                schedule_id = event.payload.schedule_id
-                factory = event_for_occurrence
-            elif (event.event_type == EventType.SYSTEM_EVENT
-                    and event.payload.event_name == AUTOMATION_NOTIFICATION_EVENT
-                    and event.metadata.get("notification") is True):
-                key = event.payload.data.get("occurrence_key")
-                schedule_id = event.payload.data.get("schedule_id")
-                factory = notification_event_for_occurrence
-            else:
-                continue
-            if not isinstance(key, str) or not isinstance(schedule_id, str):
-                continue
-            stored = self.repository._database.read_one("""
-                SELECT * FROM schedule_occurrences WHERE occurrence_key = ? AND schedule_id = ?
-            """, (key, schedule_id))
-            if stored is None:
-                continue
-            occurrence = ScheduleOccurrence.model_validate(self.repository._decode_payload(stored))
-            expected = factory(self.repository.get(schedule_id), occurrence)
-            if (event.event_id != expected.event_id or event.deduplication_key != expected.deduplication_key
-                    or event.source != expected.source or event.actor.kind != expected.actor.kind
-                    or event.actor.external_id != expected.actor.external_id):
+            occurrence = match_original_automatic_run(self.repository, self._runs, record)
+            if occurrence is None:
                 continue
             # The user explicitly approved original cancellation, not a replay
             # or delivery ACK, including the pre-mark_submitted crash window.
@@ -284,14 +309,7 @@ class MobileAutomaticTaskColdGate:
             occurrence = ScheduleOccurrence.model_validate(self.repository._decode_payload(row))
             expected = event_for_occurrence(self.repository.get(occurrence.schedule_id), occurrence)
             record = self._runs.find_by_deduplication_key(expected.deduplication_key)
-            if record is None:
-                continue
-            event = record.root_event
-            if (event.source.adapter == "beichen_internal" and event.source == expected.source
-                    and event.event_id == expected.event_id and event.deduplication_key == expected.deduplication_key
-                    and event.actor.kind == expected.actor.kind and event.actor.external_id == expected.actor.external_id
-                    and event.metadata.get("trusted_internal_event") is True
-                    and event.metadata.get("beichen_automation_task") is True):
+            if record is not None and match_original_automatic_run(self.repository, self._runs, record) is not None:
                 evidence[occurrence.occurrence_key] = record.state.run_id
         return evidence
 

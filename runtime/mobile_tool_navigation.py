@@ -6,6 +6,13 @@ from core.beichen_hub.contracts import CapabilityExposureMode
 from core.beichen_hub.errors import HUB_CAPABILITY_UNKNOWN, HubRuntimeError
 
 
+_EXACT_DESCRIPTION_GUIDE = (
+    "本轮 tools 已有的工具直接调用。已知确切 ID 或工具名但尚未披露时，直接用 "
+    "beichen_describe_capability(name=原名,target_kind=tool)，不重复搜索或列包。"
+    "目录和定义均不授予业务权限；以本轮实际 tools 和原执行权限为准。"
+)
+
+
 def _card(item):
     return {"target_kind": "tool", "target_id": item.capability_id,
         "capability_id": item.capability_id, "llm_name": item.llm_name,
@@ -105,7 +112,9 @@ def wrap_navigation_registration(registration, *, directory=None):
     name = registration.definition.capability_id
     if name == "beichen.describe_capability":
         return replace(registration, definition=registration.definition.model_copy(update={
-            "description": registration.definition.description + " 已在当前tools参数列表里的工具直接调用，无需每次重新描述。非基础工具描述后由harness自动在后续调用中保留披露，只有执行定义失效、权限改变、超出披露时限等明确提示时才重新读取；纯目录重排、展开其他目录不会自动关闭已披露工具。"}),
+            "description": registration.definition.description + _EXACT_DESCRIPTION_GUIDE
+            + "只复用当前运行和逻辑工作线程仍有效的回执；模式、目录版本和有效期由原宿主核验。"
+            "纯目录重排、展开其他目录不会自动关闭已披露工具。"}),
             handler=_DescribeOperationGuide(registration.handler))
     if name not in {"beichen.list_capabilities", "beichen.explore.package"}: return registration
     schema = registration.definition.input_schema
@@ -115,8 +124,9 @@ def wrap_navigation_registration(registration, *, directory=None):
         ("搜索实际可见的工具与序轨能力，返回 target_kind 区分两者；不是优先搜索能力。" if name == "beichen.list_capabilities"
          else "展开一个精确工具包节点；package_id 使用目录中的规范 ID，不使用中文显示名。")
         + " 默认搜索20项、展开50项，limit最多50；cursor从0起，返回next_cursor则继续，不能把第一页当全目录。"
-        " 基础工具directly_available=true可直接调用；其他工具用beichen_describe_capability按需取得参数。"
-        " 当前tools列表已有的工具直接使用，不反复查目录。写TXT并发送直接create_text→deliver_file。"
+        + _EXACT_DESCRIPTION_GUIDE
+        + " 正式记忆分支用 xingshi_query 定位、xingshi_get_record 精读；维护分支的 xingshi_mutate_business 按原权限写入。"
+        "写TXT并发送直接create_text→deliver_file。"
         " 文字/Office附件找android_documents，联网搜索找xsy_network_search，手机操作找android_device。")
     output_schema = registration.definition.output_schema
     if name == "beichen.list_capabilities":

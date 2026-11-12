@@ -42,6 +42,14 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
     fun exactAccessGranted(): Boolean = manager.canScheduleExactAlarms()
 
     fun arm(scope: Scope?, dueAtMillis: Long?): String = synchronized(lock) {
+        val installed = installedAlarm
+        if (installed != null && installed.dueAtMillis == dueAtMillis && installed.dueAtMillis > System.currentTimeMillis() &&
+            scope != null && owner?.authenticatedScope() == scope && installed.scopeDigest == scope.digest() &&
+            preferences.getBoolean("armed", false) && !preferences.getBoolean("pending", false) &&
+            !preferences.getBoolean("rearm", false) && projection() == installed && exactAccessGranted()) {
+            return@synchronized "armed"
+        }
+        installedAlarm = null
         manager.cancel(pendingIntent())
         preferences.edit().clear().commit()
         if (dueAtMillis == null) return@synchronized "cancelled"
@@ -59,6 +67,7 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
             check(preferences.edit().putBoolean("armed", true).putBoolean("rearm", false).commit()) {
                 "mobile.schedule.alarm_storage_failed"
             }
+            installedAlarm = Signal(digest, dueAtMillis, nonce)
             "armed"
         } catch (_: SecurityException) {
             "blocked_exact_alarm_permission"
@@ -72,7 +81,8 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
             Uri.parse("package:${context.packageName}")))
     }
 
-    fun bind(value: Owner?) = synchronized(lock) {
+    fun bind(value: Owner?, bindingChanged: Boolean = false) = synchronized(lock) {
+        if (owner !== value || bindingChanged) installedAlarm = null
         owner = value
         val signal = pendingSignal()
         if (signal != null && value?.authenticatedScope()?.digest() == signal.scopeDigest) {
@@ -107,6 +117,7 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
 
     fun deferUntilLogin(expectedScope: String) = synchronized(lock) {
         if (projection()?.scopeDigest == expectedScope) {
+            installedAlarm = null
             preferences.edit().putBoolean("pending", false).putBoolean("rearm", true).commit()
         }
     }
@@ -116,6 +127,7 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
         val signal = Signal(intent.getStringExtra("scope") ?: "", intent.getLongExtra("due", 0),
             intent.getStringExtra("nonce") ?: "")
         if (!accepts(signal, projection(), System.currentTimeMillis(), preferences.getBoolean("armed", false))) return@synchronized
+        installedAlarm = null
         preferences.edit().putBoolean("armed", false).putBoolean("pending", true).commit()
         val current = owner
         if (current?.authenticatedScope()?.digest() == signal.scopeDigest && current.handlesAlarmInForeground()) {
@@ -151,6 +163,7 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
     }
 
     private fun platformInvalidated(boot: Boolean) = synchronized(lock) {
+        installedAlarm = null
         val signal = projection() ?: return@synchronized
         val update = preferences.edit().putBoolean("rearm", true)
         if (boot) update.putBoolean("armed", false).putBoolean("pending", false)
@@ -178,6 +191,8 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
         private const val REQUEST = 4101
         internal const val FIRE = "com.yichen.android.ORIGINAL_SCHEDULE_ALARM"
         private val lock = Any()
+        // Process-local proof of installation; preferences alone do not prove the OS still holds it.
+        private var installedAlarm: Signal? = null
         @Volatile private var owner: Owner? = null
         @Volatile private var coldAdmission: ((Context, Signal, Boolean) -> Unit)? = null
         @Volatile private var recoveryFailure: ((Context, Signal, String) -> Unit)? = null
@@ -216,6 +231,7 @@ internal class MobileAutomaticTaskAlarm(context: Context) {
                 if (alarm.projection() != signal) false else {
                     // Do not turn a failed physical handoff into an automatic retry.
                     // A later explicit connection or independent platform event may rearm definitions.
+                    installedAlarm = null
                     alarm.preferences.edit().putBoolean("pending", false).putBoolean("rearm", false)
                         .putString("recovery_error", code).commit()
                     true

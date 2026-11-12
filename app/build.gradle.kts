@@ -18,8 +18,8 @@ android {
         applicationId = "com.yichen.android"
         minSdk = 34
         targetSdk = 35
-        versionCode = 78
-        versionName = "0.1.77"
+        versionCode = 83
+        versionName = "0.2.0"
         testInstrumentationRunner = when (yichenTestRunner) {
             "maintenance_registered" -> "com.yichen.android.MaintenanceRegisteredInstrumentation"
             "maintenance" -> "com.yichen.android.MaintenanceInstrumentation"

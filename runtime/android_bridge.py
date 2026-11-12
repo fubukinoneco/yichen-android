@@ -5,6 +5,7 @@ import json
 import base64
 import os
 import re
+import sqlite3
 import threading
 import sys
 from contextlib import nullcontext
@@ -164,6 +165,8 @@ def identity_initialize(data_dir: str, secret_store, timezone_name: str = "UTC",
     from mobile_identity import MobileIdentityHost
     root = Path(data_dir).resolve()
     with _lock:
+        from mobile_upgrade_checkpoint import preflight as upgrade_preflight, confirm_opened
+        upgrade_preflight(root)
         if _identity is not None and _identity_root != root:
             raise RuntimeError("Identity host already belongs to another application directory.")
         if _identity is None:
@@ -188,6 +191,9 @@ def identity_initialize(data_dir: str, secret_store, timezone_name: str = "UTC",
             _identity = MobileIdentityHost(root / "identity", secret_store)
             _identity_root = root
             _timezone_name = timezone_name
+            if _xingshi_migration is None and os.path.lexists(root / "backup-staging"):
+                from mobile_xingshi_backup_owner import _reclaim_cold_preview_inputs
+                _reclaim_cold_preview_inputs(root)
             if channel_vault is not None:
                 from mobile_channel_vault import AndroidChannelCredentialVault
                 try:
@@ -212,6 +218,7 @@ def identity_initialize(data_dir: str, secret_store, timezone_name: str = "UTC",
                 except Exception:
                     pass
         result = _identity_snapshot(prepare_formal=True)
+        result["upgrade_checkpoint"] = confirm_opened(root)
         try:
             from mobile_sqlite_temp import startup_diagnostic
             result["private_sqlite_startup"] = startup_diagnostic()
@@ -483,6 +490,7 @@ def _xingshi_handoff_projection(owner, value):
 @_backup_admission.entry
 def open(data_dir: str, config_json: str) -> str:
     global _owner
+    from mobile_component_pages import ComponentPageError
     from mobile_owner import MobileBeichenOwner, MobileOwnerConstructionError
 
     config = json.loads(config_json)
@@ -520,21 +528,25 @@ def open(data_dir: str, config_json: str) -> str:
             _process_admission.require_ready(formal)
         owner = None
         try:
+            startup_warnings = []
             _ensure_components()
             kwargs = {"component_input_resolver": _component_images, "planning_service": _ensure_planning(),
-                      "component_pages": _ensure_component_pages(),
                       "conversation_target_port": _conversation_target_port,
                       "device_read_port": _device_read_port, "phone_alarm_port": _phone_alarm_port}
             if callable(getattr(_meme_native_port, "memeCallJson", None)):
                 kwargs["meme_library"] = _ensure_meme_library(snapshot)
-            from mobile_workbench_owner import IndependentWorkbenchTaskPort, MobileWorkbenchOwnerError
-            workbench = _ensure_workbench_owner()
+            from mobile_workbench_owner import IndependentWorkbenchTaskPort
             try:
-                workbench.ensure_ready()
-            except MobileWorkbenchOwnerError:
-                # WB startup diagnostics remain on its independent owner;
-                # they cannot deny an otherwise valid Beichen connection.
-                pass
+                kwargs["component_pages"] = _ensure_component_pages()
+            except (ComponentPageError, sqlite3.DatabaseError, FileNotFoundError, json.JSONDecodeError, UnicodeError):
+                startup_warnings.append("component.page.startup_unavailable")
+            if "component_pages" in kwargs:
+                try:
+                    # Start the independent owner's existing activation worker,
+                    # but never join it while holding the Beichen bridge lock.
+                    _ensure_workbench_owner()
+                except sqlite3.DatabaseError:
+                    startup_warnings.append("mobile.workbench.startup_storage_unavailable")
             kwargs["workbench_task_port"] = IndependentWorkbenchTaskPort(_require_workbench_owner,
                 availability_getter=lambda: bool(_workbench_owner and _workbench_owner.available))
             if _sequence_execution_port is not None:
@@ -552,7 +564,10 @@ def open(data_dir: str, config_json: str) -> str:
             if _process_admission_port is not None:
                 _process_admission.require_ready(formal)
             owner.start()
-            result = _json(owner.status())
+            status = owner.status()
+            if startup_warnings:
+                status = {**status, "startup_warnings": startup_warnings}
+            result = _json(status)
         except BaseException as error:
             if isinstance(error, MobileOwnerConstructionError):
                 # __init__ did not return, but its bound resources still exist.
@@ -633,12 +648,12 @@ def _input_modality(value: str) -> str | None:
 
 
 @_backup_admission.entry
-def automatic_tasks_signal() -> str:
+def automatic_tasks_signal(expected_nonce: str) -> str:
     with _lock:
         owner = _require_owner()
         if _automatic_task_port is None:
             raise RuntimeError("mobile.schedule.native_port_unavailable")
-        signal = json.loads(str(_automatic_task_port.takeAlarmSignalJson()))
+        signal = json.loads(str(_automatic_task_port.takeAlarmSignalJson(expected_nonce)))
         if not isinstance(signal, dict) or signal.get("ok") is not True:
             raise RuntimeError("mobile.schedule.native_signal_unavailable")
         # The injected native owner validates nonce, due time and live identity;
@@ -1421,6 +1436,8 @@ def _component_page_operation(operation, payload):
         raise ComponentPageError("operation_not_allowed")
     component_id, publication = payload["component_id"], payload["publication_ref"]
     journal = payload["operation"] in JOURNAL_APIS
+    # Reject invalid material before looking up a Workbench owner or caching a
+    # port. The port rechecks after readiness, which may cross a publication.
     pages.authorize_page_call(component_id, publication, payload["operation"], authorize=_authorize_component_page_read,
         approved_journal=_bundled_journal_materials() if journal else None)
     if journal:

@@ -92,15 +92,20 @@ internal class MobileAutomaticTaskPort(
         demand.bind(executionScope())
         formalDemand.bind(executionScope())
         formalDiagnostics.bind(executionScope()?.toString())
-        synchronized(formalStateLock) {
+        val bindingChanged = synchronized(formalStateLock) {
             val current = stateScope()
-            if (formalStateScope != current) { formalStates.clear(); formalStateScope = current }
+            if (formalStateScope == current) false else {
+                formalStates.clear()
+                formalStateScope = current
+                true
+            }
         }
-        alarm.bind(this)
+        if (bindingChanged) clearAlarmSignal()
+        alarm.bind(this, bindingChanged)
         if (scope() == null) {
             scheduledDefinition.set(false)
             admission.getAndSet(null)?.let { it.cancelled.set(true); it.done.countDown() }
-            pendingSignal.set(null)
+            clearAlarmSignal()
             MobileTaskExecutionService.stopCurrent(context, preserveRecoveryScope)
         } else {
             MobileTaskExecutionService.refreshCurrent(this)
@@ -121,7 +126,8 @@ internal class MobileAutomaticTaskPort(
         if (expected != executionScope() || !demand.publishBeichen(activeCount, expected, maintenancePending)) return false
         main.post {
             if (executionScope() != expected) return@post
-            onActivityChanged(beichenActiveRunCount())
+            // Preserve a brief active/terminal edge even when both posts wait on the main queue.
+            onActivityChanged(activeCount)
             scheduleLeaseReconcile()
         }
         return true
@@ -293,9 +299,18 @@ internal class MobileAutomaticTaskPort(
         if (scope()?.digest() != signal.scopeDigest) return
         if (pendingSignal.compareAndSet(null, signal)) onAlarm.invoke(signal)
     }
-    fun takeAlarmSignalJson(): String {
-        val signal = pendingSignal.getAndSet(null)
-        return if (signal != null && scope()?.digest() == signal.scopeDigest) JSONObject()
+    fun hasAlarmSignal(signal: MobileAutomaticTaskAlarm.Signal): Boolean = pendingSignal.get() == signal
+
+    fun discardAlarmSignal(signal: MobileAutomaticTaskAlarm.Signal) {
+        pendingSignal.get()?.takeIf { it == signal }?.let { pendingSignal.compareAndSet(it, null) }
+    }
+
+    fun clearAlarmSignal() { pendingSignal.set(null) }
+
+    fun takeAlarmSignalJson(expectedNonce: String): String {
+        val signal = pendingSignal.get()
+        return if (signal != null && signal.nonce == expectedNonce && scope()?.digest() == signal.scopeDigest &&
+            pendingSignal.compareAndSet(signal, null)) JSONObject()
             .put("ok", true).put("due_at_millis", signal.dueAtMillis).put("scope_digest", signal.scopeDigest).toString()
         else JSONObject().put("ok", false).toString()
     }
@@ -323,9 +338,9 @@ internal class MobileAutomaticTaskPort(
         reconcileExecutionLease(allowStart = foreground())
     }
     fun exactAccessGranted(): Boolean = alarm.exactAccessGranted()
-    fun finishRecovery(scopeDigest: String) {
+    fun finishRecovery(scopeDigest: String, acceptedSignal: MobileAutomaticTaskAlarm.Signal?) {
         check(Looper.myLooper() == Looper.getMainLooper())
-        MobileTaskExecutionService.finishRecovery(scopeDigest, this)
+        MobileTaskExecutionService.finishRecovery(scopeDigest, this, acceptedSignal)
     }
     fun requestExactAccess(activity: android.app.Activity) = alarm.requestExactAccess(activity)
 }

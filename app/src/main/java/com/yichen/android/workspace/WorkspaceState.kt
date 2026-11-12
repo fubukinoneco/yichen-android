@@ -457,9 +457,20 @@ internal data class WorkspaceSnapshot(val revision: Long = 0, val identity: Stri
     val scopeEpoch: Long = 0, val groups: List<WorkspaceGroup> = emptyList(), val selectedGroup: WorkspaceGroup? = null,
     val groupsHasMore: Boolean = false, val groupPending: List<WorkspaceGroupPending> = emptyList(),
     val localParticipant: WorkspaceParticipantRef? = null, val draftFiles: WorkspaceFiles? = null,
-    val cachedConversations: List<WorkspaceCachedConversation> = emptyList(), val selectedCachedConversation: WorkspaceCachedConversation? = null) {
-    val selectedConversationId get() = selectedGroup?.conversationId ?: selectedContact?.conversationId ?: selectedCachedConversation?.conversationId
-    val selectedConversationName get() = selectedGroup?.name ?: selectedContact?.name ?: selectedCachedConversation?.title
+    val cachedConversations: List<WorkspaceCachedConversation> = emptyList(), val selectedCachedConversation: WorkspaceCachedConversation? = null,
+    val selectedSession: OnlineSession? = null) {
+    val selectedConversationId get() = selectedSession?.ref?.id ?: selectedGroup?.conversationId ?: selectedContact?.conversationId ?: selectedCachedConversation?.conversationId
+    val selectedConversationName get() = selectedSession?.title ?: selectedGroup?.name ?: selectedContact?.name ?: selectedCachedConversation?.title
+    val canSend get() = selectedConversationId != null && selectedCachedConversation == null && selectedSession?.send != false
+    val receivedFileScope: String?
+        get() {
+            val conversation = selectedConversationId ?: return null
+            val source = selectedPeerId ?: return null
+            val partition = identity ?: return null
+            if (selectedCachedConversation != null) return null
+            return "$partition\u0000$source\u0000$scopeEpoch\u0000$conversation"
+        }
+    val outgoingFileScope get() = receivedFileScope.takeIf { canSend }
     val hasReceiveIntent get() = identity != null && receivePeerId != null
     val backgroundIntervalMillis get() = mode.backgroundMillis
 }

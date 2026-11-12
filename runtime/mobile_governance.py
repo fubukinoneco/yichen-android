@@ -18,6 +18,7 @@ from core.beichen_hub.governance.contracts import (
 )
 from core.beichen_hub.information_control.contracts import SenderPersonProfile
 from xingshi_contracts import AuthenticatedXingshiScope, XingshiAccessDenied
+from xingshi_self_identity import BEICHEN_SELF_PERSON_ID
 
 
 class GovernanceIntegrityError(RuntimeError):
@@ -48,8 +49,11 @@ def _json(value):
 
 def _person_id():
     alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-    value = int.from_bytes(secrets.token_bytes(16), "big")
-    return "PID_" + "".join(alphabet[(value >> shift) & 31] for shift in range(125, -1, -5))
+    while True:
+        value = int.from_bytes(secrets.token_bytes(16), "big")
+        person_id = "PID_" + "".join(alphabet[(value >> shift) & 31] for shift in range(125, -1, -5))
+        if person_id != BEICHEN_SELF_PERSON_ID:
+            return person_id
 
 
 def _account_key(principal):
@@ -271,6 +275,8 @@ class MobileGovernance:
                 result = {"status": "unresolved"}
             else:
                 result = resolve_exact_identity(db, row["workspace_id"], ingress_domain, stable_endpoint, channel_account_id)
+                if result.get("person_id") == BEICHEN_SELF_PERSON_ID:
+                    result = {"status": "unresolved"}
         self._still_current(snapshot)
         return result
 
@@ -384,6 +390,8 @@ class MobileGovernance:
         return register_peer(self, session, business=business, scope=scope)
 
     def project(self, permission_group_id, canonical_subject_id):
+        if canonical_subject_id == BEICHEN_SELF_PERSON_ID:
+            return {"status": "unresolved"}
         state = self.status()
         if canonical_subject_id != state["person_id"]:
             from mobile_governance_identity import read_current_group, read_current_person, social_tables_available
@@ -413,6 +421,11 @@ class MobileGovernance:
     def authorize_current(self, person_id, permission):
         permission = HardPermission(permission)
         state = self.status()
+        if person_id == BEICHEN_SELF_PERSON_ID:
+            group = self.groups[STRANGER_GROUP_ID]
+            return {"allowed": False, "person_id": person_id, "permission": permission.value,
+                "permission_group_id": group.group_id, "group_revision": group.revision,
+                "governance_revision": state["governance_revision"]}
         if person_id != state["person_id"]:
             from mobile_governance_identity import read_current_group, read_current_person, social_tables_available
             snapshot = self._snapshot()

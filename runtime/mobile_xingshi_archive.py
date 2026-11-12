@@ -16,6 +16,9 @@ from pathlib import Path
 
 from mobile_memory_segments import SEGMENT_COMPONENT, SEGMENT_TABLES, SEGMENT_VERSION
 from mobile_business_contract_migration import COMPONENT as BUSINESS_CONTRACT_COMPONENT, VERSION as BUSINESS_CONTRACT_VERSION
+from mobile_business_mutation_receipts import (
+    COMPONENT as RECEIPT_COMPONENT, TABLE as RECEIPT_TABLE, VERSION as RECEIPT_VERSION,
+)
 
 
 FORMAT = "yichen.xingshi.full"
@@ -56,13 +59,16 @@ LEGACY_TABLES = {domain: names for domain, names in TABLES.items()}
 TABLES = {**TABLES, "formal": (*TABLES["formal"], *SEGMENT_TABLES)}
 PRE_MUTATION_HISTORY_TABLES = {domain: names for domain, names in TABLES.items()}
 TABLES = {**TABLES, "formal": (*TABLES["formal"], "backup_change_ledger")}
+PRE_BUSINESS_RECEIPT_TABLES = {domain: names for domain, names in TABLES.items()}
+TABLES = {**TABLES, "formal": (*TABLES["formal"], RECEIPT_TABLE)}
 
 HISTORY_ONLY = frozenset({"xingshi_formal_executions", "xingshi_formal_candidates",
                          "formal_staged_commit_payloads", "xingshi_job_queue"})
 COMPONENT_VERSIONS = {"formal_memory": 1, "xingshi.jobs": 1,
                       "xingshi.formal.business": 3, "xingshi.formal.maintenance": 1,
                       SEGMENT_COMPONENT: SEGMENT_VERSION,
-                      BUSINESS_CONTRACT_COMPONENT: BUSINESS_CONTRACT_VERSION}
+                      BUSINESS_CONTRACT_COMPONENT: BUSINESS_CONTRACT_VERSION,
+                      RECEIPT_COMPONENT: RECEIPT_VERSION}
 
 
 class CognitionArchiveError(ValueError):
@@ -229,6 +235,9 @@ def validate_archive(source: Path, *, formal_person_id: str):
             parts = manifest["tables"]
             legacy = [(domain, table) for domain, names in LEGACY_TABLES.items() for table in names]
             previous = [(domain, table) for domain, names in PRE_MUTATION_HISTORY_TABLES.items() for table in names]
+            pre_receipts = [(domain, table) for domain, names in PRE_BUSINESS_RECEIPT_TABLES.items() for table in names]
+            if type(parts) is list and len(parts) == len(pre_receipts) and RECEIPT_COMPONENT not in versions:
+                expected = pre_receipts
             if type(parts) is list and len(parts) == len(previous):
                 expected = previous
             if type(parts) is list and len(parts) == len(legacy) and SEGMENT_COMPONENT not in versions:

@@ -1140,11 +1140,12 @@ class ChatMediaMaintenanceInstrumentation : Instrumentation() {
             .put("active_run", field("activeRunId") != null).put("outstanding_calls", field("outstandingCalls"))
             .put("queued_calls", queued).put("active_queue_tasks", active)
             .put("bridge_initialized", field("bridge") != null).put("python_started", Python.isStarted())
+        val alarmPending = field("automaticAlarmPending")
         check(!identity.optBoolean("authenticated") && field("config") == null && field("ready") == false &&
             field("executionDemand") == null && field("activeRunId") == null && field("busy") == false &&
             field("executionNeedsPoll") == false && field("workbenchBusy") == false &&
             field("workbenchObservationPending") == false && field("workbenchMaintenancePending") == null &&
-            field("automaticAlarmPending") == false && field("componentBusy") == false && field("componentTasksPending") == false) {
+            (alarmPending == null || alarmPending == false) && field("componentBusy") == false && field("componentTasksPending") == false) {
             "chat_media_fixture.unconfigured_model_free_install_required:$snapshot"
         }
         check(allowInitializing || idle) { "chat_media_fixture.owner_not_idle:$snapshot" }

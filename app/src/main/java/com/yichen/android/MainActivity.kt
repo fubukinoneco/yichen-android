@@ -128,9 +128,8 @@ class MainActivity : Activity() {
     private var attachmentScroll: ScrollView? = null
     private var attachmentSignature = ""
     private lateinit var messages: LinearLayout
-    private lateinit var conversationScroll: ScrollView
+    private lateinit var conversationScroll: LocalChatScrollView
     private lateinit var historyLoadButton: Button
-    private var loadingHistory = false
     private lateinit var emptyConversation: LinearLayout
     private lateinit var emptyStatus: TextView
     private lateinit var emptyModelShortcut: Button
@@ -209,7 +208,6 @@ class MainActivity : Activity() {
     private var microphoneSettingsPrompt: Pair<AlertDialog, () -> Boolean>? = null
     private var chatScrollPosition = 0
     private var chatFollowBottom = true
-    private var restoreChatViewport = false
     private var backCallbackRegistered = false
     private var renderedMessageCount = 0
     private var renderedMessageOffset = 0L
@@ -364,7 +362,9 @@ class MainActivity : Activity() {
         renderedIdentityScope = authenticatedUiScope(owner.snapshot())
         restoreUiState(savedInstanceState)
         val selected = owner.snapshot()
-        if (savedInstanceState?.getString("ui:sessionId") == selected.selectedConversation.sessionId) {
+        if (savedInstanceState != null && renderedIdentityScope != null &&
+            savedInstanceState.getString("ui:identityScope") == renderedIdentityScope &&
+            savedInstanceState.getString("ui:sessionId") == selected.selectedConversation.sessionId) {
             chatScrollPosition = savedInstanceState.getInt("ui:chatScroll")
             chatFollowBottom = savedInstanceState.getBoolean("ui:chatFollowBottom", true)
         } else {
@@ -372,6 +372,7 @@ class MainActivity : Activity() {
             chatFollowBottom = selected.followBottom
         }
         buildContent(selected.draft)
+        conversationScroll.bindConversation(selected.selectedConversation.sessionId, chatScrollPosition, chatFollowBottom)
         // PhoneWindow needs an installed decor before exposing its insets controller.
         window.insetsController?.setSystemBarsAppearance(
             WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
@@ -488,6 +489,7 @@ class MainActivity : Activity() {
         socialGovernancePage?.clearSecrets()
         clearIdentitySecrets()
         captureViewState()
+        conversationScroll.setViewportActive(false)
         owner.setForeground(observer, false)
         super.onStop()
     }
@@ -594,7 +596,6 @@ class MainActivity : Activity() {
         captureViewState()
         val draft = input.text.toString()
         modelForm?.clearSecret()
-        restoreChatViewport = true
         buildContent(draft)
         render(owner.snapshot())
     }
@@ -632,9 +633,6 @@ class MainActivity : Activity() {
         }
         drawerOpen = state.getBoolean("ui:drawer") && navigation.last() in setOf(CHAT, "server_member")
         settingsFromDrawer = state.getBoolean("ui:settingsFromDrawer")
-        chatScrollPosition = state.getInt("ui:chatScroll")
-        chatFollowBottom = state.getBoolean("ui:chatFollowBottom", true)
-        restoreChatViewport = true
         drawerScrollPosition = state.getInt("ui:drawerScroll")
         state.getBundle("ui:pageScrolls")?.let { scrolls ->
             scrolls.keySet().filter { it in PAGE_KEYS }.forEach { page ->
@@ -656,7 +654,7 @@ class MainActivity : Activity() {
     }
 
     private fun captureViewState() {
-        if (navigation.last() == CHAT && !remoteWorkspaceSelected() && !restoreChatViewport) rememberChatViewport()
+        if (navigation.last() == CHAT && !remoteWorkspaceSelected()) rememberChatViewport()
         pages.forEach { (page, container) -> container.scroll?.let { pageScrollPositions[page] = it.scrollY } }
         drawerScrollPosition = drawerScroll?.scrollY ?: drawerScrollPosition
         modelForm?.let { modelDraft = it.draft() }
@@ -683,8 +681,9 @@ class MainActivity : Activity() {
     }
 
     private fun rememberChatViewport() {
-        chatScrollPosition = conversationScroll.scrollY
-        chatFollowBottom = messages.height <= chatScrollPosition + conversationScroll.height + dp(32)
+        val viewport = conversationScroll.viewport()
+        chatScrollPosition = viewport.scrollY
+        chatFollowBottom = viewport.followBottom
     }
 
     private fun buildContent(draft: String) {
@@ -872,6 +871,7 @@ class MainActivity : Activity() {
         val chatting = navigation.lastOrNull() == CHAT
         val remote = remoteWorkspaceSelected()
         chatPage.visibility = if (chatting && !remote) View.VISIBLE else View.GONE
+        conversationScroll.setViewportActive(activityForeground && chatting && !remote && contentHost.visibility == View.VISIBLE)
         workspaceUi?.chatView?.visibility = if (chatting && remote) View.VISIBLE else View.GONE
         drawerSearchArea?.visibility = if (remote || navigation.lastOrNull() == "server_member") View.GONE else View.VISIBLE
     }
@@ -888,7 +888,7 @@ class MainActivity : Activity() {
         val changed = workspaceProjectionInitialized && selected != workspaceRenderedPeer
         if (changed && navigation.lastOrNull() == CHAT) {
             if (workspaceRenderedPeer == null) {
-                if (!restoreChatViewport) rememberChatViewport()
+                rememberChatViewport()
                 captureViewState()
             }
             drawerSearchQuery = ""
@@ -1006,21 +1006,18 @@ class MainActivity : Activity() {
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         messages = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(contentInset(), gap(18), contentInset(), gap(16))
+            val inset = dp(localChatMediaInsets().outer)
+            setPadding(inset, gap(18), inset, gap(16))
             tag = "chat:messages"
         }
-        conversationScroll = ScrollView(this).apply {
+        conversationScroll = LocalChatScrollView(this).apply {
             tag = "chat:scroll"
             isFillViewport = true
             historyLoadButton = commandButton(R.string.ui_history_load, R.drawable.ic_ui_info, false).apply {
                 visibility = View.GONE
                 setOnClickListener {
-                    val heightBefore = messages.height
-                    val scrollBefore = conversationScroll.scrollY
-                    chatFollowBottom = false
-                    loadingHistory = true
-                    try { owner.loadOlderMessages() } finally { loadingHistory = false }
-                    messages.post { conversationScroll.scrollTo(0, scrollBefore + (messages.height - heightBefore).coerceAtLeast(0)) }
+                    conversationScroll.preserveForHistoryPrepend { historyHeaderHeight() + messages.height }
+                    owner.loadOlderMessages()
                 }
             }
             addView(LinearLayout(this@MainActivity).apply {
@@ -1174,8 +1171,13 @@ class MainActivity : Activity() {
         refreshWorkModes(showChooser = true)
     }
 
-    private fun workModeIdentityScope(state: HubUiState): MobileBridgeScopeFence.Scope? =
-        authenticatedUiScope(state)?.let { MobileBridgeScopeFence.Scope(it, state.identity.optLong("generation")) }
+    private fun workModeIdentityScope(state: HubUiState) = workModeIdentityScope(state.identity)
+
+    private fun workModeIdentityScope(identity: JSONObject): MobileBridgeScopeFence.Scope? =
+        authenticatedIdentityScope(identity)?.let { MobileBridgeScopeFence.Scope(it, identity.optLong("generation")) }
+
+    private fun authenticatedIdentityScope(identity: JSONObject) = identity.takeIf { it.optBoolean("authenticated") }
+        ?.optString("auth_session_id")?.takeIf { it.isNotBlank() && it != "null" }
 
     private fun refreshWorkModes(showChooser: Boolean) {
         val state = owner.snapshot()
@@ -1330,6 +1332,7 @@ class MainActivity : Activity() {
                     val submittedGeneration = current.identity.optLong("generation")
                     val accepted = { clearAcceptedComposerDraft(submittedSession, submittedAuthSession,
                         submittedGeneration, submittedDraft) }
+                    rememberChatViewport()
                     owner.saveViewport(submittedDraft, chatScrollPosition, chatFollowBottom)
                     if (current.pendingInteraction?.kind == "input" &&
                         current.activeRunSessionId == submittedSession) {
@@ -1539,10 +1542,7 @@ class MainActivity : Activity() {
         frameworkStickerPanel?.refresh()
         updateMemeChatVisibility()
         if (activityForeground && current in setOf("home", "module_preview")) refreshAuthoredComponents()
-        if (current == CHAT && !remoteWorkspaceSelected()) {
-            restoreChatViewport = true
-            restoreConversationPosition()
-        } else {
+        if (current != CHAT || remoteWorkspaceSelected()) {
             pages[current]?.let { page ->
                 page.scroll?.let { scroll -> scroll.post { scroll.scrollTo(0, pageScrollPositions[current] ?: 0) } }
             }
@@ -1567,6 +1567,7 @@ class MainActivity : Activity() {
             closeDrawer()
             return true
         }
+        if (navigation.last() == CHAT && remoteWorkspaceSelected() && workspaceUi?.handleBack() == true) return true
         if (navigation.size == 1 && navigation.last() == CHAT) return handleRootBack()
         resetRootBackConfirmation()
         if (!owner.currentIdentity().optBoolean("authenticated")) {
@@ -1651,7 +1652,7 @@ class MainActivity : Activity() {
     private fun openDrawer() {
         resetRootBackConfirmation()
         hideKeyboard()
-        if (!restoreChatViewport) rememberChatViewport()
+        if (!remoteWorkspaceSelected()) rememberChatViewport()
         drawerOpen = true
         updatePetVisibility()
         showDrawer()
@@ -1659,6 +1660,7 @@ class MainActivity : Activity() {
     }
 
     private fun closeDrawer() {
+        owner.cancelPlanningSidebarNavigation()
         drawerScrollPosition = drawerScroll?.scrollY ?: drawerScrollPosition
         drawer?.visibility = View.GONE
         contentHost.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -2824,6 +2826,7 @@ class MainActivity : Activity() {
         val businessReady = identity.optBoolean("authenticated") && identity.optBoolean("formal_ready") &&
             !identity.optBoolean("native_identity_unknown")
         contentHost.visibility = if (businessReady) View.VISIBLE else View.GONE
+        conversationScroll.setViewportActive(activityForeground && businessReady && chatPage.visibility == View.VISIBLE)
         drawer?.visibility = if (businessReady && drawerOpen) View.VISIBLE else View.GONE
         if (businessReady) {
             identityGate?.let { root.removeView(it) }
@@ -3029,6 +3032,10 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            contents.addView(commandButton(R.string.ui_startup_diagnostics_export, R.drawable.ic_ui_file_text, false).apply {
+                tag = "identity:startup-diagnostic-export"
+                setOnClickListener { launchDiagnosticExport(startup = true) }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(16) })
             page.addView(ScrollView(this).apply { addView(contents) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             root.addView(page, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             identityGate = page
@@ -3189,14 +3196,21 @@ class MainActivity : Activity() {
             chatBackground?.result(resultCode, data)
             return
         }
-        if (requestCode == 19091) {
+        if (requestCode == DIAGNOSTIC_EXPORT_REQUEST || requestCode == STARTUP_DIAGNOSTIC_EXPORT_REQUEST) {
             val uri = data?.data
-            if (resultCode == RESULT_OK && uri != null) Thread({
-                val result = runCatching { MobileDiagnosticLog.export(applicationContext, uri) }
-                runOnUiThread { android.widget.Toast.makeText(this,
-                    if (result.isSuccess) R.string.ui_logs_exported else R.string.ui_logs_export_failed,
-                    android.widget.Toast.LENGTH_LONG).show() }
-            }, "yichen-log-export").start()
+            if (resultCode == RESULT_OK && uri != null) {
+                val startup = if (requestCode == STARTUP_DIAGNOSTIC_EXPORT_REQUEST)
+                    MobileStartupDiagnostic.capture(owner.currentIdentity()) else null
+                Thread({
+                    val result = runCatching {
+                        if (startup != null) startup.export(applicationContext, uri)
+                        else MobileDiagnosticLog.export(applicationContext, uri)
+                    }
+                    runOnUiThread { android.widget.Toast.makeText(this,
+                        if (result.isSuccess) R.string.ui_logs_exported else R.string.ui_logs_export_failed,
+                        android.widget.Toast.LENGTH_LONG).show() }
+                }, "yichen-log-export").start()
+            }
             return
         }
         if (requestCode == MobilePersonaAvatarPicker.REQUEST_CODE) {
@@ -3520,6 +3534,9 @@ class MainActivity : Activity() {
         navigate("planning")
         owner.componentSurface("planning", displayProfile.percent, this).openPlanningTarget(target)
     }
+
+    internal fun planningSidebarNavigationVisible() = activityForeground && drawerOpen &&
+        drawerPlanningExpanded && !isFinishing && !isDestroyed && drawerPlanning?.view?.isShown == true
 
     private fun buildPhoneAlarmGuidance(contents: LinearLayout) {
         contents.addView(sectionHeading(R.string.ui_phone_alarm_title))
@@ -3894,6 +3911,19 @@ class MainActivity : Activity() {
         authoredComponentsHost = vertical().also { contents.addView(it) }
     }
 
+    @Suppress("DEPRECATION")
+    private fun launchDiagnosticExport(startup: Boolean = false) {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
+                val prefix = if (startup) "yichen-startup" else "yichen-debug"
+                putExtra(Intent.EXTRA_TITLE, "$prefix-${java.time.LocalDate.now()}.zip")
+            }, if (startup) STARTUP_DIAGNOSTIC_EXPORT_REQUEST else DIAGNOSTIC_EXPORT_REQUEST)
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(this, R.string.ui_logs_export_failed, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun buildDiagnosticsSettings(contents: LinearLayout) {
         contents.addView(Switch(this).apply {
             tag = "diagnostics:xingshi-cloud-detail-debug"
@@ -3908,16 +3938,7 @@ class MainActivity : Activity() {
         contents.addView(sectionHeading(R.string.ui_logs_export))
         contents.addView(commandButton(R.string.ui_logs_export, R.drawable.ic_ui_info, false).apply {
             tag = "diagnostics:export"
-            setOnClickListener {
-                try {
-                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE); type = "application/zip"
-                        putExtra(Intent.EXTRA_TITLE, "yichen-debug-${java.time.LocalDate.now()}.zip")
-                    }, 19091)
-                } catch (_: Exception) {
-                    android.widget.Toast.makeText(this@MainActivity, R.string.ui_logs_export_failed, android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
+            setOnClickListener { launchDiagnosticExport() }
         })
     }
 
@@ -4008,8 +4029,7 @@ class MainActivity : Activity() {
 
     private fun sequenceScope(state: HubUiState) = memoryScope(state)
 
-    private fun authenticatedUiScope(state: HubUiState) = state.identity.takeIf { it.optBoolean("authenticated") }
-        ?.optString("auth_session_id")?.takeIf { it.isNotBlank() && it != "null" }
+    private fun authenticatedUiScope(state: HubUiState) = authenticatedIdentityScope(state.identity)
 
     private fun refreshBackgroundStatus() {
         val exact = if (owner.automaticExactAccessGranted()) R.string.ui_schedule_exact_granted else R.string.ui_schedule_exact_required
@@ -4368,14 +4388,7 @@ class MainActivity : Activity() {
         else -> if (isAuthoredComponentRoute(key)) R.string.ui_components else R.string.ui_about
     }
 
-    private fun restoreConversationPosition() {
-        conversationScroll.post {
-            if (navigation.last() != CHAT) return@post
-            if (chatFollowBottom) conversationScroll.fullScroll(View.FOCUS_DOWN)
-            else conversationScroll.scrollTo(0, chatScrollPosition)
-            restoreChatViewport = false
-        }
-    }
+    private fun historyHeaderHeight() = if (historyLoadButton.visibility == View.VISIBLE) historyLoadButton.height else 0
 
     private fun render(state: HubUiState) {
         if (isDestroyed || rebuildingDisplay) return
@@ -4486,7 +4499,6 @@ class MainActivity : Activity() {
                 activeDialog?.dismiss()
                 activeDialog = null
                 displayProfile = owner.currentDisplayProfile()
-                restoreChatViewport = true
                 buildContent(owner.snapshot().draft)
             } finally {
                 rebuildingDisplay = false
@@ -4507,7 +4519,7 @@ class MainActivity : Activity() {
             renderedDraft = state.draft
             chatScrollPosition = state.scrollY
             chatFollowBottom = state.followBottom
-            restoreChatViewport = true
+            conversationScroll.bindConversation(selectedSessionId, chatScrollPosition, chatFollowBottom)
         } else if (renderedDraft != state.draft) {
             val previousDraft = renderedDraft.orEmpty()
             if (state.draft.isEmpty() && previousDraft.isNotEmpty() &&
@@ -4607,11 +4619,9 @@ class MainActivity : Activity() {
         }
         approve.isEnabled = !state.busy
         reject.isEnabled = !state.busy
-        val chatVisible = navigation.last() == CHAT
-        val previousScroll = if (chatVisible && !restoreChatViewport) conversationScroll.scrollY else chatScrollPosition
+        val previousHistoryVisibility = historyLoadButton.visibility
+        val previousHeaderHeight = historyHeaderHeight()
         historyLoadButton.visibility = if (owner.hasOlderMessages()) View.VISIBLE else View.GONE
-        val atBottom = !loadingHistory && if (chatVisible && !restoreChatViewport)
-            messages.height <= previousScroll + conversationScroll.height + dp(32) else chatFollowBottom
         if (renderedMessageCount == 0) renderedMessageOffset = state.messageOffset
         var removedHeight = 0
         val removed = (state.messageOffset - renderedMessageOffset).coerceAtLeast(0L)
@@ -4633,7 +4643,8 @@ class MainActivity : Activity() {
             messages.removeAllViews(); renderedMessageCount = 0
         }
         renderedMessageOffset = state.messageOffset
-        val presentation = ChatMediaProjection.mediaSlots(state.messages, ::localMediaGroupKey, ::localMediaDescriptor,
+        val chatMessages = owner.conversationDebugMessages(state)
+        val presentation = ChatMediaProjection.mediaSlots(chatMessages, ::localMediaGroupKey, owner::localMediaDescriptor,
             ChatMediaDecoder::supportsImage)
         val retained = renderedMessageCount.coerceAtMost(state.messages.size)
         if (renderedMessageCount > state.messages.size ||
@@ -4641,21 +4652,13 @@ class MainActivity : Activity() {
             messages.removeAllViews()
             renderedMessageCount = 0
         }
-        var appended = false
         while (renderedMessageCount < state.messages.size) {
-            addMessage(presentation[renderedMessageCount])
+            addMessage(presentation[renderedMessageCount], selectedSessionId)
             renderedMessageCount += 1
-            appended = true
         }
         renderedPresentation = presentation
-        if (appended && atBottom) {
-            chatFollowBottom = true
-            if (chatVisible) conversationScroll.post { conversationScroll.fullScroll(View.FOCUS_DOWN) }
-        } else if (removedHeight > 0) {
-            chatScrollPosition = (previousScroll - removedHeight).coerceAtLeast(0)
-            if (chatVisible) conversationScroll.post { conversationScroll.scrollTo(0, chatScrollPosition) }
-        }
-        if (restoreChatViewport && chatVisible) restoreConversationPosition()
+        if (!selectedChanged && (removedHeight > 0 || previousHistoryVisibility != historyLoadButton.visibility))
+            conversationScroll.preserveForLeadingChange(removedHeight, previousHeaderHeight, ::historyHeaderHeight)
         val renderDuration = android.os.SystemClock.elapsedRealtime() - renderStarted
         if (renderDuration >= 100) MobileDiagnosticLog.record("ui.render_slow", "duration_ms=$renderDuration rows=${state.messages.size}")
     }
@@ -4712,6 +4715,7 @@ class MainActivity : Activity() {
 
     private fun openLocalFrameworkStickerPanel() {
         if (localFrameworkStickerSource() == null) return
+        rememberChatViewport()
         owner.saveViewport(input.text.toString(), chatScrollPosition, chatFollowBottom)
         showFrameworkStickerPanel(::localFrameworkStickerSource) { id, complete ->
             val source = localFrameworkStickerSource()
@@ -4747,67 +4751,7 @@ class MainActivity : Activity() {
     private fun localMediaGroupKey(message: ChatMessage): String? =
         (message.attachment?.responseId ?: message.userAttachment?.batchId ?: message.sticker?.token)?.let { "${message.role}:$it" }
 
-    private fun localMediaDescriptor(message: ChatMessage): ChatMediaDescriptor? {
-        message.attachment?.let { return ChatMediaDescriptor("${it.responseId}:${it.attachmentId}", it.filename,
-            it.documentMime(), it.sizeBytes ?: -1, compactImage = it.memeImageHint) }
-        message.userAttachment?.let { return ChatMediaDescriptor(it.token, it.filename, it.mimeType, it.sizeBytes,
-            automaticImage = !it.localReference, localReference = it.localReference) }
-        message.sticker?.let { return ChatMediaDescriptor(it.token, "表情图片", it.mimeType, it.sizeBytes, compactImage = true) }
-        return null
-    }
-
-    private fun localMediaItem(message: ChatMessage, sessionId: String): ChatMediaItem? {
-        val descriptor = localMediaDescriptor(message) ?: return null
-        fun reader(request: ((JSONObject?, String?) -> Unit) -> Unit): ((Result<ChatMediaPayload>) -> Unit) -> Unit = { complete ->
-            request { result, error ->
-                val failure = error ?: result?.optJSONObject("_host_error")?.optString("code")
-                if (failure != null || result == null) complete(Result.failure(
-                    if (failure == "mobile.chat_media.expired") ChatMediaExpiredException()
-                    else IllegalStateException(failure ?: "mobile.chat_media.unavailable")))
-                else ChatMediaDecoder.execute({
-                    val payload = runCatching {
-                        val encoded = result.getString("content_base64")
-                        require(encoded.length <= 24 * 1024 * 1024)
-                        ChatMediaPayload(result.getString("mime_type"), bytes = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP))
-                    }
-                    runOnUiThread { complete(payload) }
-                }, { complete(Result.failure(it)) })
-            }
-        }
-        fun available(request: ((JSONObject?, String?) -> Unit) -> Unit): ((Result<Boolean>) -> Unit) -> Unit = { complete ->
-            request { result, error ->
-                val failure = error ?: result?.optJSONObject("_host_error")?.optString("code")
-                when {
-                    failure == "mobile.chat_media.expired" -> complete(Result.success(false))
-                    failure != null || result == null -> complete(Result.failure(IllegalStateException(failure ?: "mobile.chat_media.unavailable")))
-                    else -> complete(runCatching { result.getBoolean("available") })
-                }
-            }
-        }
-        message.attachment?.let { attachment ->
-            return ChatMediaItem(descriptor,
-                read = if (attachment.previewable()) reader { owner.requestResponseAttachmentPreview(attachment, it) } else null,
-                save = if (attachment.exportableHint) ({ owner.beginResponseAttachmentSave(this, attachment) }) else null,
-                availability = available { owner.requestResponseAttachmentAvailability(attachment, it) })
-        }
-        message.userAttachment?.let { attachment ->
-            return ChatMediaItem(descriptor,
-                read = if (attachment.sizeBytes in 1..OwnedUserAttachmentReader.MAX_PREVIEW_BYTES)
-                    reader { owner.requestUserAttachmentPreview(attachment, sessionId, it) } else null,
-                save = if (attachment.sizeBytes in 0..MobileUserAttachmentPort.MAX_FILE_BYTES)
-                    ({ owner.beginUserAttachmentSave(this, attachment, sessionId) }) else null,
-                availability = available { owner.requestUserAttachmentAvailability(attachment, sessionId, it) })
-        }
-        message.sticker?.let { sticker ->
-            return ChatMediaItem(descriptor,
-                read = reader { owner.requestFrameworkStickerPreview(sticker, sessionId, it) },
-                save = { owner.beginFrameworkStickerSave(this, sticker, sessionId) },
-                availability = available { owner.requestFrameworkStickerAvailability(sticker, sessionId, it) })
-        }
-        return null
-    }
-
-    private fun addMessage(message: ChatMessage) {
+    private fun addMessage(message: ChatMessage, sessionId: String) {
         if (isConfirmationNotice(message)) {
             messages.addView(ChatSystemNoticeView(this, displayProfile, message), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -4824,9 +4768,9 @@ class MainActivity : Activity() {
             group.append(message)
             return
         }
-        val sessionId = owner.snapshot().selectedConversation.sessionId
-        val mediaItem = localMediaItem(message, sessionId)
+        val mediaItem = owner.localMediaItem(message, sessionId, saveActivity = this)
         val mediaGroup = localMediaGroupKey(message)
+        val chatInsets = localChatMediaInsets()
         val scope: () -> String? = {
             owner.currentLocalChatMediaScope(sessionId)
         }
@@ -4846,7 +4790,7 @@ class MainActivity : Activity() {
                 MessageRole.HUB -> "chat:bubble:hub"
                 MessageRole.SYSTEM -> "chat:bubble:system"
             }
-            setPadding(gap(12), gap(10), gap(12), gap(12))
+            setPadding(dp(chatInsets.bubble), gap(10), dp(chatInsets.bubble), gap(12))
             background = roundedBackground(
                 if (message.role == MessageRole.SYSTEM) Palette.surface else
                     chatAppearanceValues.bubbleColor(message.role == MessageRole.USER),
@@ -4857,7 +4801,6 @@ class MainActivity : Activity() {
             setTextColor(if (message.isError) Palette.error else Palette.muted)
             textSize = displayProfile.font(12)
         }) else {
-            updateChatIdentityPresentation()
             row.addView(ChatIdentityHeader(this, message.role, message.previewTruncated,
                 message.inputModality == VOICE_INPUT_MODALITY, message.isError).also(chatIdentityPresentation::attach),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -4898,7 +4841,7 @@ class MainActivity : Activity() {
         messages.addView(row, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = gap(10)
-            if (message.role == MessageRole.USER && resources.configuration.screenWidthDp >= 360) marginStart = gap(32)
+            if (message.role == MessageRole.USER && chatInsets.userStart > 0) marginStart = dp(chatInsets.userStart)
         })
     }
 
@@ -4933,7 +4876,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshChatAssistantAvatar(revision: String) {
-        val scope = workModeIdentityScope(owner.snapshot()) ?: return
+        val scope = workModeIdentityScope(owner.currentIdentity()) ?: return
         if (chatAvatarReadScope == scope && chatAvatarReadRevision == revision) return
         chatAvatarReadScope = scope; chatAvatarReadRevision = revision
         val ticket = ++chatAvatarReadGeneration
@@ -4942,7 +4885,7 @@ class MainActivity : Activity() {
         // Read the adopted appearance only once per identity/revision, never an editor draft.
         owner.requestModule("persona", "snapshot", JSONObject()) { data, error ->
             if (isDestroyed || isFinishing || ticket != chatAvatarReadGeneration ||
-                workModeIdentityScope(owner.snapshot()) != scope || chatAvatarReadScope != scope ||
+                workModeIdentityScope(owner.currentIdentity()) != scope || chatAvatarReadScope != scope ||
                 chatAvatarReadRevision != revision) return@requestModule
             if (data == null || error != null || data.has("_host_error") ||
                 data.opt("expected_base_revision")?.toString() != revision) return@requestModule
@@ -4955,10 +4898,11 @@ class MainActivity : Activity() {
 
     private fun updateChatIdentityPresentation() {
         if (!::messages.isInitialized) return
-        val scope = workModeIdentityScope(owner.snapshot())
+        val identity = owner.currentIdentity()
+        val scope = workModeIdentityScope(identity)
         val personal = personalProfile?.values().takeIf { scope != null }
         val userName = personal?.nickname?.takeIf { it.isNotBlank() }
-            ?: owner.currentIdentity().takeIf { scope != null }?.optString("display_name")
+            ?: identity.takeIf { scope != null }?.optString("display_name")
                 ?.takeIf { it.isNotBlank() && it != "null" } ?: getString(R.string.role_user)
         val bodySp = chatAppearanceValues.textSize(displayProfile.font(16))
         chatIdentityPresentation.project(this, scope, MessageRole.USER, userName, personal?.avatar,
@@ -5051,6 +4995,8 @@ class MainActivity : Activity() {
 
     private fun contentInset(): Int = dp(displayProfile.outerInset + ((resources.configuration.screenWidthDp - 840) / 2).coerceAtLeast(0))
 
+    private fun localChatMediaInsets() = LocalChatMediaInsets(displayProfile, resources.configuration.screenWidthDp)
+
     private fun gap(baseline: Int): Int = dp(displayProfile.spacing(baseline))
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
@@ -5065,6 +5011,8 @@ class MainActivity : Activity() {
         private const val COGNITION_EXPORT_REQUEST = 504
         private const val COGNITION_IMPORT_REQUEST = 505
         private const val IDENTITY_IMPORT_REQUEST = 502
+        private const val DIAGNOSTIC_EXPORT_REQUEST = 19091
+        private const val STARTUP_DIAGNOSTIC_EXPORT_REQUEST = 19092
         private const val CHAT = "chat"
         private val PAGE_KEYS = setOf(CHAT, "home", "settings", "framework", "diagnostics", "beichen", "furnace", "model", "workbench_model",
             "inspiration", "appearance", "device", "device_voice", "planning", "components", "memory", "cognition_backup", "memory_browser", "memory_maintenance", "tools",
@@ -5554,7 +5502,7 @@ private class HubOwner private constructor(private val context: Context) {
     private var conversationDebugRevision = -1L
     private var conversationDebugEnabled = false
     private var conversationDebugEntries = emptyList<ConversationDebugEntry>()
-    private var conversationDebugScope: String? = null
+    private var conversationDebugScope: MobileBridgeScopeFence.Scope? = null
     private var conversationDebugSettingsScope: String? = null
     private var conversationDebugSession: String? = null
     private var conversationDebugHistoryKey: String? = null
@@ -5639,6 +5587,8 @@ private class HubOwner private constructor(private val context: Context) {
     private var identityBusy = false
     private var identityInitialized = false
     private var identityCheckPending = false
+    private var pendingPlanningSidebarNavigation: ((Boolean) -> Unit)? = null
+    private val planningSidebarNavigationTimeout = Runnable { cancelPlanningSidebarNavigation() }
     private var availabilityDiagnostics: JSONObject? = null
     private var availabilityDiagnosticsPending = false
     private var xingshiHandoffCleanup: JSONObject? = null
@@ -5675,9 +5625,11 @@ private class HubOwner private constructor(private val context: Context) {
     @Volatile private var automaticTaskScope: MobileAutomaticTaskAlarm.Scope? = null
     @Volatile private var executionActivityScope: MobileExecutionDemandProjection.Scope? = null
     private var formalStateHint: String? = null
-    private var automaticAlarmPending = false
+    private var automaticAlarmPending: MobileAutomaticTaskAlarm.Signal? = null
     private var automaticAlarmDispatching = false
     private var automaticRearmPending = false
+    private var observedBeichenActivity = false
+    private var automaticObservationPending = false
     private var automaticBootstrapScope: String? = null
     @Volatile private var automaticRequestAttempt: MobileAutomaticTaskAlarm.ConnectionAttempt? = null
     @Volatile private var automaticUserDisconnected = false
@@ -5686,20 +5638,27 @@ private class HubOwner private constructor(private val context: Context) {
         scope = { automaticTaskScope.takeIf { deviceReadSession.isNotBlank() } },
         executionScope = { executionActivityScope },
         foreground = { foreground },
-        onAlarm = { signal -> main.post {
-            if (automaticTaskScope?.digest() == signal.scopeDigest) {
-                automaticBootstrapScope = signal.scopeDigest
-                automaticAlarmPending = true
-                dispatchAutomaticAlarm()
+        onAlarm = { signal ->
+            val authority = executionActivityScope
+            main.post {
+                if (authority != null && authority == executionActivityScope &&
+                    automaticTaskScope?.digest() == signal.scopeDigest && automaticTaskPort.hasAlarmSignal(signal)) {
+                    automaticBootstrapScope = signal.scopeDigest
+                    automaticAlarmPending = signal
+                    dispatchAutomaticAlarm()
+                } else automaticTaskPort.discardAlarmSignal(signal)
             }
-        } },
-        onInvalidated = { main.post {
-            automaticTaskScope?.digest()?.let {
-                automaticBootstrapScope = it
-                automaticRearmPending = true
-                dispatchAutomaticAlarm()
+        },
+        onInvalidated = {
+            val authority = executionActivityScope
+            main.post {
+                if (authority != null && authority == executionActivityScope) automaticTaskScope?.digest()?.let {
+                    automaticBootstrapScope = it
+                    automaticRearmPending = true
+                    dispatchAutomaticAlarm()
+                }
             }
-        } },
+        },
         onStateChanged = { state -> main.post {
             if (state.startsWith("formal.state.changed:")) {
                 formalStateHint = state
@@ -5711,7 +5670,7 @@ private class HubOwner private constructor(private val context: Context) {
                 else { workbenchError = state; publish() }
             }
             scheduleWorkbenchMaintenance()
-        } }, onActivityChanged = { refreshVoiceWakeProjection() },
+        } }, onActivityChanged = { count -> observeBeichenActivity(count) },
         onWorkbenchActivityChanged = { scheduleWorkbenchMaintenance(); releaseIfIdle() },
         onFormalActivityChanged = { publish() },
         onWorkbenchCompletion = {
@@ -5894,6 +5853,7 @@ private class HubOwner private constructor(private val context: Context) {
 
     fun detach(listener: (HubUiState) -> Unit) {
         if (observer !== listener) return
+        cancelPlanningSidebarNavigation()
         petReplyEvents.clear()
         observer = null
         foreground = false
@@ -5911,6 +5871,7 @@ private class HubOwner private constructor(private val context: Context) {
 
     fun setForeground(listener: (HubUiState) -> Unit, value: Boolean) {
         if (observer !== listener) return
+        if (!value) cancelPlanningSidebarNavigation()
         if (!value) petReplyEvents.clear()
         if (!value && !quickVisible()) { cancelMicrophone(); speechPort.onBackground() }
         val changed = foreground != value
@@ -5950,8 +5911,9 @@ private class HubOwner private constructor(private val context: Context) {
         }
     }
 
+    // Incidental state reads never build the optional visible-chat reasoning projection.
     fun snapshot() = HubUiState(status, ready && !recoveryRequired, busy || identityBusy || userAttachmentBusy || (recoveryRequired && !pollPaused),
-        activeRunId, conversationDebugMessages(), hasError, pendingInteraction, selectedProjection.messageOffset,
+        activeRunId, selectedProjection.messages, hasError, pendingInteraction, selectedProjection.messageOffset,
         selectedProjection.metadata, selectedProjection.draft, selectedProjection.scrollY, selectedProjection.followBottom,
         conversations, moreConversations, conversationPage > 0, conversationPage + 1, conversationPages,
         conversationRevision, activeRunSessionId,
@@ -5973,6 +5935,65 @@ private class HubOwner private constructor(private val context: Context) {
             identity.optBoolean("native_identity_unknown")) return null
         val auth = identity.optString("auth_session_id").takeIf { it.isNotBlank() } ?: return null
         return "$auth|${identity.optLong("generation")}\u0000$sessionId"
+    }
+
+    fun localMediaDescriptor(message: ChatMessage): ChatMediaDescriptor? = message.localChatMediaDescriptor()
+
+    fun localMediaItem(message: ChatMessage, sessionId: String, saveActivity: MainActivity? = null,
+        current: () -> Boolean = { true }): ChatMediaItem? {
+        val descriptor = localMediaDescriptor(message) ?: return null
+        fun scopeChanged() = IllegalStateException("mobile.chat_media.scope_changed")
+        fun reader(request: ((JSONObject?, String?) -> Unit) -> Unit): ((Result<ChatMediaPayload>) -> Unit) -> Unit = read@{ complete ->
+            if (!current()) { complete(Result.failure(scopeChanged())); return@read }
+            request { result, error ->
+                val failure = error ?: result?.optJSONObject("_host_error")?.optString("code")
+                if (!current()) complete(Result.failure(scopeChanged()))
+                else if (failure != null || result == null) complete(Result.failure(
+                    if (failure == "mobile.chat_media.expired") ChatMediaExpiredException()
+                    else IllegalStateException(failure ?: "mobile.chat_media.unavailable")))
+                else ChatMediaDecoder.execute({
+                    val payload = runCatching {
+                        val encoded = result.getString("content_base64")
+                        require(encoded.length <= 24 * 1024 * 1024)
+                        ChatMediaPayload(result.getString("mime_type"), bytes = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP))
+                    }
+                    main.post { complete(if (current()) payload else Result.failure(scopeChanged())) }
+                }, { complete(Result.failure(it)) })
+            }
+        }
+        fun available(request: ((JSONObject?, String?) -> Unit) -> Unit): ((Result<Boolean>) -> Unit) -> Unit = check@{ complete ->
+            if (!current()) { complete(Result.failure(scopeChanged())); return@check }
+            request { result, error ->
+                val failure = error ?: result?.optJSONObject("_host_error")?.optString("code")
+                when {
+                    !current() -> complete(Result.failure(scopeChanged()))
+                    failure == "mobile.chat_media.expired" -> complete(Result.success(false))
+                    failure != null || result == null -> complete(Result.failure(IllegalStateException(failure ?: "mobile.chat_media.unavailable")))
+                    else -> complete(runCatching { result.getBoolean("available") })
+                }
+            }
+        }
+        message.attachment?.let { attachment ->
+            return ChatMediaItem(descriptor,
+                read = if (attachment.previewable()) reader { requestResponseAttachmentPreview(attachment, it) } else null,
+                save = if (saveActivity != null && attachment.exportableHint) ({ beginResponseAttachmentSave(saveActivity, attachment) }) else null,
+                availability = available { requestResponseAttachmentAvailability(attachment, it) })
+        }
+        message.userAttachment?.let { attachment ->
+            return ChatMediaItem(descriptor,
+                read = if (attachment.sizeBytes in 1..OwnedUserAttachmentReader.MAX_PREVIEW_BYTES)
+                    reader { requestUserAttachmentPreview(attachment, sessionId, it) } else null,
+                save = if (saveActivity != null && attachment.sizeBytes in 0..MobileUserAttachmentPort.MAX_FILE_BYTES)
+                    ({ beginUserAttachmentSave(saveActivity, attachment, sessionId) }) else null,
+                availability = available { requestUserAttachmentAvailability(attachment, sessionId, it) })
+        }
+        message.sticker?.let { sticker ->
+            return ChatMediaItem(descriptor,
+                read = reader { requestFrameworkStickerPreview(sticker, sessionId, it) },
+                save = if (saveActivity != null) ({ beginFrameworkStickerSave(saveActivity, sticker, sessionId) }) else null,
+                availability = available { requestFrameworkStickerAvailability(sticker, sessionId, it) })
+        }
+        return null
     }
 
     private fun quickKey() = listOf(selectedProjection.metadata.sessionId, deviceReadSession,
@@ -6005,13 +6026,16 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     fun quickHost(): QuickConversationHost = object : QuickConversationHost {
+        @Volatile private var mediaWindowGeneration: Long? = null
         override fun attach(visible: () -> Boolean, listener: (QuickConversationState) -> Unit) {
             quickVisible = visible; quickObserver = listener
+            mediaWindowGeneration = QuickConversationService.dismissalGeneration()
             if (!identityInitialized && !identityBusy) initializeIdentity()
             else if (formalIdentityAvailable() && !ready && suspended && !busy && !closing) config?.let { openSession(it) }
             listener(quickState())
         }
         override fun detach() {
+            mediaWindowGeneration = null
             quickObserver = null; quickVisible = { false }
             userAttachmentSelection?.takeIf { it.quickKey != null }?.activity?.get()?.let(::detachUserAttachments)
             synchronizeConfirmationNotice()
@@ -6021,6 +6045,19 @@ private class HubOwner private constructor(private val context: Context) {
             releaseIfIdle()
         }
         override fun state() = quickState()
+        override fun mediaDisplayProfile() = displayProfile
+        override fun mediaScope(key: String): String? {
+            val generation = mediaWindowGeneration ?: return null
+            if (generation != QuickConversationService.dismissalGeneration() || key != quickKey() ||
+                !formalIdentityAvailable() || closing) return null
+            return currentLocalChatMediaScope(selectedProjection.metadata.sessionId)?.let { "$it\u0000$generation" }
+        }
+        override fun mediaItem(key: String, message: ChatMessage, visible: () -> Boolean): ChatMediaItem? {
+            val scope = mediaScope(key) ?: return null
+            if (message !in selectedProjection.messages) return null
+            return localMediaItem(message, selectedProjection.metadata.sessionId,
+                current = { visible() && mediaScope(key) == scope })?.takeIf { it.descriptor.isImage }
+        }
         override fun send(value: String, key: String, accepted: () -> Unit) {
             if (!quickVisible() || key != quickKey() || !quickState().canSend) return
             val attachmentTokens = userAttachments().map { it.token }
@@ -6128,7 +6165,7 @@ private class HubOwner private constructor(private val context: Context) {
     private fun runtimeChangeBlocked(allowVoiceWakeInput: Boolean = false): Boolean = channelMutationPending || executionDemand != null || busy || identityBusy ||
         activeRunId != null || closing || (recoveryRequired && !pollPaused) || formalRuntimeHold.pending ||
         (identityDocumentPending && !cognitionCopyPending()) || microphoneBusy || (voiceWakeInputBusy && !allowVoiceWakeInput) ||
-        userAttachmentBusy || automaticAlarmPending || automaticRearmPending || automaticAlarmDispatching ||
+        userAttachmentBusy || automaticAlarmPending != null || automaticRearmPending || automaticAlarmDispatching ||
         executionNeedsPoll || pollPending || outboxDrainNeeded || pendingAcks.isNotEmpty() || ackInFlight.isNotEmpty() ||
         automaticTaskPort.beichenActiveRunCount() > 0
 
@@ -6152,7 +6189,7 @@ private class HubOwner private constructor(private val context: Context) {
         executionDemand = ExecutionDemand(identityState.optString("auth_session_id"),
             identityState.optLong("generation"), voiceWakeInput, onReady, onFailure)
         automaticUserDisconnected = false
-        clearAutomaticRequest(discardSignal = true)
+        clearAutomaticRequest()
         openSession(config ?: ModelConfig("", "", "", false, useCatalog = true))
     }
 
@@ -6577,7 +6614,7 @@ private class HubOwner private constructor(private val context: Context) {
             if (!updateConversationDebugSettings(projection.revision, projection.enabled)) return
             if (!foreground || !conversationDebugVisible || !projection.enabled ||
                 projection.sessionId != selectedProjection.metadata.sessionId || !identityState.optBoolean("authenticated")) return
-            val scope = identityState.optString("auth_session_id")
+            val scope = MobileBridgeScopeFence.Scope(identityState.optString("auth_session_id"), identityState.optLong("generation"))
             val prior = if (conversationDebugScope == scope && conversationDebugSession == projection.sessionId)
                 conversationDebugEntries.filter { it.runId !in projection.runIds } else emptyList()
             var remaining = 256 * 1024
@@ -6598,8 +6635,9 @@ private class HubOwner private constructor(private val context: Context) {
             !identityState.optBoolean("authenticated") || identityBusy) return
         val session = selectedProjection.metadata.sessionId
         val scope = identityState.optString("auth_session_id")
+        val identityGeneration = identityState.optLong("generation")
         val ticket = conversationDebugGeneration
-        val key = "$scope:$session:$conversationDebugRevision:$ticket"
+        val key = "$scope:$identityGeneration:$session:$conversationDebugRevision:$ticket"
         if (conversationDebugHistoryKey == key) return
         conversationDebugHistoryKey = key
         val runIds = try { conversationStore.conversationDebugRunIds(session) } catch (_: Exception) { return }
@@ -6607,21 +6645,28 @@ private class HubOwner private constructor(private val context: Context) {
         val payload = JSONObject().put("session_id", session).put("run_ids", JSONArray(runIds))
         componentRequest("runtime_policy", "conversation_debug", payload) { result, error ->
             if (ticket != conversationDebugGeneration || scope != identityState.optString("auth_session_id") ||
-                !foreground || !conversationDebugVisible || session != selectedProjection.metadata.sessionId) return@componentRequest
+                identityGeneration != identityState.optLong("generation") || !foreground || !conversationDebugVisible ||
+                session != selectedProjection.metadata.sessionId) return@componentRequest
             if (error == null && result?.optJSONObject("_host_error") == null) acceptConversationDebug(result)
             else conversationDebugEntries = emptyList()
             publish()
         }
     }
 
-    private fun conversationDebugMessages(): List<ChatMessage> {
-        if (!foreground || !conversationDebugVisible || !conversationDebugEnabled || !identityState.optBoolean("authenticated") ||
-            conversationDebugScope != identityState.optString("auth_session_id") ||
-            conversationDebugSession != selectedProjection.metadata.sessionId) return selectedProjection.messages
+    fun conversationDebugMessages(state: HubUiState): List<ChatMessage> {
+        val messages = state.messages
+        if (!foreground || !conversationDebugVisible || !conversationDebugEnabled || conversationDebugEntries.isEmpty()) return messages
+        val scope = conversationDebugScope ?: return messages
+        if (!identityState.optBoolean("authenticated") || !state.identity.optBoolean("authenticated") ||
+            scope.session != identityState.optString("auth_session_id") || scope.generation != identityState.optLong("generation") ||
+            scope.session != state.identity.optString("auth_session_id") || scope.generation != state.identity.optLong("generation") ||
+            conversationDebugSession != selectedProjection.metadata.sessionId ||
+            conversationDebugSession != state.selectedConversation.sessionId || messages !== selectedProjection.messages) return messages
         return try {
-            val entries = conversationDebugEntries.map { entry -> entry.copy(reasoning = entry.reasoning.copy(text = scrub(entry.reasoning.text))) }
-            decorateConversationReasoning(selectedProjection.messages, entries) { preparedMessage(MessageRole.HUB, it)?.text.orEmpty() }
-        } catch (_: Exception) { selectedProjection.messages }
+            decorateConversationReasoning(messages, conversationDebugEntries, scrubReasoningText = { scrub(it) }) {
+                preparedMessage(MessageRole.HUB, it)?.text.orEmpty()
+            }
+        } catch (_: Exception) { messages }
     }
 
     fun voiceWakeState(): Pair<Boolean, String> = wakeUserStarted to (wakeLastError ?: wakePhase)
@@ -7169,6 +7214,10 @@ private class HubOwner private constructor(private val context: Context) {
     fun componentRecoveryBlocked(module: String): Boolean = module == "inspiration" && componentClosed(module) && componentTasksPending
 
     private fun componentRequest(module: String, operation: String, payload: JSONObject, reply: (JSONObject?, String?) -> Unit) {
+        if (module == "planning" && operation == "presentation.open") {
+            openPlanningSidebarAfterIdentity(payload, reply)
+            return
+        }
         if (operation in setOf("clipboard.write_text", "notification.publish", "file_picker.select_images", "file_export.save_text", "presentation.open", "presentation.analysis")) {
             val scope = identityState.optString("auth_session_id")
             val analysisSession = if (operation == "presentation.analysis") selectedProjection.metadata.sessionId else null
@@ -7180,6 +7229,33 @@ private class HubOwner private constructor(private val context: Context) {
                 else componentRequestAuthorized(module, operation, payload, reply)
             }
         } else componentRequestAuthorized(module, operation, payload, reply)
+    }
+
+    private fun openPlanningSidebarAfterIdentity(payload: JSONObject, reply: (JSONObject?, String?) -> Unit) {
+        val ticket = requestScopeFence.capture()
+        val activity = componentActivity.get()
+        if (ticket == null || identityBusy || closing || !foreground || activity?.planningSidebarNavigationVisible() != true) {
+            reply(null, "planning.navigation_unavailable"); return
+        }
+        cancelPlanningSidebarNavigation()
+        pendingPlanningSidebarNavigation = { valid ->
+            if (!valid || !requestScopeFence.accepts(ticket) || !foreground ||
+                componentActivity.get() !== activity || !activity.planningSidebarNavigationVisible()) {
+                reply(null, "planning.navigation_unavailable")
+            } else componentRequestAuthorized("planning", "presentation.open", payload, reply)
+        }
+        main.postDelayed(planningSidebarNavigationTimeout, 10_000L)
+        // Join the in-flight identity read instead of treating it as an authorization failure.
+        if (!identityCheckPending) refreshIdentity()
+    }
+
+    fun cancelPlanningSidebarNavigation() = finishPlanningSidebarNavigation(false)
+
+    private fun finishPlanningSidebarNavigation(valid: Boolean) {
+        val complete = pendingPlanningSidebarNavigation ?: return
+        pendingPlanningSidebarNavigation = null
+        main.removeCallbacks(planningSidebarNavigationTimeout)
+        complete(valid)
     }
 
     private fun withWorkbenchAdmission(onReady: () -> Unit, onFailure: (String) -> Unit) {
@@ -7280,7 +7356,8 @@ private class HubOwner private constructor(private val context: Context) {
             val snapshot = planningSidebarSnapshot.takeIf { planningSidebarScope == currentPlanningScope() }
             val target = try { PlanningNavigation.resolve(payload, snapshot) }
                 catch (_: Exception) { reply(null, "planning.invalid_navigation"); return }
-            activity.openPlanningModule(target)
+            try { activity.openPlanningModule(target) }
+            catch (_: Exception) { reply(null, "planning.navigation_unavailable"); return }
             reply(JSONObject(), null); return
         }
         if (module == "planning" && operation == "presentation.analysis") {
@@ -7483,7 +7560,7 @@ private class HubOwner private constructor(private val context: Context) {
 
     private fun readPlanningChange(reply: (JSONObject?, String?) -> Unit) {
         val fence = PlanningRequestFence(currentPlanningScope())
-        enqueue(lane = MobileBridgeLane.LOCAL_METADATA, task = {
+        enqueue(lane = MobileBridgeLane.LOCAL_METADATA, onDiscarded = { reply(null, "component.scope_changed") }, task = {
             check(fence.permits(currentPlanningScope(), identityState.optBoolean("authenticated") && !identityBusy, closing) && foreground) {
                 "component.scope_changed"
             }
@@ -7526,7 +7603,7 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     fun loadPlanningSidebar(reply: (JSONObject?, String?) -> Unit) {
-        if (!identityState.optBoolean("authenticated") || identityBusy || closing || !foreground) {
+        if (!formalIdentityAvailable() || closing || !foreground) {
             reply(null, "component.identity_unavailable"); return
         }
         val fence = PlanningRequestFence(currentPlanningScope())
@@ -7536,7 +7613,7 @@ private class HubOwner private constructor(private val context: Context) {
         val cached = planningSidebarSnapshot?.takeIf { planningSidebarScope == fence.scopeKey && planningSidebarRange == range &&
             it.optLong("change_cursor", -1L) == planningChanges.current()?.changeCursor }
         if (cached != null) { reply(JSONObject(cached.toString()), null); return }
-        enqueue(lane = MobileBridgeLane.LOCAL_METADATA, task = {
+        enqueue(lane = MobileBridgeLane.LOCAL_METADATA, onDiscarded = { reply(null, "component.scope_changed") }, task = {
             check(fence.permits(currentPlanningScope(), identityState.optBoolean("authenticated") && !identityBusy, closing) && foreground) {
                 "component.scope_changed"
             }
@@ -7757,6 +7834,7 @@ private class HubOwner private constructor(private val context: Context) {
             "identity.registry.IdentityMismatch", "identity.registry.RecoveryFailed" -> R.string.ui_identity_registry_unavailable
             "identity.profile.IdentityMismatch", "identity.profile.MalformedProfile", "identity.profile.UnsupportedVersion" -> R.string.ui_identity_profile_invalid
             "identity.resume.device_locked" -> R.string.ui_identity_device_locked
+            "mobile.upgrade.bridge_020_required" -> R.string.ui_upgrade_bridge_020_required
             else -> R.string.ui_identity_operation_failed
         }
         return context.getString(R.string.ui_identity_failed, text(reason) + if (code == null) "" else " ($code)")
@@ -8119,6 +8197,7 @@ private class HubOwner private constructor(private val context: Context) {
             identityCheckPending = false
             val projectionRecovered = identityState.optBoolean("native_identity_unknown")
             acceptIdentityState(result, announce = false)
+            if (projectionRecovered) refreshPlanningVisibility()
             if (projectionRecovered && !(result.optBoolean("authenticated") && !result.optBoolean("formal_ready"))) {
                 hasError = false
                 status = text(if (result.optBoolean("authenticated")) {
@@ -8126,20 +8205,30 @@ private class HubOwner private constructor(private val context: Context) {
                 } else if (result.optBoolean("backup_confirmation_required")) R.string.ui_identity_backup_pending else R.string.ui_identity_locked)
                 publish()
             }
-            after?.invoke(result.optBoolean("authenticated") && result.optBoolean("formal_ready"))
+            val valid = result.optBoolean("authenticated") && result.optBoolean("formal_ready")
+            finishPlanningSidebarNavigation(valid)
+            after?.invoke(valid)
         }, failure = { error ->
             // A failed projection is not proof that the native session is locked.
             identityCheckPending = false
             identityState = JSONObject(identityState.toString()).put("native_identity_unknown", true)
             requestScopeFence.invalidate()
+            planningChanges.bind(null)
+            planningSidebarSnapshot = null
+            refreshPlanningVisibility()
             responseAttachmentPicker.clear()
             userAttachmentSave = null
             status = text(if (error.contains("identity.resume.device_locked"))
                 R.string.ui_identity_device_locked else R.string.ui_identity_native_unavailable)
             hasError = true
             publish()
+            cancelPlanningSidebarNavigation()
             after?.invoke(false)
         })
+    }
+
+    private fun refreshPlanningVisibility() {
+        componentSurfaces.values.filter { it.module == "planning" }.forEach { it.visibilityChanged() }
     }
 
     fun currentAvailabilityDiagnostics(): JSONObject = JSONObject(availabilityDiagnostics?.toString() ?: "{}")
@@ -8274,9 +8363,11 @@ private class HubOwner private constructor(private val context: Context) {
         wakeAutoPlay = false
         deviceReadSession = ""
         automaticTaskScope = null
-        automaticAlarmPending = false
+        automaticAlarmPending = null
         automaticRearmPending = false
         automaticAlarmDispatching = false
+        observedBeichenActivity = false
+        automaticObservationPending = false
         automaticRequestAttempt = null
         automaticTaskPort.bindCurrentScope(preserveAutomaticRecovery)
         deviceReadPort.invalidate()
@@ -8335,9 +8426,12 @@ private class HubOwner private constructor(private val context: Context) {
                     speechPort.invalidate()
                 }
                 deviceReadSession = nextDeviceSession
-                executionActivityScope = requestScopeFence.capture()?.scope?.let {
+                val nextExecutionScope = requestScopeFence.capture()?.scope?.let {
                     MobileExecutionDemandProjection.Scope(it.session, it.generation)
                 }
+                if (executionActivityScope != null && executionActivityScope != nextExecutionScope)
+                    clearAutomaticRequest()
+                executionActivityScope = nextExecutionScope
                 automaticTaskScope = if (nextDeviceSession.isNotBlank() &&
                     result.optString("formal_person_id").isNotBlank() && result.optString("workspace_database_key").isNotBlank())
                     MobileAutomaticTaskAlarm.Scope(result.getString("formal_person_id"), result.getString("workspace_database_key")) else null
@@ -8387,6 +8481,8 @@ private class HubOwner private constructor(private val context: Context) {
                     suspended = false
                     recoveryRequired = false
                     executionNeedsPoll = false
+                    observedBeichenActivity = false
+                    automaticObservationPending = false
                     pollPaused = false
                     pendingInteraction = null
                     activeRunId = null
@@ -8464,10 +8560,10 @@ private class HubOwner private constructor(private val context: Context) {
                 if (pendingScope != null) {
                     if (!result.optBoolean("authenticated") || !result.optBoolean("formal_ready")) {
                         alarm.deferUntilLogin(pendingScope)
-                        clearAutomaticRequest(discardSignal = true)
+                        clearAutomaticRequest()
                         reportAutomaticBlock(MobileAutomaticTaskRecoveryNotifications.Reason.LOGIN)
                     } else if (automaticTaskScope?.digest() != pendingScope) {
-                        clearAutomaticRequest(discardSignal = true)
+                        clearAutomaticRequest()
                         automaticRecoveryNotifications.clear()
                     } else if (alarm.needsRearm()) {
                         automaticBootstrapScope = pendingScope
@@ -8862,7 +8958,7 @@ private class HubOwner private constructor(private val context: Context) {
         if (!formalIdentityAvailable()) return
         if (runtimeChangeBlocked()) return
         automaticUserDisconnected = false
-        clearAutomaticRequest(discardSignal = true)
+        clearAutomaticRequest()
         automaticRecoveryNotifications.clear()
         openSession(value)
     }
@@ -8881,6 +8977,24 @@ private class HubOwner private constructor(private val context: Context) {
         publish()
         enqueue(
             secrets = listOf(oldSecret, value.apiKey),
+            onDiscarded = {
+                if (!closing && capturedScope == identityState.optString("auth_session_id") &&
+                    capturedGeneration == identityState.optLong("generation")) {
+                    // The native open may or may not have run. Release only this UI wait;
+                    // an invalidated receipt cannot reopen a runtime or replay an alarm.
+                    ready = false
+                    busy = false
+                    recoveryRequired = false
+                    if (automatic != null && automaticRequestAttempt === automatic)
+                        clearAutomaticRequest()
+                    if (status == text(R.string.status_connecting)) {
+                        status = text(R.string.status_bridge_error)
+                        hasError = true
+                    }
+                    failExecutionDemand("component.scope_changed")
+                    publish()
+                }
+            },
             task = {
                 if (automatic != null) {
                     check(currentAutomaticAttempt(automatic) && automatic.enterOnce()) { "mobile.schedule.admission_changed" }
@@ -8933,7 +9047,7 @@ private class HubOwner private constructor(private val context: Context) {
                     if (!demandHandled) showFailure(it)
                 } else {
                     config = null
-                    clearAutomaticRequest(discardSignal = true)
+                    clearAutomaticRequest()
                     reportAutomaticBlock(if (it.contains("mobile.channels."))
                         MobileAutomaticTaskRecoveryNotifications.Reason.CHANNEL else MobileAutomaticTaskRecoveryNotifications.Reason.FAILED)
                 }
@@ -8942,19 +9056,19 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     private fun dispatchAutomaticAlarm() {
-        if ((!automaticAlarmPending && !automaticRearmPending) || automaticAlarmDispatching || identityBusy ||
+        if ((automaticAlarmPending == null && !automaticRearmPending) || automaticAlarmDispatching || !formalIdentityAvailable() ||
             identityCheckPending || busy || closing || channelMutationPending || automaticTaskScope == null) return
         val source = automaticTaskScope?.digest() ?: return
-        if (automaticBootstrapScope != source) { clearAutomaticRequest(discardSignal = true); return }
+        if (automaticBootstrapScope != source) { clearAutomaticRequest(); return }
         if (automaticUserDisconnected) {
-            clearAutomaticRequest(discardSignal = true)
+            clearAutomaticRequest()
             reportAutomaticBlock(MobileAutomaticTaskRecoveryNotifications.Reason.DISCONNECTED)
             return
         }
         if (!ready && (activeRunId != null || formalRuntimeHold.pending || identityDocumentPending)) return
         val attempt = automaticRequestAttempt ?: MobileAutomaticTaskAlarm.ConnectionAttempt(source, deviceReadSession,
             identityState.optLong("generation")).also { automaticRequestAttempt = it }
-        if (!currentAutomaticAttempt(attempt)) { clearAutomaticRequest(discardSignal = true); return }
+        if (!currentAutomaticAttempt(attempt)) { clearAutomaticRequest(); return }
         if (!ready) {
             // The original catalog restores only explicitly saved credentials,
             // and rejects missing bindings/authorization rather than falling back.
@@ -8963,19 +9077,30 @@ private class HubOwner private constructor(private val context: Context) {
         }
         if (recoveryRequired) return
         val signal = automaticAlarmPending
+        // Claim only the selected event. Its completion does not own later wakeups.
+        if (signal != null) automaticAlarmPending = null else automaticRearmPending = false
         automaticAlarmDispatching = true
-        enqueue(task = {
+        enqueue(onDiscarded = {
+            if (automaticRequestAttempt === attempt) {
+                // The one-use signal's outcome is unknown; observe original work, never submit it again.
+                finishAutomaticDispatch(attempt, signal, accepted = false)
+                if (signal != null) requestAutomaticObservation()
+                dispatchAutomaticAlarm()
+            }
+        }, task = {
             check(currentAutomaticAttempt(attempt)) { "mobile.schedule.admission_changed" }
-            call(if (signal) "automatic_tasks_signal" else "automatic_tasks_rearm")
-        }, success = {
+            if (signal != null) call("automatic_tasks_signal", signal.nonce) else call("automatic_tasks_rearm")
+        }, success = { receipt ->
             if (!currentAutomaticAttempt(attempt)) return@enqueue
-            clearAutomaticRequest()
+            check(signal == null || receipt.optBoolean("accepted")) { "mobile.schedule.admission_required" }
+            finishAutomaticDispatch(attempt, signal, accepted = true)
             automaticRecoveryNotifications.clear()
-            executionNeedsPoll = automaticTaskPort.beichenActiveRunCount() > 0
-            schedulePoll(0L)
+            if (signal != null) requestAutomaticObservation()
+            dispatchAutomaticAlarm()
         }, failure = {
             if (!currentAutomaticAttempt(attempt)) return@enqueue
-            clearAutomaticRequest(discardSignal = true)
+            finishAutomaticDispatch(attempt, signal, accepted = false)
+            if (signal != null) requestAutomaticObservation()
             reportAutomaticBlock(MobileAutomaticTaskRecoveryNotifications.Reason.FAILED)
         })
     }
@@ -8994,19 +9119,36 @@ private class HubOwner private constructor(private val context: Context) {
         }
     }
 
-    private fun clearAutomaticRequest(discardSignal: Boolean = false) {
-        automaticBootstrapScope?.let { automaticTaskPort.finishRecovery(it) }
+    private fun finishAutomaticDispatch(attempt: MobileAutomaticTaskAlarm.ConnectionAttempt,
+        signal: MobileAutomaticTaskAlarm.Signal?, accepted: Boolean) {
         automaticRequestAttempt = null
+        automaticAlarmDispatching = false
+        if (automaticAlarmPending == null && !automaticRearmPending) automaticBootstrapScope = null
+        if (signal == null) return
+        automaticTaskPort.discardAlarmSignal(signal)
+        if (MobileTaskExecutionService.recoverySignal(attempt.scopeDigest) == signal)
+            automaticTaskPort.finishRecovery(attempt.scopeDigest, signal.takeIf { accepted })
+    }
+
+    private fun clearAutomaticRequest() {
+        val source = automaticBootstrapScope
         automaticBootstrapScope = null
-        automaticAlarmPending = false
+        automaticRequestAttempt = null
+        automaticAlarmPending = null
         automaticRearmPending = false
         automaticAlarmDispatching = false
-        if (discardSignal) automaticTaskPort.takeAlarmSignalJson()
+        automaticTaskPort.clearAlarmSignal()
+        source?.let { automaticTaskPort.finishRecovery(it, null) }
     }
 
     private fun scheduledAlarmRecoveryFailed(signal: MobileAutomaticTaskAlarm.Signal, code: String) {
         if (automaticBootstrapScope != signal.scopeDigest || !MobileAutomaticTaskAlarm.recoveryFailureCurrent(context, signal)) return
-        clearAutomaticRequest(discardSignal = true)
+        automaticTaskPort.discardAlarmSignal(signal)
+        if (automaticAlarmPending == signal) automaticAlarmPending = null
+        if (!automaticAlarmDispatching && automaticAlarmPending == null && !automaticRearmPending) {
+            automaticBootstrapScope = null
+            automaticRequestAttempt = null
+        }
         showFailure(code)
     }
 
@@ -9426,7 +9568,7 @@ private class HubOwner private constructor(private val context: Context) {
     fun disconnect() {
         if (automaticRequestAttempt != null && !ready && !closing) {
             automaticUserDisconnected = true
-            clearAutomaticRequest(discardSignal = true)
+            clearAutomaticRequest()
             automaticRecoveryNotifications.clear()
             closeSession(clearConfig = true)
             return
@@ -9434,21 +9576,30 @@ private class HubOwner private constructor(private val context: Context) {
         if (busy || identityBusy || activeRunId != null || closing ||
             formalRuntimeHold.pending || identityDocumentPending || componentDocument != null) return
         automaticUserDisconnected = true
-        clearAutomaticRequest(discardSignal = true)
+        clearAutomaticRequest()
         automaticRecoveryNotifications.clear()
         closeSession(clearConfig = true)
     }
 
     private fun poll() {
         pollPending = true
+        val observeAutomatic = automaticObservationPending
+        automaticObservationPending = false
         val receiveDeliveries = notificationScope() != null &&
-            (chatPresentationVisible() || executionNeedsPoll || workbenchFeedbackPending || outboxDrainNeeded || deliveryPollBudget > 0)
+            (chatPresentationVisible() || executionNeedsPoll || observeAutomatic || workbenchFeedbackPending || outboxDrainNeeded || deliveryPollBudget > 0)
         val cursors = JSONObject(activityCursors.toMap()).toString()
         val debugSession = if (foreground && conversationDebugVisible && identityState.optBoolean("authenticated"))
             selectedProjection.metadata.sessionId else ""
         val debugTicket = conversationDebugGeneration
         val debugScope = identityState.optString("auth_session_id")
+        val pollGeneration = identityState.optLong("generation")
         enqueue(
+            onDiscarded = {
+                pollPending = false
+                if (observeAutomatic && debugScope == identityState.optString("auth_session_id") &&
+                    pollGeneration == identityState.optLong("generation")) automaticObservationPending = true
+                schedulePoll()
+            },
             task = { call("poll", receiveDeliveries, cursors,
                 if (foreground && conversationDebugVisible && debugTicket == conversationDebugGeneration &&
                     debugScope == identityState.optString("auth_session_id")) debugSession else "") },
@@ -9950,7 +10101,8 @@ private class HubOwner private constructor(private val context: Context) {
         refreshVoiceWakeProjection()
         scheduleInspirationPoll()
         scheduleWorkbenchMaintenance()
-        if (workbenchFeedbackPending && !workbenchFeedbackPaused) schedulePoll()
+        if (recoveryRequired || automaticObservationPending || (workbenchFeedbackPending && !workbenchFeedbackPaused))
+            schedulePoll()
         val listener = observer
         val projection = if (foreground && listener != null) snapshot() else null
         val petReply = petReplyEvents.peek()
@@ -9963,7 +10115,7 @@ private class HubOwner private constructor(private val context: Context) {
         quickObserver?.invoke(quickState())
         // Original-target previews are durably accepted, even when a different conversation is visible.
         if (ready && !closing && !pollPaused && !recoveryRequired) acknowledgeRendered()
-        if ((automaticAlarmPending || automaticRearmPending) && !busy && !closing && !recoveryRequired && !automaticAlarmDispatching)
+        if ((automaticAlarmPending != null || automaticRearmPending) && !busy && !closing && !recoveryRequired && !automaticAlarmDispatching)
             main.post { dispatchAutomaticAlarm() }
     }
 
@@ -10005,8 +10157,25 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     private fun needsPoll(): Boolean = ready && !busy && !closing && !pollPending && !pollPaused &&
-        (executionDemand != null || recoveryRequired || executionNeedsPoll || workbenchObservationPending || (workbenchFeedbackPending && !workbenchFeedbackPaused) ||
+        !identityCheckPending && formalIdentityAvailable() &&
+        (executionDemand != null || recoveryRequired || executionNeedsPoll || automaticObservationPending ||
+            workbenchObservationPending || (workbenchFeedbackPending && !workbenchFeedbackPaused) ||
             (notificationScope() != null && deliveryPollBudget > 0 && (outboxDrainNeeded || pendingAcks.isNotEmpty())))
+
+    private fun observeBeichenActivity(count: Int) {
+        refreshVoiceWakeProjection()
+        val active = count > 0
+        if (active == observedBeichenActivity) return
+        observedBeichenActivity = active
+        requestAutomaticObservation()
+    }
+
+    private fun requestAutomaticObservation() {
+        // A scheduler signal is asynchronous. Observe both the first active edge and
+        // the terminal edge without turning zero activity into an idle polling loop.
+        automaticObservationPending = true
+        schedulePoll(0L)
+    }
 
     private fun requestRecovery() {
         recoveryRequired = true
@@ -10051,7 +10220,7 @@ private class HubOwner private constructor(private val context: Context) {
         if (!chatPresentationVisible() && !identityDocumentPending && !identityBusy && !inspirationBusy && !inspirationPending() && !workbenchFeedbackPending && !workbenchLifecyclePending() && !needsWorkbenchMaintenance() && workbenchMaintenancePending == null && !workbenchObservationPending && activeRunId == null && !executionNeedsPoll && !busy && !closing && outstandingCalls == 0 &&
             !componentBusy && !componentTasksPending && !formalRuntimeHold.pending && componentDocument == null &&
             (!recoveryRequired || pollPaused) && automaticTaskPort.originalActiveRunCount() == 0 &&
-            !automaticTaskPort.hasScheduledDefinition() && !automaticAlarmPending && !automaticRearmPending &&
+            !automaticTaskPort.hasScheduledDefinition() && automaticAlarmPending == null && !automaticRearmPending &&
             automaticBootstrapScope == null && !voiceWake.isResident() && !wakeUserStarted) {
             if (userAttachmentBusy || userAttachmentPort.hasPendingPicker()) return
             // Activity visibility does not end the process-owned business runtime.
@@ -10198,13 +10367,13 @@ private class HubOwner private constructor(private val context: Context) {
         check(Looper.myLooper() == Looper.getMainLooper())
         val alarm = MobileAutomaticTaskAlarm(context)
         automaticBootstrapScope = alarm.recoveryScope() ?: return
-        automaticRearmPending = alarm.needsRearm()
+        if (alarm.needsRearm()) automaticRearmPending = true
         if (!identityInitialized && !identityBusy) initializeIdentity()
         else if (!identityBusy && !identityCheckPending) {
             automaticTaskPort.bindCurrentScope()
             if (!identityState.optBoolean("authenticated") || !identityState.optBoolean("formal_ready")) {
                 alarm.deferUntilLogin(automaticBootstrapScope ?: return)
-                clearAutomaticRequest(discardSignal = true)
+                clearAutomaticRequest()
                 reportAutomaticBlock(MobileAutomaticTaskRecoveryNotifications.Reason.LOGIN)
             } else dispatchAutomaticAlarm()
         }

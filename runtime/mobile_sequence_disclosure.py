@@ -11,9 +11,12 @@ import threading
 
 from core.beichen_hub.contracts import CapabilityTargetKind, sequence_canonical_hash, utc_now
 from core.beichen_hub.errors import HubRuntimeError
+from mobile_tool_result_budget import (
+    COMPLETE_DEFINITION_MAX_BYTES, DESCRIBE_PROTOCOL_IDS, GUIDANCE_READER_ID,
+    GUIDANCE_RESULT_MAX_BYTES, serialized_output_bytes,
+)
 
 
-DESCRIBE_IDS = frozenset({"beichen.sequence.describe_protocol", "beichen.protocol_registry.describe"})
 INVOKE_IDS = frozenset({"beichen.sequence.run_protocol", "beichen.protocol_registry.invoke"})
 MAX_PINS = 2048
 
@@ -24,13 +27,19 @@ def _reject(suffix):
         "the previous disclosure is unavailable or no longer pins this exact graph.")
 
 
-def _check_complete_output(value):
-    from core.beichen_hub.agent.messages import TOOL_RESULT_INLINE_MAX_BYTES
-    from mobile_guidance_reader import serialized_output_bytes
-    if serialized_output_bytes(value) > TOOL_RESULT_INLINE_MAX_BYTES:
-        raise HubRuntimeError("mobile.sequence.disclosure.definition_too_large",
-            "The complete definition exceeds the model output budget. "
-            "No new definition receipt or execution permission was issued.", retryable=False)
+def _check_complete_output(value, *, guide_id=None):
+    limit = GUIDANCE_RESULT_MAX_BYTES if guide_id is not None else COMPLETE_DEFINITION_MAX_BYTES
+    if serialized_output_bytes(value) <= limit:
+        return limit
+    if guide_id is not None:
+        raise HubRuntimeError("mobile.sequence.disclosure.guide_result_too_large",
+            "The complete release-owned guide definition exceeds the model output budget. "
+            "Use beichen_sequence_read_guide with guide_id=" + guide_id
+            + " and an exact purpose (omit purpose for its directory). "
+            "No definition receipt or execution permission was issued.", retryable=False)
+    raise HubRuntimeError("mobile.sequence.disclosure.definition_too_large",
+        "The complete definition exceeds the model output budget. "
+        "No new definition receipt or execution permission was issued.", retryable=False)
 
 
 class _PendingReceipts:
@@ -126,12 +135,10 @@ def _guide_multimedia_input(protocol, input_data):
             retryable=False)
 
 
-def _with_entry_prerequisites(result, protocol, context):
+def _with_entry_prerequisites(result, protocol, context, *, max_bytes):
     """Optional advice for exact owned entries; never disclose their tools."""
     if protocol.protocol_id not in {"beichen.data_chart.design", "beichen.multimedia.read"}:
         return result
-    from core.beichen_hub.agent.messages import TOOL_RESULT_INLINE_MAX_BYTES
-    from mobile_guidance_reader import serialized_output_bytes
     from mobile_data_chart import data_chart_protocol
     from mobile_multimedia import multimedia_protocol
 
@@ -152,34 +159,16 @@ def _with_entry_prerequisites(result, protocol, context):
         "互不依赖的定义可在现有同批中读取。历史读过不等于本次可调用，"
         "已有有效回执但未进入本次tools时原因未知，不从头查目录或先invoke试错。"
         "本提示不是工具定义或授权，也不保证下一请求已绑定依赖。"}
-    return candidate if serialized_output_bytes(candidate) <= TOOL_RESULT_INLINE_MAX_BYTES else result
+    return candidate if serialized_output_bytes(candidate) <= max_bytes else result
 
 
-def _guard_owned_guide_output(protocol, key, package_hash, *, canonical):
-    from core.beichen_hub.agent.messages import TOOL_RESULT_INLINE_MAX_BYTES
-    from mobile_guidance_reader import NAVIGABLE_GUIDE_IDS, serialized_output_bytes
+def _is_owned_navigable_guide(protocol):
+    from mobile_guidance_reader import NAVIGABLE_GUIDE_IDS
     from mobile_operating_guidance import operating_guidance_protocols
 
     # Only exact release-owned navigable manuals use the section reader.
     # User protocols and all historical definitions retain their D2 contract.
-    if protocol.protocol_id not in NAVIGABLE_GUIDE_IDS or protocol not in operating_guidance_protocols():
-        return
-    definition = protocol.model_dump(mode="json")
-    # This is the immutable original generic describe projection, with the
-    # complete definition and exact pin that this owner returns below.
-    result = definition if canonical else {
-        "target_kind": CapabilityTargetKind.ABILITY_PROTOCOL.value,
-        "target_id": protocol.protocol_id, "definition": definition,
-        "operation_guide": "这是易辰能力协议；先阅读协议定义，再按协议入口调用，不要把它当作北辰内部工具。",
-        "effect_summary": "unknown_or_effectful", "authorization": "required_fail_closed",
-        "protocol_pin": _protocol_pin(key, package_hash),
-    }
-    if serialized_output_bytes(result) > TOOL_RESULT_INLINE_MAX_BYTES:
-        raise HubRuntimeError("mobile.sequence.disclosure.guide_result_too_large",
-            "The complete release-owned guide definition exceeds the model output budget. "
-            "Use beichen_sequence_read_guide with guide_id=" + protocol.protocol_id
-            + " and an exact purpose (omit purpose for its directory). "
-            "No definition receipt or execution permission was issued.")
+    return protocol.protocol_id in NAVIGABLE_GUIDE_IDS and protocol in operating_guidance_protocols()
 
 
 @dataclass(frozen=True)
@@ -202,8 +191,6 @@ class MobileSequenceDisclosureOwner:
         return owner.store
 
     def phone_entry(self, result, arguments, context, *, capability_id, protocol=None, pending_disclosures=None):
-        from core.beichen_hub.agent.messages import TOOL_RESULT_INLINE_MAX_BYTES
-        from mobile_guidance_reader import serialized_output_bytes
         from mobile_phone_guidance import PHONE_GUIDE_ID
         from mobile_phone_operation import CAPABILITY_ID, LLM_NAME, phone_operation_protocol
         provider = getattr(self.app.sequence_runtime, "android_phone_operations", None)
@@ -213,7 +200,7 @@ class MobileSequenceDisclosureOwner:
         if protocol is not None:
             if protocol != current:
                 return result
-        elif capability_id == "beichen.sequence.read_guide":
+        elif capability_id == GUIDANCE_READER_ID:
             if (arguments.get("guide_id") != PHONE_GUIDE_ID or result.get("version") != current.version
                     or result.get("matched") is not True):
                 return result
@@ -230,10 +217,11 @@ class MobileSequenceDisclosureOwner:
             enriched["tool_definitions"] = [item.model_dump(mode="json") for item in definitions]
         elif definitions and protocol is not None and definitions[0].model_dump(mode="json") not in embedded:
             enriched["tool_definitions"] = [item.model_dump(mode="json") for item in definitions]
-        if serialized_output_bytes(enriched) > TOOL_RESULT_INLINE_MAX_BYTES - 1536:
+        # The phone index and planner keep their existing smaller output bound.
+        if serialized_output_bytes(enriched) > GUIDANCE_RESULT_MAX_BYTES - 1536:
             raise HubRuntimeError("mobile.phone_operation.navigation_too_large",
                 "The complete phone navigation and definitions exceed the original result budget; nothing was truncated.")
-        if protocol is not None or capability_id == "beichen.sequence.read_guide":
+        if protocol is not None or capability_id == GUIDANCE_READER_ID:
             if pending_disclosures is None:
                 provider._disclose_tools(definitions, context)
             else:
@@ -261,7 +249,7 @@ class MobileSequenceDisclosureOwner:
         with store.lock:
             protocol = self.app.sequence_protocols.get(identifier).model_copy(deep=True)
             key = _key(protocol)
-            _guard_owned_guide_output(protocol, key, store.package_hashes.get(key), canonical=canonical)
+            guide_id = identifier if _is_owned_navigable_guide(protocol) else None
             before = {item.receipt_id for item in self._eligible(context)}
             pending = None
             if canonical:
@@ -282,11 +270,9 @@ class MobileSequenceDisclosureOwner:
                     "protocol_pin": _protocol_pin(key, store.package_hashes.get(key))},
                 arguments, context, capability_id="beichen.describe_capability",
                 protocol=protocol, pending_disclosures=pending_disclosures)
-            _check_complete_output(projected)
+            limit = _check_complete_output(projected, guide_id=guide_id)
             invocation_pending = None
             if not canonical:
-                from core.beichen_hub.agent.messages import TOOL_RESULT_INLINE_MAX_BYTES
-                from mobile_guidance_reader import serialized_output_bytes
                 invocation_entry, candidate_pending = _deferred_describe(delegate,
                     self.app.runtime_state.capability_disclosures,
                     {"name": "beichen.protocol_registry.invoke", "target_kind": "tool"}, context)
@@ -296,16 +282,16 @@ class MobileSequenceDisclosureOwner:
                     "beichen_sequence_run_protocol的授权可能只绑定另一能力，不以它替代此标准入口。"}
                 # Preserve a large user definition that fits on its own. No
                 # entry receipt is issued when its full sidecar cannot fit.
-                if serialized_output_bytes(candidate) <= TOOL_RESULT_INLINE_MAX_BYTES:
+                if serialized_output_bytes(candidate) <= limit:
                     projected, invocation_pending = candidate, candidate_pending
                 else:
                     fallback = {**projected, "invocation_guide":
                         "本次未披露调用入口；执行前单独describe beichen.protocol_registry.invoke完整工具定义。"}
-                    if serialized_output_bytes(fallback) <= TOOL_RESULT_INLINE_MAX_BYTES:
+                    if serialized_output_bytes(fallback) <= limit:
                         projected = fallback
                 # Full definitions and the existing invocation entry take priority.
                 try:
-                    projected = _with_entry_prerequisites(projected, protocol, context)
+                    projected = _with_entry_prerequisites(projected, protocol, context, max_bytes=limit)
                 except Exception:
                     pass
             if pending is not None:
@@ -397,7 +383,7 @@ class _Handler:
             return self.owner.describe(self.delegate, arguments, context, canonical=True)
         if self.kind == "guide":
             result = self.delegate.execute(arguments, context)
-            return self.owner.phone_entry(result, arguments, context, capability_id="beichen.sequence.read_guide")
+            return self.owner.phone_entry(result, arguments, context, capability_id=GUIDANCE_READER_ID)
         if arguments.get("target_kind", "tool") != CapabilityTargetKind.ABILITY_PROTOCOL.value:
             result, pending = _deferred_describe(self.delegate,
                 self.owner.app.runtime_state.capability_disclosures, arguments, context)
@@ -411,8 +397,8 @@ class _Handler:
 
 def wrap_protocol_disclosure_registration(registration, runtime):
     identifier = registration.definition.capability_id
-    kind = ("invoke" if identifier in INVOKE_IDS else "describe" if identifier in DESCRIBE_IDS
-        else "guide" if identifier == "beichen.sequence.read_guide"
+    kind = ("invoke" if identifier in INVOKE_IDS else "describe" if identifier in DESCRIBE_PROTOCOL_IDS
+        else "guide" if identifier == GUIDANCE_READER_ID
         else "generic" if identifier == "beichen.describe_capability" else None)
     if kind is None:
         return registration

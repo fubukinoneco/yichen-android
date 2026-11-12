@@ -7,6 +7,8 @@ snapshot; they do not alter provider payloads, authentication or tool contracts.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 import threading
 
@@ -23,6 +25,17 @@ from mobile_formal_wire_diagnostics import (
     formal_worker_request, forget_formal_request, new_wire_call, observe_core_lifecycle,
     observe_core_result, observed_stream, wire_event, wire_finish, wire_receive,
 )
+
+
+@dataclass
+class _SequenceTaskObservation:
+    core: object
+    request_id: str
+    key: tuple[int, str] | None = None
+    returned: bool = False
+
+
+_SEQUENCE_TASK_OBSERVATION = ContextVar("mobile_sequence_task_observation", default=None)
 
 
 class QueuedHttpTransport:
@@ -242,7 +255,7 @@ class MobileCoreRuntime(LLMCoreRuntime):
         self._mobile_speech_port = speech_port
         self._physical_tasks_lock = threading.RLock()
         self._physical_tasks = set()
-        self._physical_finished = set()
+        self._sequence_task_observers = {}
         self._physical_work_settled = physical_work_settled
         self._physical_activity_observer = None
         self._physical_activity_error = None
@@ -259,8 +272,50 @@ class MobileCoreRuntime(LLMCoreRuntime):
                 raise
 
     def _observe(self, stage, *, record=None, **details):
+        if stage == "task.cancelled" and record is not None and details.get("was_running") is False:
+            # Core removed an exact queued record without dispatching it.
+            # Cancellation can arrive from outside the Sequence waiter thread.
+            with self._physical_tasks_lock:
+                observation = self._sequence_task_observers.get((record.generation, record.task_id))
+                if observation is not None and observation.request_id == record.request.request_id:
+                    observation.returned = True
+        elif stage in {"request.prepared", "request.rejected"}:
+            observation = _SEQUENCE_TASK_OBSERVATION.get()
+            if (observation is not None and observation.core is self and record is not None
+                    and record.request.request_id == observation.request_id):
+                key = (record.generation, record.task_id)
+                with self._physical_tasks_lock:
+                    if stage == "request.prepared":
+                        # Core assigned the actual key before any worker can start.
+                        if observation.key is not None:
+                            raise RuntimeError("mobile.sequence.llm.physical_observation_reused")
+                        observation.key = key
+                        self._sequence_task_observers[key] = observation
+                    elif observation.key == key:
+                        # Core route validation rejected this before enqueueing.
+                        observation.returned = True
         super()._observe(stage, record=record, **details)
         observe_core_lifecycle(stage, record=record, **details)
+
+    @contextmanager
+    def observe_sequence_task(self, request_id):
+        """Keep completion evidence only while the original Sequence waiter needs it."""
+        observation = _SequenceTaskObservation(self, request_id)
+        token = _SEQUENCE_TASK_OBSERVATION.set(observation)
+
+        def probe(task_id):
+            key = observation.key
+            if key is None or key[1] != task_id:
+                return None
+            return self.sequence_task_physically_active(task_id, key[0])
+
+        try:
+            yield probe
+        finally:
+            _SEQUENCE_TASK_OBSERVATION.reset(token)
+            with self._physical_tasks_lock:
+                if observation.key is not None:
+                    self._sequence_task_observers.pop(observation.key, None)
 
     def _emit(self, record, event_type, **fields):
         result = super()._emit(record, event_type, **fields)
@@ -278,7 +333,9 @@ class MobileCoreRuntime(LLMCoreRuntime):
         finally:
             with self._physical_tasks_lock:
                 self._physical_tasks.discard(key)
-                self._physical_finished.add(key)
+                observation = self._sequence_task_observers.get(key)
+                if observation is not None:
+                    observation.returned = True
             self._publish_physical_activity()
             if self._physical_work_settled is not None:
                 self._physical_work_settled()
@@ -313,11 +370,12 @@ class MobileCoreRuntime(LLMCoreRuntime):
             key = (generation, task_id)
             if key in self._physical_tasks:
                 return True
-            if key in self._physical_finished:
+            observation = self._sequence_task_observers.get(key)
+            if observation is not None and observation.returned:
                 return False
-            if generation != self._generation:
-                return None
             with self._worker_lock, self._task_cancellations_lock:
+                if generation != self._generation:
+                    return None
                 return task_id in self._task_ownership or task_id in self._task_cancellations
 
     def publish_mobile_channels(self, channels, credential_checks):

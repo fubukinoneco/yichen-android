@@ -40,11 +40,15 @@ RETENTION_BYTE_BUDGET = 32 * 1024 * 1024
 TEST_CHANNEL_ID = "android-149a40b4-4cf4-4ace-b9bc-42106edaf1a0"
 TEST_CHANNEL_MANIFEST_SCHEMA = "upgrade-test-channel-v1"
 TEST_CHANNEL_MANIFEST_PATH = Path("test-channels/volcengine/channel.json")
+SELF_PID = "PID_00000000000000000000000000"
+SELF_CHANNEL = ("system_internal", "module:beichen", "beichen:self")
+SELF_KEY = "account_" + hashlib.sha256("\0".join(SELF_CHANNEL).encode()).hexdigest()[:32]
+SELF_BINDINGS_TABLE = "relationship_account_bindings"
 STABLE_TABLES = ("xingshi_schema_versions", "mobile_installation_root", "mobile_person_registry",
     "mobile_relationship_records", "mobile_account_bindings", "mobile_external_core_admins",
     "mobile_governance_state", "mobile_permission_groups", "mobile_external_core_credentials",
     "formal_runs", "formal_period_heads", "formal_source_bindings", "run_receipts",
-    "commit_receipts", "relationship_account_bindings", "social_organization_memberships")
+    "commit_receipts", SELF_BINDINGS_TABLE, "social_organization_memberships")
 
 
 def require(condition, code):
@@ -68,7 +72,7 @@ def sequence_contract(mode, install, baseline):
     contract = baseline.get("sequence_contract")
     if baseline["install"].get("version_code") == 70:
         require(contract == SEQUENCE_CONTRACT and type(install.get("version_code")) is int
-            and install["version_code"] in (71, 72, 76, 77, 78), "sequence_contract_apk_pair")
+            and install["version_code"] in (71, 72, 76, 77, 78, 83), "sequence_contract_apk_pair")
     else:
         require(contract is None, "sequence_contract_unexpected")
     return contract
@@ -267,9 +271,9 @@ def verify_enabled_sequence_upgrade(owner, retained, before, *, evidence, target
         "sequence_original_restoration_missing")
     from mobile_phone_guidance import PHONE_GUIDE_ID
     from mobile_sequence_guidance import SEQUENCE_GUIDE_ID
-    require(type(target_version_code) is int and target_version_code in (71, 72, 76, 77, 78),
+    require(type(target_version_code) is int and target_version_code in (71, 72, 76, 77, 78, 83),
         "sequence_contract_apk_pair")
-    expected = {PHONE_GUIDE_ID: "2.1.0", SEQUENCE_GUIDE_ID: "1.0.13" if target_version_code in (76, 77, 78) else "1.0.12"}
+    expected = {PHONE_GUIDE_ID: "2.1.0", SEQUENCE_GUIDE_ID: "1.0.13" if target_version_code in (76, 77, 78, 83) else "1.0.12"}
     require({key: owner.app.sequence_protocols.get(key).version for key in expected} == expected,
         "sequence_current_builtins_not_upgraded")
     return current
@@ -881,6 +885,48 @@ def verify_persona_evolution(before, current, diagnostic):
         "static_and_history_exact": True, "old_conversation_selections_exact": True}
 
 
+def verify_initial_self_addition(host, before, current, install):
+    """Accept only the reserved first bootstrap; compare every original row unchanged."""
+    proof = check_alignment_self(host, install, bootstrap_only=True)
+    workspace = host.cognition_scope.workspace_id
+    old, new = (snapshot["datasets"]["relationships"] for snapshot in (before, current))
+    require(all(page["offset"] == 0 and page["truncated"] is False and page["next_offset"] is None
+        for page in (old, new)), "self_upgrade_relationship_pages_not_complete")
+
+    def reserved(record):
+        index = record.get("channel_identity_index") or {}
+        return (record["record_id"] == SELF_PID or record.get("person_id") == SELF_PID
+            or SELF_KEY in index or SELF_CHANNEL[2] in index.values())
+
+    require(not any(map(reserved, old["records"])), "self_upgrade_old_relationship_reservation")
+    added = [row for row in new["records"] if reserved(row)]
+    require(len(added) == 1 and digest(added[0]) == proof["record_sha256"], "self_upgrade_relationship_delta")
+    retained = {**current["datasets"], "relationships": {**new,
+        "records": [row for row in new["records"] if not reserved(row)]}}
+    require(encoded(retained) == encoded(before["datasets"]), "self_upgrade_old_datasets_changed")
+
+    old, new = (snapshot["stable_tables"][SELF_BINDINGS_TABLE] for snapshot in (before, current))
+    expected = {"workspace_id": workspace, "account_key": SELF_KEY, "account_value": SELF_CHANNEL[2],
+        "record_id": SELF_PID, "person_id": SELF_PID, "created_at_unix_ms": proof["issuance_time"],
+        "updated_at_unix_ms": proof["issuance_time"]}
+    columns = old["columns"]
+    require(columns == new["columns"] and len(columns) == len(expected) and set(columns) == set(expected),
+        "self_upgrade_binding_columns")
+    for row in old["rows"]:
+        binding = dict(zip(columns, row))
+        require(binding["workspace_id"] != workspace or (binding["account_key"] != SELF_KEY
+            and binding["account_value"] != SELF_CHANNEL[2]
+            and SELF_PID not in (binding["record_id"], binding["person_id"])),
+            "self_upgrade_old_binding_reservation")
+    exact_addition = encoded([expected[column] for column in columns])
+    added = [row for row in new["rows"] if encoded(row) == exact_addition]
+    require(len(added) == 1, "self_upgrade_exact_binding_addition")
+    require(encoded([row for row in new["rows"] if encoded(row) != exact_addition]) == encoded(old["rows"]),
+        "self_upgrade_old_bindings_changed")
+    return {**proof, "contract": "only_reserved_self_bootstrap_added_v1", "old_relationship_rows_exact": True,
+        "old_binding_rows_exact": True, "every_other_dataset_exact": True}
+
+
 def seed_memory_readbacks(host, before, current):
     old = before["formal_memory"]
     require(isinstance(old.get("records"), list) and len(old["records"]) <= 50, "seed_memory_record_budget")
@@ -1314,8 +1360,19 @@ def verify_retention_with_diagnostics(owner, host, catalog, baseline, current, i
         detail = retention_field_changes(previous.get(key), current.get(key))
         category_details[key] = detail
         check("diagnostic_budget_" + key, lambda detail=detail: require(detail["complete"], "retention_field_diagnostic_budget"))
+    source_version, target_version = baseline.get("install", {}).get("version_code"), install.get("version_code")
+    self_addition = None
+    if type(source_version) is int and 0 < source_version < 80 and type(target_version) is int and target_version == 83:
+        self_addition = check("reserved_self_bootstrap", lambda: verify_initial_self_addition(host, previous, current, install))
+        if self_addition is not None:
+            evolution["datasets"] = self_addition
+    stable_for_anchor = current.get("stable_tables")
+    if self_addition is not None:
+        # The additive bootstrap has its own authenticated proof, not a prelive action.
+        stable_for_anchor = {**stable_for_anchor, SELF_BINDINGS_TABLE: previous["stable_tables"][SELF_BINDINGS_TABLE]}
     active_keys = {"channels", "formal_memory", "m01_watermark", "producer_high_watermark", "stable_tables"}
-    needs_anchor = any(previous.get(key) != current.get(key) for key in active_keys)
+    needs_anchor = any(previous.get(key) != (stable_for_anchor if key == "stable_tables" else current.get(key))
+        for key in active_keys)
     active = check("fixed_prelive_readonly_capture", lambda: load_active_use_capture(baseline, install)) if needs_anchor else None
     if active is not None:
         report["active_use_readonly_anchor"] = {key: value for key, value in active.items() if key != "capture"}
@@ -1357,15 +1414,21 @@ def verify_retention_with_diagnostics(owner, host, catalog, baseline, current, i
     if "stable_tables" in previous and "stable_tables" in current:
         stable = check("stable_table_field_diagnostics", lambda: stable_table_diagnostics(host, previous["stable_tables"], current["stable_tables"]))
         category_details["stable_tables"] = stable or {"complete": False}
+        accepted_tables = {} if self_addition is None else {SELF_BINDINGS_TABLE: self_addition}
         gov = "mobile_governance_state"
         if previous["stable_tables"][gov] != current["stable_tables"][gov]:
             core = {}
             report["core_evolution_retention"] = core
             proof = check("original_signed_core_toggle_chain", lambda: verify_core_evolution(host, previous, current, active, core))
             if proof is not None:
-                report["accepted_stable_table_evolution"] = {gov: proof}
-                if all(previous["stable_tables"][key] == current["stable_tables"][key] for key in STABLE_TABLES if key != gov):
-                    evolution["stable_tables"] = {**proof, "every_other_table_exact": True}
+                accepted_tables[gov] = proof
+        if accepted_tables:
+            report["accepted_stable_table_evolution"] = accepted_tables
+            if all(previous["stable_tables"][key] == current["stable_tables"][key]
+                    for key in STABLE_TABLES if key not in accepted_tables):
+                proof = (next(iter(accepted_tables.values())) if len(accepted_tables) == 1 else
+                    {"contract": "independent_stable_table_evolution_v1", "table_proofs": accepted_tables})
+                evolution["stable_tables"] = {**proof, "every_other_table_exact": True}
     categories = {}
     report["exact_categories"] = [key for key in current if key in previous and current[key] == previous[key]]
     for key in sorted(set(baseline["snapshot"]) | set(current)):
@@ -1737,8 +1800,73 @@ def export_test_channel_json(nonce, directory, product_root, install_json, ident
     return encoded(report)
 
 
+def check_alignment_self(host, install, *, bootstrap_only=False):
+    pid, key = SELF_PID, SELF_KEY
+    domain, endpoint, account = SELF_CHANNEL
+    workspace = host.cognition_scope.workspace_id
+    segments = [segment.encode("utf-8") for segment in ("beichen.relationship-self.v1", workspace)]
+    ref = hashlib.sha256(b"".join(len(part).to_bytes(8, "big") + part for part in segments)).hexdigest()
+    with host.database.transaction(write=False) as db:
+        row = db.execute("SELECT record_json FROM relationship_records WHERE workspace_id=? AND record_id=?",
+                         (workspace, pid)).fetchone()
+        registration = db.execute("SELECT identity_kind,lifecycle_status,created_at_unix_ms,tombstoned_at_unix_ms "
+                                  "FROM relationship_person_identity_registry WHERE workspace_id=? AND person_id=?",
+                                  (workspace, pid)).fetchone()
+        binding = db.execute("SELECT account_value,record_id,person_id FROM relationship_account_bindings "
+                             "WHERE workspace_id=? AND account_key=?", (workspace, key)).fetchone()
+        if bootstrap_only:
+            from xingshi_self_identity import read_self_identity
+            initial_changes = db.total_changes
+            authoritative = read_self_identity(db, workspace)
+            ledger = db.execute("SELECT operation,row_json,changed_at_unix_ms FROM backup_change_ledger "
+                "WHERE workspace_id=? AND table_name='relationship_records' AND row_key=? LIMIT 2",
+                (workspace, pid)).fetchall()
+            require(db.total_changes == initial_changes, "self_upgrade_wrote_database")
+    if install["version_code"] < 80:
+        require(row is None and registration is None and binding is None, "old_install_has_unexpected_self")
+        return {"present": False}
+    from core.beichen_hub.governance.contracts import STRANGER_GROUP_ID
+    require(row is not None and registration is not None and binding is not None, "self_initialization_missing")
+    record = json.loads(row["record_json"])
+    require(record["workspace_id"] == workspace and record["record_id"] == record["person_id"] == pid,
+            "self_record_identity")
+    require(record["creation_provenance_kind"] == record["occurred_week"] == "system_bootstrap" and
+            record["creation_bootstrap_ref"] == ref and record["source_refs"] == ["system_bootstrap:" + ref],
+            "self_bootstrap_reference")
+    require(record["permission_group_id"] == STRANGER_GROUP_ID and record["person_relationships"] == [] and
+            record["temporary_notes"] == "\u6211\u81ea\u5df1", "self_not_ordinary_actor")
+    require(record["objective_identity_attributes"] == {"display_name": host.app.hub_settings.load_appearance()["ai_name"]},
+            "self_settings_name")
+    require(tuple(binding) == (account, pid, pid) and record["channel_identity_index"][key] == account,
+            "self_exact_channel_binding")
+    require(tuple(registration)[:2] == ("current", "active") and registration["tombstoned_at_unix_ms"] is None and
+            registration["created_at_unix_ms"] > 0, "self_active_registration")
+    with host.identity.authenticated_operation():
+        resolved = host._current_self_projection({"ingress_domain": domain,
+            "stable_endpoint": endpoint, "channel_account_id": account})
+    require(resolved["status"] == "resolved" and resolved["person_id"] == resolved["record_id"] == pid and
+            resolved["permission_group_id"] == STRANGER_GROUP_ID and host.governance.status()["person_id"] != pid and
+            host.governance.resolve_identity(domain, endpoint, account) == {"status": "unresolved"} and
+            host.governance.authorize_current(pid, "workspace.write")["allowed"] is False,
+            "self_resolution_not_human_authority")
+    if bootstrap_only:
+        issued = registration["created_at_unix_ms"]
+        groups = {domain + ":" + endpoint: {"account_ids": [{"account_id": account,
+            "account_key": key, "ingress_domain": domain, "stable_endpoint": endpoint}],
+            "nicknames": [], "attributes": {}}}
+        require(authoritative is not None and authoritative.record == record and authoritative.issued_at == issued
+            and record["channel_identities"] == groups and record["channel_identity_index"] == {key: account}
+            and record["created_at_unix_ms"] == record["updated_at_unix_ms"] == record["revision"] == issued
+            and [tuple(row) for row in ledger] == [("insert", row["record_json"], issued)],
+            "self_upgrade_not_initial_bootstrap")
+    return {"present": True, "fixed_pid": True, "exact_binding": True, "bootstrap_workspace_verified": True,
+            "standard_resolution_non_human": True, "settings_name_matches": True,
+            "issuance_time": registration["created_at_unix_ms"],
+            "revision": record["revision"], **({"record_sha256": digest(record)} if bootstrap_only else {})}
+
+
 def run_probe_json(mode, nonce, directory, product_root, install_json, identity_store, channel_store,
-        test_channel_manifest_sha256=""):
+        test_channel_manifest_sha256="", beichen_alignment_self=False):
     report = {"passed": False, "mode": mode, "stage": "target_imports", "evidence": {
         "mock_model_requests": 0, "blocked_network_attempts": 0}, "unsupported": [
             "journal_component_IndexedDB_cache", "SAF_persisted_URI_grants_not_exercised_by_this_synthetic_fixture", "external_paid_providers",
@@ -1808,6 +1936,8 @@ def run_probe_json(mode, nonce, directory, product_root, install_json, identity_
             owner = MobileBeichenOwner(domain, CONFIG, formal_host=host)
             owner.start()
             require(owner.status()["listeners"] == [], "unexpected_listener")
+            if beichen_alignment_self:
+                report["beichen_alignment_self"] = check_alignment_self(host, install)
             report["stage"] = "open_channel_catalog"
             catalog = MobileChannelCatalog(domain, formal_host=host, credential_vault=AndroidChannelCredentialVault(channel_store))
             native = str(Path(identity_store.nativeLibraryPath()).parent / "libyichen_planning_domain.so")

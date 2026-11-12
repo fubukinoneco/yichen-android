@@ -189,8 +189,16 @@ internal class ComponentWebSurface(
                 try {
                     dispatch(operation, payload) { result, error ->
                         main.post {
-                            val known = pending.remove(id)
-                            if (closed || requestEpoch != epoch || requestScope != currentScope() || !known) return@post
+                            if (closed || requestEpoch != epoch || !pending.remove(id)) return@post
+                            if (requestScope != currentScope()) {
+                                // End the live planning view's wait without exposing a result from the old scope.
+                                if (module == "planning" && (operation == "presentation.change_snapshot" ||
+                                    operation == "presentation.sidebar" || operation == "presentation.open")) {
+                                    reply.postMessage(JSONObject().put("id", id).put("ok", false)
+                                        .put("error", "component.scope_changed").toString())
+                                }
+                                return@post
+                            }
                             val response = JSONObject().put("id", id).put("ok", error == null && result != null)
                             if (error == null && result != null) response.put("result", result)
                             else response.put("error", error?.takeIf { ERROR_CODE.matches(it) }

@@ -313,7 +313,19 @@ XINGSHI_GUIDE_1_0_8 = XINGSHI_GUIDE_1_0_7.replace(
     "同期间已有日记作为累计基线，按真实版本理解和更新；不自动累积日记source_refs，不复制下级日记内部历史引用，按本轮实际需要选择来源，可省略或[]。",
 )
 
-XINGSHI_GUIDE = XINGSHI_GUIDE_1_0_8
+# Keep the old published text and pin intact; this changes only the current guide.
+XINGSHI_GUIDE_1_0_9 = XINGSHI_GUIDE_1_0_8.replace(
+    "普通写入填写具体reason。事件source_refs只保留少量关键真实来源定位，允许概括，不要求逐句证明；其他业务source_refs可省略或[]，不为补引用回查。提供引用时只用实际读取返回的合法编号或别名，不编造来源，不用Run ID、渠道消息ID代替。",
+    "普通写入填写具体reason并显式提供source_refs。周/月/年记可以填[]，更新替换本条旧来源；其他业务及人物关系边至少有一条真实来源。只用实际读取返回的合法编号或别名，不编造来源，不用Run ID、渠道消息ID代替。",
+).replace(
+    "create不接受调用方PID、权限或channel_identities。",
+    "create不接受调用方PID、权限或原生绑定；来源明确时可登记普通渠道。",
+).replace(
+    "效果未知时先查证，不重复写入。",
+    "回执unchanged表示内容未变化，保留原modified_at，不原样重发。仅用clear_fields清除当前定义列出的可选字段；人物用精确remove_objective_identity_attribute_keys或clear_temporary_notes，省略字段不清除。组织含成员不直接删除。仅本机已认证的用户对话可请求删除当前无依赖的普通人物，不能删除自身、核心管理员或绕过依赖保护。效果未知时先查证，不重复写入。",
+)
+
+XINGSHI_GUIDE = XINGSHI_GUIDE_1_0_9
 
 
 def _guidance_protocol(identifier, name, description, content, tags, version):
@@ -333,7 +345,7 @@ def _guidance_protocol(identifier, name, description, content, tags, version):
 def standard_guidance_protocols():
     from mobile_phone_operation import phone_operation_protocol
     return tuple(_guidance_protocol(identifier, name, description, content, tags,
-        "1.0.13" if identifier == SEQUENCE_GUIDE_ID else "1.0.8") for identifier, name, description, content, tags in (
+        "1.0.13" if identifier == SEQUENCE_GUIDE_ID else "1.0.9") for identifier, name, description, content, tags in (
         (SEQUENCE_GUIDE_ID, "序轨协议标准能力创建指南", "序轨能力的读取、编写、验证、测试、发布、调用与生命周期。",
          SEQUENCE_GUIDE, ["序轨", "能力", "创建", "指南"]),
         (XINGSHI_GUIDE_ID, "星识云图运行和操作解释指南", "星识记忆、认知读写、六链整理、人工查看与迁移边界。",
@@ -404,6 +416,9 @@ def historical_standard_guidance_protocols():
         _guidance_protocol(SEQUENCE_GUIDE_ID, "序轨协议标准能力创建指南",
             "序轨能力的读取、编写、验证、测试、发布、调用与生命周期。", SEQUENCE_GUIDE_1_0_12,
             ["序轨", "能力", "创建", "指南"], "1.0.12"),
+        _guidance_protocol(XINGSHI_GUIDE_ID, "星识云图运行和操作解释指南",
+            "星识记忆、认知读写、六链整理、人工查看与迁移边界。", XINGSHI_GUIDE_1_0_8,
+            ["星识", "记忆", "认知", "指南"], "1.0.8"),
         _guidance_protocol(XINGSHI_GUIDE_ID, "星识云图运行和操作解释指南",
             "星识记忆、认知读写、六链整理、人工查看与迁移边界。", XINGSHI_GUIDE_1_0_7,
             ["星识", "记忆", "认知", "指南"], "1.0.7"),

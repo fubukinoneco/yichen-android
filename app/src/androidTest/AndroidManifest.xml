@@ -94,4 +94,7 @@
     <instrumentation android:name="com.yichen.android.AttachmentSendReopenInstrumentation"
         android:targetPackage="com.yichen.android" android:targetProcesses="com.yichen.android"
         android:functionalTest="true" android:handleProfiling="false" />
+    <instrumentation android:name="com.yichen.android.Release020ViewInstrumentation"
+        android:targetPackage="com.yichen.android" android:targetProcesses="com.yichen.android"
+        android:functionalTest="true" android:handleProfiling="false" />
 </manifest>

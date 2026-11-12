@@ -20,7 +20,7 @@ from mobile_xingshi_archive_attestation import NativeXingshiArchiveAuthority
 from mobile_xingshi_backup_owner import _plain_path
 from mobile_xingshi_origin_baselines import namespace_origin_baselines, verified_m01_heads
 from mobile_xingshi_restore_commit import (
-    HANDOFF_RECEIPT, PairedCognitionCommitJournal, RestoreRegistryPort, _read_handoff_receipt,
+    HANDOFF_RECEIPT, PairedCognitionCommitJournal, RestoreRegistryPort, _read_handoff_receipt, _read_journal,
     _reject, _replace_journal, _sync_directory, _target_path, _write_once, database_digest,
 )
 from xingshi_business_memory import MaintainedXingshiMemoryStore
@@ -123,6 +123,22 @@ def _readonly(path):
         connection.close()
 
 
+def _operation_directories(directory):
+    directories = []
+    for path in directory.iterdir():
+        if path.name in {"active-namespace.json", "active-namespace.next", HANDOFF_RECEIPT,
+                Path(HANDOFF_RECEIPT).with_suffix(".next").name}:
+            continue
+        if len(path.name) != 32 or any(c not in "0123456789abcdef" for c in path.name):
+            _reject("private_restore_entry_unknown")
+        path = _plain_path(path, directory=True)
+        # Older unpublished attempts can leave an empty operation directory.
+        # Only a plain, empty directory is inert; all material remains in scope.
+        if any(path.iterdir()):
+            directories.append(path)
+    return tuple(sorted(directories))
+
+
 class NamespaceStorageAuthority:
     def __init__(self, registry, scope):
         self.registry, self.scope = registry, scope
@@ -189,15 +205,7 @@ class MobileXingshiNamespaceRegistry(RestoreRegistryPort):
         self.handoff_cleanup_status = None
 
     def operation_directories(self):
-        directories = []
-        for path in self.directory.iterdir():
-            if path.name in {"active-namespace.json", "active-namespace.next", HANDOFF_RECEIPT,
-                    Path(HANDOFF_RECEIPT).with_suffix(".next").name}:
-                continue
-            if len(path.name) != 32 or any(c not in "0123456789abcdef" for c in path.name):
-                _reject("private_restore_entry_unknown")
-            directories.append(_plain_path(path, directory=True))
-        return tuple(sorted(directories))
+        return _operation_directories(self.directory)
 
     def _read_active(self, expected_snapshot):
         if self.path.with_suffix(".next").exists():
@@ -435,13 +443,11 @@ def reconcile_namespace_startup(bridge, domain_root, snapshot):
         # A crash between the paired renames can leave the target temporarily
         # absent. Only its original root-signed intent supplies this binding.
         authority = NativeXingshiArchiveAuthority(bridge._identity)
-        for path in directory.iterdir():
-            if not path.is_dir():
-                continue
+        for path in _operation_directories(directory):
             intent = path / "restore-intent.json"
-            if not intent.exists() or intent.stat().st_size > 64 * 1024:
+            if not os.path.lexists(intent):
                 _reject("cold_target_authority_missing")
-            certificate = framing._parse(intent.read_bytes()).get("certificate")
+            certificate = _read_journal(intent)["certificate"]
             verified = authority.verify_namespace(certificate, expected_snapshot=snapshot)["binding"]
             if verified["target_workspace_id"] != snapshot["workspace_database_key"]:
                 _reject("cold_target_authority_missing")

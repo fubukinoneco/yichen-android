@@ -1,6 +1,6 @@
 """Same-.yid whole-cognition candidate construction; no package SQL or data merge.
 
-The source's 51 fixed tables replace target cognition in PRIVATE candidates.
+The source's fixed-inventory tables replace target cognition in PRIVATE candidates.
 Target installation authority, credentials, channels and keys are never imported.
 Only an explicit prepared transaction may publish, while its real physical
 restore fence remains held. Plain validation creates no durable commit intent.
@@ -177,6 +177,9 @@ def _clear_and_copy(snapshots, candidates, manifest, source_path, *, namespace_r
         with zipfile.ZipFile(source_path) as archive:
             for descriptor in manifest["tables"]:
                 domain, table, columns = (descriptor[key] for key in ("domain", "table", "columns"))
+                if (domain == "formal" and table == framing.RECEIPT_TABLE and not columns
+                        and framing.RECEIPT_COMPONENT not in manifest["components"]):
+                    continue
                 current = [row[1] for row in connections[domain].execute('PRAGMA table_info("' + table + '")')]
                 if not columns or columns != current:
                     _reject("candidate_target_layout_mismatch")
@@ -362,7 +365,10 @@ class MobileXingshiRestoreStager:
                                 evidence = validate_snapshots(copies, formal_person_id=owner._scope.person_id,
                                     source_workspace_id=source.source_workspace_id, scratch_directory=owner._directory,
                                     canonical_port=owner._canonical, archive_binding=verified.attestation["binding"])
-                                if evidence.table_rows != source.table_rows:
+                                expected_counts = {(domain, table): count for domain, table, count in source.table_rows}
+                                # Historical manifests did not carry receipt rows.
+                                expected_counts.setdefault(("formal", framing.RECEIPT_TABLE), 0)
+                                if {(domain, table): count for domain, table, count in evidence.table_rows} != expected_counts:
                                     _reject("private_copy_changed")
                                 for connection in copies.values():
                                     connection.execute("ROLLBACK")
@@ -415,9 +421,16 @@ class MobileXingshiRestoreStager:
                                 # A changed or partially published pair keeps its durable intent.
                                 journal.abort_unpublished(expected_snapshot=owner._snapshot)
                             # Do not remove an intent or any preimage after publication.
-                            if not (directory / "restore-intent.json").exists():
+                            if not any(os.path.lexists(directory / name)
+                                       for name in ("restore-intent.json", "restore-intent.next")):
                                 for path in candidates.values():
                                     path.unlink(missing_ok=True)
+                                # The removal is optional and must not hide the
+                                # original outcome or remove unknown residue.
+                                try:
+                                    directory.rmdir()
+                                except OSError:
+                                    pass
             finally:
                 password = None
                 self._prepared = None

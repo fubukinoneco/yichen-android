@@ -932,20 +932,32 @@ class MobileSequenceManagedNodes:
             return {"activated": True, "revision": self.revision}
 
     def tool_binding_catalog(self):
-        self.refresh()
-        result = []
-        for item in (*self.owner_bindings.skills, *self.owner_bindings.mcps):
+        with self._lock:
+            self.refresh()
             try:
-                binding = self.resolve_tool_binding(item.spec.pin.interface_ref_id)
+                catalog, _, rows = self._live()
             except PermissionError:
-                continue
-            if binding is not None:
+                # A deferred publication must not disclose the retired head.
+                return []
+            entries = {entry.entry_ref: entry for entry in catalog.entries}
+            result = []
+            for item in (*self.owner_bindings.skills, *self.owner_bindings.mcps):
+                reference = item.spec.pin.interface_ref_id
+                try:
+                    binding, original, proof = self._approved_binding(reference)
+                    connection = binding.service.connection if isinstance(binding, TrustedMcpBinding) else None
+                    self._check_current_binding(reference, binding, original, proof,
+                        entries.get(original.entry_ref), rows.get(original.entry_ref), connection=connection)
+                except PermissionError:
+                    continue
+                binding = self._tool_binding_contract(binding, connection=connection)
                 result.append({"owner_ref": binding.owner_ref, "owner_version": binding.owner_version,
                     "input_schema": binding.input_schema, "output_schema": binding.output_schema,
                     "side_effect": binding.side_effect.value, "canonical_action_ref": binding.canonical_action_ref,
                     "access_profile": binding.access_profile.value, "description": binding.description,
                     "public_metadata": binding.public_metadata})
-        return result
+            self.host.governance.authorize(self.scope, action="mobile.sequence.managed.read")
+            return result
 
     def resolve_tool_binding(self, owner_ref):
         self.refresh()
@@ -953,9 +965,13 @@ class MobileSequenceManagedNodes:
         binding = self._binding_history.get(owner_ref)
         if binding is None:
             return None
-        card = binding.spec.card()
         connection = binding.service.connection if isinstance(binding, TrustedMcpBinding) else None
-        self._entry_live(owner_ref, connection=connection)
+        binding = self._entry_live(owner_ref, connection=connection)
+        return self._tool_binding_contract(binding, connection=connection)
+
+    def _tool_binding_contract(self, binding, *, connection):
+        card = binding.spec.card()
+        owner_ref = card.ref_id
         output_schema, owner_version = _copy(card.output_schema), card.version
         if isinstance(binding, TrustedMcpBinding):
             output_schema = {"type": "object", "properties": {
@@ -1044,12 +1060,15 @@ class MobileSequenceManagedNodes:
             owner_id=AUTHORITY, permission_scope=PERMISSION, timeout_seconds=timeout, max_result_bytes=max_result_bytes)
 
     def _live(self):
-        if self._closed or self.host.scope != self.scope or self.settings.frozen() != (self.catalog, self.revision, self.rows):
+        if self._closed or self.host.scope != self.scope:
+            raise PermissionError("mobile.sequence.managed.owner_or_configuration_revoked")
+        current = self.settings.frozen()
+        if current != (self.catalog, self.revision, self.rows):
             raise PermissionError("mobile.sequence.managed.owner_or_configuration_revoked")
         self.host.governance.authorize(self.scope, action="mobile.sequence.managed.read")
+        return current
 
-    def _entry_live(self, interface_ref, *, connection=None):
-        self._live()
+    def _approved_binding(self, interface_ref):
         proof = self._approved_versions.get(interface_ref)
         binding = self._binding_history.get(interface_ref)
         if proof is None or binding is None:
@@ -1057,10 +1076,11 @@ class MobileSequenceManagedNodes:
         original, original_row = proof
         if not _approved(original, original_row, self.host):
             raise PermissionError("mobile.sequence.managed.version_approval_revoked")
-        catalog, _, rows = self.settings.frozen()
-        current = next((item for item in catalog.entries if item.entry_ref == original.entry_ref), None)
-        if (current is None or not current.desired_enabled
-                or not _approved(current, rows.get(current.entry_ref), self.host)):
+        return binding, original, original_row
+
+    def _check_current_binding(self, interface_ref, binding, original, original_row,
+                               current, current_row, *, connection):
+        if current is None or not current.desired_enabled or not _approved(current, current_row, self.host):
             raise PermissionError("mobile.sequence.managed.source_disabled_or_approval_revoked")
         if isinstance(binding, TrustedSkillBinding):
             expected_ref = _skill_interface_ref(original.skill_ref, original.content_sha256, original_row["projection"],
@@ -1072,6 +1092,14 @@ class MobileSequenceManagedNodes:
                 raise PermissionError("mobile.sequence.skill.version_material_changed")
         elif connection is None or current != connection.entry or original != connection.entry:
             raise PermissionError("mobile.sequence.mcp.current_destination_changed")
+
+    def _entry_live(self, interface_ref, *, connection=None):
+        self._live()
+        binding, original, original_row = self._approved_binding(interface_ref)
+        catalog, _, rows = self.settings.frozen()
+        current = next((item for item in catalog.entries if item.entry_ref == original.entry_ref), None)
+        self._check_current_binding(interface_ref, binding, original, original_row,
+            current, rows.get(original.entry_ref), connection=connection)
         return binding
 
     def authorize(self, context, permission_scope):

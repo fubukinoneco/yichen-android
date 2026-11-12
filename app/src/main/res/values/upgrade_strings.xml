@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_upgrade_bridge_020_required">此安装尚未经过必经版本 0.2.0，已停止打开旧数据。请勿卸载或清除数据；若已误装更高版本，系统可能拒绝降级，请联系维护者获取保留数据的兼容恢复包。</string>
+</resources>

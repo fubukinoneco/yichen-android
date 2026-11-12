@@ -56,6 +56,8 @@ class XingshiBusinessStore(FormalBusinessMutations, FormalBusinessQueries):
         # Earlier experimental schemas conflated raw integrity and P0 hashes.
         # They are rejected rather than silently rewriting durable bindings.
         database.initialize_schema("xingshi.formal.business", 3, DDL)
+        from mobile_business_mutation_receipts import COMPONENT, DDL as RECEIPT_DDL, VERSION
+        database.initialize_schema(COMPONENT, VERSION, RECEIPT_DDL)
         from mobile_business_contract_migration import migrate_business_contract_rows
         with database.transaction() as connection:
             migrate_business_contract_rows(connection)

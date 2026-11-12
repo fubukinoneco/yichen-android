@@ -1,5 +1,9 @@
 package com.yichen.android.workspace.server
 
+import com.yichen.android.workspace.OnlineSessionListView
+import com.yichen.android.workspace.OnlineSessionTarget
+import com.yichen.android.workspace.onlineDirectoryRow
+
 import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
@@ -64,6 +68,14 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
     private val disconnect = icon(R.drawable.ic_ui_x, "断开连接") { owner.retire(); openLocal() }
     private val status = label("", 13)
     private val content = column()
+    private val onlineSessions = OnlineSessionListView(context, profile, { workspaceSource(owner.snapshot()) },
+        { "server\u0000${owner.snapshot().identity}\u0000${owner.snapshot().session?.source}" },
+        { render() }, owner::onlineSessions, owner::mutateSession, owner::selectOnlineSession)
+    private val onlineBack = icon(R.drawable.ic_ui_arrow_left, "返回") { handleBack() }
+    private val newSession = icon(R.drawable.ic_ui_plus, "新建会话") { onlineSessions.create() }
+    private val sessionMenu = ChatChrome.icon(context, profile, R.drawable.ic_ui_more_vertical, "会话操作").apply {
+        setOnClickListener { anchor -> owner.snapshot().selected?.session?.let { onlineSessions.showMenu(anchor, it) } }
+    }
     private val scroll = ScrollView(context).apply { isFillViewport = true; addView(content) }
     private val composer = input("消息", false, 4_000).apply {
         tag = "server:composer"
@@ -81,8 +93,8 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
     }.apply { tag = "server:stickers" }
     private val microphone = ChatChrome.unopenedMicrophone(context, profile, "server:microphone")
     private val attachments = icon(R.drawable.ic_ui_plus, "\u6dfb\u52a0\u6587\u4ef6") {
-        val captured = owner.fileScope()
-        if (captured != null) pickFiles?.invoke(owner::fileScope) {
+        val captured = owner.outgoingFileScope()
+        if (captured != null) pickFiles?.invoke(owner::outgoingFileScope) {
             val error = owner.addFiles(it, captured)
             composer.error = if (error == "server_member.source_changed") "工作区已变化，文件未加入待发送" else error?.let(::notice)
         }
@@ -99,6 +111,7 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
     private var rendering = false
     private var renderedContent = ""
     private var renderedDirectory = ""
+    private var contactIntent = 0L
     private var formScope = ""
     private var connectionForm: LinearLayout? = null
     private var invitationForm: LinearLayout? = null
@@ -125,6 +138,7 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
     private val unobserve: () -> Unit
     init {
         val header = ChatChrome.toolbar(context, profile)
+        header.addView(onlineBack, target())
         header.addView(icon(if (openDrawer == null) R.drawable.ic_ui_arrow_left else R.drawable.ic_ui_menu,
             if (openDrawer == null) "返回" else context.getString(R.string.ui_open_drawer)) {
             val open = openDrawer
@@ -146,6 +160,8 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         header.addView(icon(R.drawable.ic_ui_info, "会话成员") { membersRequested = true; owner.loadMembers() }.apply {
             tag = "server:members"
         }, target())
+        header.addView(newSession, target())
+        header.addView(sessionMenu, target())
         header.addView(icon(R.drawable.ic_ui_home, context.getString(R.string.ui_open_home)) { openHome() }.apply {
             tag = "server:home"
         }, target())
@@ -167,6 +183,7 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         unobserve = owner.observe { render() }
     }
     fun setVisible(value: Boolean) {
+        if (visible != value) contactIntent++
         visible = value; owner.visible(value)
         if (value) render() else {
             clearSecrets(); membersDialog?.dismiss(); membersDialog = null; membersRequested = false
@@ -175,22 +192,27 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         mediaContents.forEach { it.syncVisibility() }
     }
     fun applyAppearance(value: ChatAppearanceValues) { appearance = value; renderedContent = ""; render() }
-    fun showWorkspace() { joining = false; renderedContent = ""; render() }
+    fun showWorkspace() { contactIntent++; joining = false; renderedContent = ""; render() }
     fun showJoinForm() {
+        contactIntent++
         val value = owner.snapshot()
         invitationStage = value.session != null || (value.prepared == null && value.registration == null)
         joining = true; renderedContent = ""; render()
     }
     fun handleBack(): Boolean {
+        contactIntent++
         if (joining) {
             joining = false; renderedContent = ""; render(); openWorkspaces?.invoke(); return true
         }
-        if (owner.snapshot().selected == null) return false
+        if (owner.snapshot().selected == null) {
+            if (!onlineSessions.active()) return false
+            onlineSessions.reset(); renderedContent = ""; render(); return true
+        }
         membersRequested = false; membersDialog?.dismiss(); membersDialog = null
         owner.backToDirectory(); return true
     }
     fun release() {
-        released = true; visible = false; clearSecrets(); membersDialog?.dismiss(); workspaceMenu?.dismiss(); unobserve(); avatars.release()
+        released = true; visible = false; onlineSessions.release(); clearSecrets(); membersDialog?.dismiss(); workspaceMenu?.dismiss(); unobserve(); avatars.release()
         mediaContents.forEach { it.release() }; mediaContents.clear()
         messageRows.clear()
         directoryView.removeAllViews()
@@ -200,10 +222,15 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         if (!released) changed()
         if (!visible || released) return
         val value = owner.snapshot()
+        if (onlineSessions.title != null && !onlineSessions.active()) onlineSessions.reset()
+        val sessionDirectory = !joining && value.selected == null && onlineSessions.active()
         if (joining && !invitationStage && value.session != null) { joining = false; invitationStage = true }
         if (workspaceMenuSource != workspaceSource(value)) { workspaceMenu?.dismiss(); workspaceMenu = null }
         avatars.project("${value.identity}:${value.scopeEpoch}")
-        title.text = if (joining) "加入服务器" else value.selected?.title ?: value.session?.displayName ?: value.prepared?.displayName ?: value.cachedSourceLabel ?: "服务器工作区"
+        title.text = if (joining) "加入服务器" else value.selected?.title ?: onlineSessions.title ?: value.session?.displayName ?: value.prepared?.displayName ?: value.cachedSourceLabel ?: "服务器工作区"
+        onlineBack.visibility = if (onlineSessions.active()) View.VISIBLE else View.GONE
+        newSession.visibility = if (sessionDirectory) View.VISIBLE else View.GONE
+        sessionMenu.visibility = if (value.selected?.session?.let { it.rename || it.close } == true) View.VISIBLE else View.GONE
         val sourceName = if (joining && invitationStage) null else value.session?.displayName ?: value.prepared?.displayName ?: value.registration?.displayName ?: value.cachedSourceLabel
         source.text = sourceName?.let { "远端 · $it" } ?: ""
         source.visibility = if (sourceName == null) View.GONE else View.VISIBLE
@@ -230,8 +257,8 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         rendering = true
         if (composer.text.toString() != value.draft) { composer.setText(value.draft); composer.setSelection(composer.length()) }
         rendering = false
-        composer.isEnabled = !value.busy
-        attachments.isEnabled = !value.busy && value.session != null && value.selected != null && pickFiles != null
+        composer.isEnabled = !value.busy && owner.canCompose()
+        attachments.isEnabled = !value.busy && owner.outgoingFileScope() != null && pickFiles != null
         val filesKey = value.draftFiles?.json.orEmpty() + workspaceSource(value) + value.selected
         if (filesKey != renderedFiles) {
             composer.error = null
@@ -244,16 +271,18 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
                 fileDraft.addView(row)
             }
         }
-        fileDraft.visibility = if (!joining && value.session != null && value.selected != null && value.draftFiles != null) View.VISIBLE else View.GONE
+        fileDraft.visibility = if (!joining && owner.outgoingFileScope() != null && value.draftFiles != null) View.VISIBLE else View.GONE
         stickers.visibility = if (openStickers == null) View.GONE else View.VISIBLE
-        stickers.isEnabled = !value.busy && value.identity != null && value.session != null && value.selected != null
+        stickers.isEnabled = composer.isEnabled && value.identity != null && value.session != null && value.selected != null
         val unresolvedDraft = value.intents.any { it.target == value.selected?.target && it.body == value.draft &&
             it.state in setOf(ServerSendState.UNKNOWN, ServerSendState.ATTEMPTING) }
-        send.isEnabled = value.session != null && value.selected != null && !value.busy && (value.draft.isNotBlank() || value.draftFiles != null) && !unresolvedDraft
+        send.isEnabled = value.session != null && value.selected != null && composer.isEnabled && (value.draft.isNotBlank() || value.draftFiles != null) && !unresolvedDraft
+        val actorKinds = (value.members.map { it.memberId } + value.threads.mapNotNull { it.peerMemberId })
+            .distinct().map(owner::contactKind)
         val directoryKey = listOf(value.scopeEpoch, value.identity, value.session?.ownerHandle, value.session?.displayName,
             value.session?.memberDisplayName, value.members, value.guests, value.threads, value.selected,
             value.directoryNext, value.guestsNext, value.threadsNext, value.currentBusinessAccountId,
-            value.cachedSource, value.cachedThreads).hashCode().toString()
+            value.cachedSource, value.cachedThreads, actorKinds).hashCode().toString()
         if (directoryKey != renderedDirectory) {
             renderedDirectory = directoryKey
             directoryView.removeAllViews()
@@ -267,7 +296,8 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
             value.messages.map { owner.actorKind(it.authorMemberId) }, appearance).hashCode().toString() else listOf(value.scopeEpoch, value.session?.ownerHandle, value.prepared?.ownerHandle, value.registration,
             value.savedSources, value.members, value.guests, value.threads, value.selected, value.messages, value.intents,
             value.directoryNext, value.guestsNext, value.threadsNext, value.messagesNext, value.currentBusinessAccountId,
-            value.registrationSubmitted, value.cachedSourceLabel, value.cachedThreads, joining, invitationStage).hashCode().toString()
+            value.registrationSubmitted, value.cachedSourceLabel, value.cachedThreads, joining, invitationStage, sessionDirectory,
+            actorKinds).hashCode().toString()
         if (key != renderedContent) {
             renderedContent = key
             val oldScroll = scroll.scrollY
@@ -275,6 +305,10 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
             releaseMessageRows()
             content.removeAllViews()
             if (joining) renderConnection(value)
+            else if (sessionDirectory) {
+                (onlineSessions.view.parent as? ViewGroup)?.removeView(onlineSessions.view)
+                content.addView(onlineSessions.view)
+            }
             else if (value.session == null && value.cachedSourceLabel == null) {
                 content.addView(label("未连接服务器", 14))
                 content.addView(SettingsActionRow(context, profile).apply {
@@ -295,7 +329,7 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         if (membersRequested && !value.busy) renderMembers(value)
     }
     private fun stickerScope(): String? = owner.snapshot().takeIf {
-        visible && !released && view.isShown && it.identity != null && it.session != null && it.selected != null
+        visible && !released && view.isShown && it.identity != null && owner.canCompose()
     }?.let { "${it.identity}\u0000${it.scopeEpoch}\u0000${it.session?.ownerHandle}\u0000${it.selected?.target}" }
 
     private fun workspaceSource(value: ServerMemberSnapshot) =
@@ -400,22 +434,28 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         selfName?.let { target.addView(label(it, 16, true)) }
         value.currentBusinessAccountId?.let { target.addView(label("当前虚拟 ID · $it", 14).apply { setTextIsSelectable(true) }) }
         target.addView(conversation("公屏", R.drawable.ic_ui_message, value.selected?.target == ServerMessageTarget.PublicRoom) {
+            contactIntent++
+            onlineSessions.reset()
             owner.selectPublic()
         }.apply { tag = "$prefix:public" })
         target.addView(section("会话"))
         if (value.threads.isEmpty()) target.addView(label("暂无会话", 14))
-        value.threads.forEach { thread -> target.addView(conversation(thread.displayName + if (thread.unreadCount > 0) " · ${thread.unreadCount}" else "",
+        value.threads.filter(owner::canOpenThread)
+            .forEach { thread -> target.addView(conversation(thread.displayName + if (thread.unreadCount > 0) " · ${thread.unreadCount}" else "",
             if (thread.kind == ServerThreadKind.GROUP) R.drawable.ic_ui_layers else R.drawable.ic_ui_message,
-            value.selected?.threadId == thread.threadId) { owner.selectThread(thread.threadId) }.apply { tag = "$prefix:thread:${thread.threadId}" }) }
+            value.selected?.threadId == thread.threadId) {
+                contactIntent++
+                if (owner.canOpenThread(thread)) { onlineSessions.reset(); owner.selectThread(thread.threadId) }
+            }.apply { tag = "$prefix:thread:${thread.threadId}" }) }
         if (value.threadsNext != null) target.addView(command("更多会话", R.drawable.ic_ui_chevron_down) { owner.moreThreads() })
         target.addView(section("联系人"))
         value.members.filterNot { it.isSelf }.forEach { member ->
             val guest = value.guests.find { it.actorId == member.memberId }
-            val kind = owner.actorKind(member.memberId)
+            val kind = owner.contactKind(member.memberId)
             val name = member.displayName + when (kind) { ServerActorKind.AI -> " · 北辰"; ServerActorKind.UNKNOWN -> " · 参与者"; else -> "" }
             val action = conversation(name, if (kind == ServerActorKind.AI) R.drawable.ic_ui_sparkles else R.drawable.ic_ui_user,
                 value.selected?.target == ServerMessageTarget.DirectMember(member.memberId)) {
-                owner.selectMember(member.memberId)
+                openContact(member)
             }.apply { tag = "$prefix:contact:${member.memberId}"; isEnabled = !value.busy && guest?.enabled != false
                 if (guest?.enabled == false) tag = "server:disabled" }
             if (guest == null) target.addView(action) else target.addView(guestRow(guest, action, value.scopeEpoch))
@@ -425,9 +465,35 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
         if (unmatched.isNotEmpty()) {
             target.addView(section("可见北辰"))
             unmatched.forEach { actor -> target.addView(guestRow(actor,
-                label(actor.displayName + if (actor.enabled) "" else " · 已停用", 14), value.scopeEpoch)) }
+                if (actor.enabled) onlineDirectoryRow(context, profile, R.drawable.ic_ui_sparkles, actor.displayName, "北辰") {
+                    openOnlineTarget(actor.actorId, actor.displayName)
+                } else label(actor.displayName + " · 已停用", 14), value.scopeEpoch)) }
         }
         if (value.guestsNext != null) target.addView(command("更多北辰", R.drawable.ic_ui_chevron_down) { owner.moreGuests() })
+    }
+
+    private fun openContact(member: ServerConversationMember) {
+        val intent = ++contactIntent
+        val source = workspaceSource(owner.snapshot())
+        owner.resolveContactKind(member.memberId) { kind ->
+            if (released || !visible || intent != contactIntent || source != workspaceSource(owner.snapshot())) return@resolveContactKind
+            when (kind) {
+                ServerActorKind.AI -> openOnlineTarget(member.memberId, member.displayName)
+                ServerActorKind.HUMAN -> { onlineSessions.reset(); owner.selectMember(member.memberId) }
+                ServerActorKind.UNKNOWN -> Unit
+            }
+        }
+    }
+
+    private fun openOnlineTarget(memberId: String, name: String) {
+        val current = owner.snapshot()
+        if (current.session == null || current.busy || !owner.isAiTarget(memberId) ||
+            current.guests.any { it.actorId == memberId && !it.enabled }) return
+        contactIntent++
+        owner.backToDirectory()
+        onlineSessions.open(OnlineSessionTarget("member", memberId), name)
+        closeDrawer?.invoke()
+        renderedContent = ""; render()
     }
     private fun renderMessages(value: ServerMemberSnapshot) {
         val scope = "${value.identity}\u0000${value.scopeEpoch}\u0000${value.session?.ownerHandle}\u0000${value.cachedSource?.serverId}\u0000${value.cachedSource?.workspaceId}\u0000${value.selected?.target?.json()}"
@@ -577,6 +643,7 @@ internal class ServerMemberUi(private val context: Context, private val owner: S
     private fun gap(value: Int) = dp(profile.spacing(value))
     private fun notice(code: String, appearance: Boolean = false) = when {
         code == "server_member.busy" -> "当前操作尚未完成，文件未加入待发送，请稍后再试"
+        code == "server_member.actor_kind_unavailable" -> "\u6682\u65e0\u6cd5\u786e\u8ba4\u8054\u7cfb\u4eba\u7c7b\u578b\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"
         code == "conversation.target_offline" -> "\u5bf9\u65b9\u5317\u8fb0\u5df2\u79bb\u7ebf\uff0c\u5185\u5bb9\u5df2\u4fdd\u7559\uff0c\u672a\u52a0\u5165\u8865\u6295\u961f\u5217"
         code == "conversation.files_target_unsupported" -> "\u5f53\u524d\u5317\u8fb0\u79c1\u804a\u6682\u4e0d\u652f\u6301\u666e\u901a\u9644\u4ef6\uff0c\u5185\u5bb9\u5df2\u4fdd\u7559"
         code == "workspace.file_count_limit" -> "\u6bcf\u6761\u6d88\u606f\u6700\u591a 4 \u4e2a\u6587\u4ef6"

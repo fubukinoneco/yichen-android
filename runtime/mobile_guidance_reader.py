@@ -3,12 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import wraps
-import json
 import re
 
 from jsonschema import Draft202012Validator
 
-from core.beichen_hub.agent.messages import TOOL_RESULT_INLINE_MAX_BYTES
 from core.beichen_hub.capabilities import registry
 from core.beichen_hub.capabilities.provider import CapabilityRegistration
 from core.beichen_hub.contracts import (
@@ -21,9 +19,12 @@ from mobile_sequence_guidance import (
     COMPONENT_GUIDE_ID, PET_GUIDE_ID, PHONE_GUIDE_ID, SEQUENCE_GUIDE_ID,
     SPEECH_GUIDE_ID, XINGSHI_GUIDE_ID, standard_guidance_protocols,
 )
+from mobile_tool_result_budget import (
+    GUIDANCE_READER_ID as CAPABILITY_ID, GUIDANCE_RESULT_MAX_BYTES,
+    serialized_output_bytes,
+)
 
 
-CAPABILITY_ID = "beichen.sequence.read_guide"
 LLM_NAME = "beichen_sequence_read_guide"
 OWNED_GUIDE_IDS = frozenset({
     SEQUENCE_GUIDE_ID, XINGSHI_GUIDE_ID, PHONE_GUIDE_ID,
@@ -61,12 +62,6 @@ DEFINITION = CapabilityDefinition(
     exposure_mode=CapabilityExposureMode.DISCOVERABLE, foundational=True,
 )
 _PURPOSE = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*\Z")
-
-
-def serialized_output_bytes(value):
-    """Use the original harness's complete output envelope serialization."""
-    return len(json.dumps(value, ensure_ascii=False, sort_keys=True,
-        separators=(",", ":")).encode("utf-8"))
 
 
 def install_guidance_reader_metadata():
@@ -231,7 +226,7 @@ class MobileGuidanceReader:
             "breadcrumb": list(reversed(breadcrumbs)),
             "children": [item.card() for item in guide.sections if item.parent == selected.purpose],
             "required_sections": required, "body": selected.body, "read_only": True}
-        if serialized_output_bytes(result) > TOOL_RESULT_INLINE_MAX_BYTES:
+        if serialized_output_bytes(result) > GUIDANCE_RESULT_MAX_BYTES:
             raise HubRuntimeError("mobile.guidance.result_too_large",
                 "The complete requested guide section exceeds the model output budget; no body was truncated. "
                 "Read a narrower published purpose or report this guide's publication error.")

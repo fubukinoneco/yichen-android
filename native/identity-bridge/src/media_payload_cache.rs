@@ -196,23 +196,25 @@ fn cleanup_payload_stage(path:&Path)->Result<()> {
     }
     Ok(())
 }
-fn collect(root:&Path,registry:&mut Registry)->Result<()> {
+fn collect(root:&Path,registry:&mut Registry)->Result<bool> {
+    let mut changed=false;
     // Reuse the existing conversation attachment cache budget, never evict a live business lease.
     let mut cached=registry.entries.iter().filter(|(_,e)|!e.expired && !e.leases.is_empty() && e.leases.values().all(|l|l.state=="cached"))
         .map(|(p,e)|(e.sequence,p.clone(),e.size_bytes)).collect::<Vec<_>>();
     cached.sort();let mut count=cached.len();let mut bytes=cached.iter().map(|(_,_,size)|*size).sum::<u64>();
-    for (_,path,size) in cached {if count<=128 && bytes<=1024*1024*1024 {break;}registry.entries.get_mut(&path).ok_or(INVALID)?.leases.clear();count-=1;bytes=bytes.saturating_sub(size);}
+    for (_,path,size) in cached {if count<=128 && bytes<=1024*1024*1024 {break;}registry.entries.get_mut(&path).ok_or(INVALID)?.leases.clear();count-=1;bytes=bytes.saturating_sub(size);changed=true;}
     for (relative,entry) in &mut registry.entries {
         if entry.expired || !entry.leases.is_empty() {continue;}
         let path=owned_file(root,relative)?;
         if path.exists() {if !entry.sha256.is_empty() {verified(&path,entry)?;}fs::remove_file(&path).map_err(|_|INVALID)?;}
         if relative.starts_with("deliveries/") {cleanup_payload_stage(&path)?;}
         entry.expired=true;
+        changed=true;
     }
     let mut expired=registry.entries.iter().filter(|(_,e)|e.expired).map(|(p,e)|(e.sequence,p.clone())).collect::<Vec<_>>();
     expired.sort();let excess=expired.len().saturating_sub(MAX_TOMBSTONES);
     for (_,path) in expired.into_iter().take(excess) {registry.entries.remove(&path);}
-    Ok(())
+    Ok(changed || excess!=0)
 }
 pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
     static GATE:OnceLock<Mutex<()>>=OnceLock::new();
@@ -226,10 +228,12 @@ pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
     if fs::symlink_metadata(&state).is_ok_and(|m|!m.is_file() || m.file_type().is_symlink()) {return Err(INVALID.into());}
     let mut registry=match fs::read(&state) {Ok(bytes) if bytes.len()<=8*1024*1024=>serde_json::from_slice::<Registry>(&bytes).map_err(|_|INVALID)?,Ok(_)=>return Err(INVALID.into()),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Registry {version:1,..Registry::default()},Err(_)=>return Err(INVALID.into())};
     if registry.version!=1 || registry.entries.len()>MAX_RECORDS || registry.entries.iter().any(|(p,e)|!valid_path(p) || !(hex(&e.sha256,64) || e.sha256.is_empty() && (e.expired || e.leases.values().all(|l|l.state=="writing"))) || e.size_bytes>1024*1024*1024) {return Err(INVALID.into());}
+    let mut dirty=!matches!(&command,Command::Inspect {..}|Command::Owners {..});
     // A writing lease cannot have escaped to a business caller. Handoff leases are never guessed away.
     let mut processes=BTreeMap::new();
     for (relative,entry) in &mut registry.entries {
         let mut orphaned=false;
+        let count=entry.leases.len();
         entry.leases.retain(|id,l| {
             let live=*processes.entry(l.process.clone()).or_insert_with(||alive(&l.process));
             if !live && l.state=="cached" {return false;}
@@ -237,6 +241,7 @@ pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
             let abandoned=!live && l.coordination.is_none() && !speech_writer && (l.state=="writing" || id.starts_with("draft:") || id.starts_with("prepared:"));
             orphaned|=abandoned;!abandoned
         });
+        dirty|=count!=entry.leases.len();
         if orphaned && !entry.leases.values().any(|l|l.state=="writing") {
             let path=owned_file(root,relative)?;
             if relative.starts_with("deliveries/") {cleanup_payload_stage(&path)?;}
@@ -390,22 +395,34 @@ pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
         },
         Command::Owners {after,limit}=>{
             if limit==0 || limit>128 {return Err(INVALID.into());}
-            let ids=registry.entries.values().flat_map(|e|e.leases.keys().cloned()).collect::<BTreeSet<_>>();
-            let ids=ids.into_iter().filter(|id|after.as_ref().is_none_or(|a|id>a)).take(limit as usize+1).collect::<Vec<_>>();
-            let more=ids.len()>limit as usize;let mut owners=Vec::new();
-            for id in ids.iter().take(limit as usize) {if let Some(value)=registry.entries.values().find_map(|e|e.leases.get(id)) {
-                let paths=registry.entries.iter().filter(|(_,e)|e.leases.contains_key(id)).map(|(path,e)|json!({"path":path,"sha256":e.sha256,"size_bytes":e.size_bytes})).collect::<Vec<_>>();
-                owners.push(json!({"lease":id,"scope":value.scope,"state":value.state,"paths":paths,"coordination":value.coordination}));
-            }}
-            json!({"owners":owners,"next":if more {ids.get(limit as usize-1)} else {None}})
+            let limit=limit as usize;
+            let ids=registry.entries.values().flat_map(|e|e.leases.keys().map(String::as_str))
+                .filter(|&id|after.as_deref().is_none_or(|a|id>a)).collect::<BTreeSet<_>>();
+            let ids=ids.into_iter().take(limit+1).collect::<Vec<_>>();
+            let next=(ids.len()>limit).then(||ids[limit-1]);
+            // Preserve lexical lease and path order. Collect paths only for
+            // the selected page, without rescanning all entries for each ID.
+            let mut page=ids.iter().take(limit).map(|&id|(id,Vec::new())).collect::<BTreeMap<_,_>>();
+            for (path,entry) in &registry.entries {
+                for (id,lease) in &entry.leases {
+                    if let Some(items)=page.get_mut(id.as_str()) {items.push((path,entry,lease));}
+                }
+            }
+            let owners=page.into_iter().filter_map(|(id,items)| {
+                let (_,_,value)=*items.first()?;
+                let paths=items.into_iter().map(|(path,e,_)|json!({"path":path,"sha256":e.sha256,"size_bytes":e.size_bytes})).collect::<Vec<_>>();
+                Some(json!({"lease":id,"scope":value.scope,"state":value.state,"paths":paths,"coordination":value.coordination}))
+            }).collect::<Vec<_>>();
+            json!({"owners":owners,"next":next})
         },
     };
-    collect(root,&mut registry)?;
+    dirty|=collect(root,&mut registry)?;
     if let Some(path)=inspected {
         let known=registry.entries.contains_key(&path);let available=owned_file(root,&path)?.is_file();
         result=json!({"known":known,"available":available,"expired":known && !available});
     }
-    save(&directory,&registry)?;Ok(result)
+    if dirty {save(&directory,&registry)?;}
+    Ok(result)
 }
 
 pub(crate) fn expired(root:&Path,path:&Path)->bool {
@@ -460,7 +477,33 @@ mod tests {
         let availability=request(&root,Command::Inspect {path:paths[0].clone()}).unwrap();
         assert_eq!(availability["available"],false);assert_eq!(availability["expired"],true);
         assert!(!root.join(&paths[0]).exists());assert!(root.join(&paths[1]).exists());assert!(!root.join(&paths[2]).exists());
+        let stored:Registry=serde_json::from_slice(&fs::read(directory.join("state.json")).unwrap()).unwrap();
+        assert!(stored.entries[&paths[0]].expired && stored.entries[&paths[2]].expired);
+        assert!(stored.entries[&paths[1]].leases.contains_key("handoff:1"));
         assert!(expired(&root,&root.join(&paths[0])));fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn read_only_empty_registry_and_paged_shared_owners_keep_original_contract() {
+        let root=std::env::temp_dir().join(format!("payload-page-{}",yichen_interconnect::client::random_hex::<16>().unwrap()));
+        let owners=|after:Option<&str>|request(&root,Command::Owners {after:after.map(str::to_owned),limit:1}).unwrap();
+        assert_eq!(owners(None),json!({"owners":[],"next":null}));
+        assert!(!root.join(".payload-cache-v1/state.json").exists());
+        fs::create_dir_all(root.join("uploads")).unwrap();
+        let paths=(0..4).map(|i|format!("uploads/{i:032x}.bin")).collect::<Vec<_>>();
+        for (path,lease,scope) in [(3,"run:z","scope:z"),(2,"run:shared","scope:later"),
+                (1,"run:shared","scope:first"),(0,"run:a","scope:a")] {
+            request(&root,Command::Reserve {path:paths[path].clone(),lease:lease.into(),scope:scope.into(),
+                sha256:None,size_bytes:None}).unwrap();
+        }
+        assert_eq!(owners(None)["next"],"run:a");
+        let page=owners(Some("run:a"));
+        assert_eq!(page["next"],"run:shared");
+        assert_eq!(page["owners"][0]["scope"],"scope:first");
+        assert_eq!(page["owners"][0]["paths"][0]["path"],paths[1]);
+        assert_eq!(page["owners"][0]["paths"][1]["path"],paths[2]);
+        let last=owners(Some("run:shared"));
+        assert_eq!(last["owners"][0]["lease"],"run:z");assert_eq!(last["next"],Value::Null);
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn cache_budget_never_evicts_a_shared_protected_reference() {

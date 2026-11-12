@@ -55,14 +55,20 @@ def _duplicate_free_pairs(pairs):
     return value
 
 
-def _read_marker(marker):
+def _marker_bytes(initialized):
+    return json.dumps({"version": 1, "initialized": sorted(initialized)},
+        ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def _read_marker(marker, *, staged=False):
     info = _regular(marker, missing_allowed=True)
     if info is None:
         return frozenset()
     if info.st_size > 4096:
         _reject("marker_invalid")
     try:
-        value = json.loads(marker.read_bytes(), object_pairs_hook=_duplicate_free_pairs)
+        encoded = marker.read_bytes()
+        value = json.loads(encoded, object_pairs_hook=_duplicate_free_pairs)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         _reject("marker_invalid")
     if (type(value) is not dict or set(value) != {"version", "initialized"}
@@ -71,7 +77,10 @@ def _read_marker(marker):
             or any(type(item) is not str or item not in _FILES for item in value["initialized"])
             or len(value["initialized"]) != len(set(value["initialized"]))):
         _reject("marker_invalid")
-    return frozenset(value["initialized"])
+    initialized = frozenset(value["initialized"])
+    if staged and (info.st_nlink != 1 or encoded != _marker_bytes(initialized)):
+        _reject("marker_invalid")
+    return initialized
 
 
 def _check_parents(root, path):
@@ -82,14 +91,10 @@ def _check_parents(root, path):
             _reject("state_file_invalid")
 
 
-def preflight(root: Path, kind: str) -> None:
-    """Reject known missing data before an original store can initialize defaults."""
-    root, marker, pending, path = _paths(root, kind)
-    if os.path.lexists(pending):
-        _reject("marker_write_unknown")
-    initialized = _read_marker(marker)
+def _check_file(root, kind, *, missing_allowed):
+    path = root / _FILES[kind]
     _check_parents(root, path)
-    info = _regular(path, missing_allowed=kind not in initialized)
+    info = _regular(path, missing_allowed=missing_allowed)
     if kind in {"formal", "notebook"} and info is not None:
         try:
             with path.open("rb") as stream:
@@ -99,6 +104,29 @@ def preflight(root: Path, kind: str) -> None:
         # SQLite otherwise treats an existing empty file as a new database.
         if info.st_size < 100 or header != b"SQLite format 3\x00":
             _reject(kind + "_file_invalid")
+
+
+def _retained_state(root, kind):
+    root, marker, pending, path = _paths(root, kind)
+    initialized = _read_marker(marker)
+    following = None
+    if os.path.lexists(pending):
+        try:
+            following = _read_marker(pending, staged=True)
+            if not initialized < following or len(following - initialized) != 1:
+                _reject("marker_write_unknown")
+            for protected in following:
+                _check_file(root, protected, missing_allowed=False)
+        except MobileUserDataRetentionError:
+            _reject("marker_write_unknown")
+    if following is None or kind not in following:
+        _check_file(root, kind, missing_allowed=kind not in initialized)
+    return marker, pending, path, initialized, following
+
+
+def preflight(root: Path, kind: str) -> None:
+    """Reject known missing data before an original store can initialize defaults."""
+    _retained_state(root, kind)
 
 
 def retained_xingshi_config(root: Path):
@@ -122,21 +150,23 @@ def retained_xingshi_config(root: Path):
 
 def confirm_initialized(root: Path, kind: str) -> None:
     """Call only after the original store has successfully validated its state."""
-    preflight(root, kind)
-    root, marker, pending, path = _paths(root, kind)
-    _regular(path)
-    initialized = _read_marker(marker)
+    marker, pending, path, initialized, following = _retained_state(root, kind)
     if kind in initialized:
         return
     try:
-        # An unfinished publication is retained, never replayed as a new first run.
-        with pending.open("xb") as stream:
-            initialized = _read_marker(marker) | {kind}
-            payload = json.dumps({"version": 1, "initialized": sorted(initialized)},
-                ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
-            stream.write(payload)
-            stream.flush()
-            os.fsync(stream.fileno())
+        if following is not None:
+            # Preflight protects the additional file without publishing. Only
+            # the original owner of that file can confirm a successful reopen.
+            if following != initialized | {kind}:
+                _reject("marker_write_unknown")
+            initialized = following
+        else:
+            _regular(path)
+            with pending.open("xb") as stream:
+                initialized = _read_marker(marker) | {kind}
+                stream.write(_marker_bytes(initialized))
+                stream.flush()
+                os.fsync(stream.fileno())
         os.replace(pending, marker)
         if _read_marker(marker) != initialized:
             _reject("marker_write_unknown")

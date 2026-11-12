@@ -58,6 +58,8 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     private val groupsSeen = mutableSetOf<String>()
     private var localParticipant: WorkspaceParticipantRef? = null
     private var selectedConversation: String? = null
+    private var selectedSession: OnlineSession? = null
+    private val onlineSelection = java.util.concurrent.atomic.AtomicLong()
     private var directoryNext: String? = null
     private var directoryRevision: String? = null
     private var directoryComplete = false
@@ -106,9 +108,11 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     }
     fun mediaAvailable(messageId: String, partId: String, complete: (Result<Boolean>) -> Unit) {
         val identity = auth; val shown = snapshot()
+        fun current() = snapshot().let { auth == identity && it.scopeEpoch == shown.scopeEpoch &&
+            it.selectedPeerId == shown.selectedPeerId && it.selectedConversationId == shown.selectedConversationId }
         worker.execute {
             val result = runCatching {
-                check(auth == identity && snapshot().selectedConversationId == shown.selectedConversationId)
+                check(current())
                 val message = shown.messages.singleOrNull { it.id == messageId } ?: error("workspace.media_source_invalid")
                 val ref = if (partId.startsWith("file:")) message.files?.attachments?.singleOrNull {
                     it.getJSONObject("file_ref").optString("file_id") == partId.removePrefix("file:")
@@ -118,7 +122,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                 val peer = shown.peers.single { it.id == shown.selectedPeerId }
                 RemoteMediaPayloadCache.available(payloadPort(requireNotNull(identity)), RemoteMediaPayloadCache.receivedPath("personal", peer.workspaceId, ref))
             }
-            main.post { complete(if (auth == identity && snapshot().selectedConversationId == shown.selectedConversationId) result else Result.failure(WorkspaceException("workspace.scope_changed"))) }
+            main.post { complete(if (current()) result else Result.failure(WorkspaceException("workspace.scope_changed"))) }
         }
     }
 
@@ -139,12 +143,18 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
 
     fun loadMedia(messageId: String, partId: String, complete: (Result<File>) -> Unit) {
         val ticket = fence()
-        if (ticket == null) { main.post { complete(Result.failure(WorkspaceException("workspace.session_required"))) }; return }
+        val shown = snapshot()
+        val conversation = shown.selectedConversationId
+        if (ticket == null || conversation == null || shown.scopeEpoch != ticket.epoch || shown.selectedPeerId != ticket.peerId) {
+            main.post { complete(Result.failure(WorkspaceException("workspace.session_required"))) }; return
+        }
+        fun current() = snapshot().let {
+            accepts(ticket) && it.selectedPeerId == ticket.peerId && it.selectedConversationId == conversation
+        }
         worker.execute {
-            val conversation = selectedConversation
             val result = runCatching {
-                check(accepts(ticket))
-                val message = histories[conversation]?.messages?.singleOrNull { it.id == messageId }
+                if (!current()) throw WorkspaceException("workspace.scope_changed")
+                val message = histories[conversation]?.messages?.singleOrNull { it.id == messageId && it.conversationId == conversation }
                     ?: throw WorkspaceException("workspace.media_source_invalid")
                 val peer = preferences.peers.singleOrNull { it.id == ticket.peerId } ?: throw WorkspaceException("workspace.scope_changed")
                 val link = connect(ticket, peer)
@@ -154,12 +164,12 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                         if (!link.filesSupported(peer.json())) throw WorkspaceException("workspace.file_publication_unsupported")
                     } else if (!link.contentSupported(peer.json())) throw WorkspaceException("workspace.media_publication_unsupported")
                     WorkspaceMediaTransfer.download(link, peer.json(), runtime, message, partId).also {
-                        check(accepts(ticket) && selectedConversation == conversation)
+                        if (!current()) throw WorkspaceException("workspace.scope_changed")
                     }
                 } finally { link.releaseSocket() }
             }
             main.post {
-                if (accepts(ticket) && selectedConversation == conversation) complete(result)
+                if (current()) complete(result)
                 else complete(Result.failure(WorkspaceException("workspace.scope_changed")))
             }
         }
@@ -192,7 +202,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             stateAuth = next
             activationAttempts.clear()
             connectionRetries.clear()
-            preferences = WorkspaceStore.Preferences(); contacts = emptyList(); cachedConversations = emptyList(); selectedConversation = null
+            preferences = WorkspaceStore.Preferences(); contacts = emptyList(); cachedConversations = emptyList(); selectedConversation = null; selectedSession = null
             resetGroups()
             directoryNext = null; directoryRevision = null; directoryComplete = false; directorySeen.clear()
             histories.clear(); profileAvatars.clear(); sourcePresence.clear(); receiptScanOffset = 0
@@ -255,7 +265,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             val changedSelection = preferences.selected != peerId
             preferences = preferences.copy(selected = peerId, receive = peerId)
             if (changedPeer) {
-                contacts = emptyList(); cachedConversations = emptyList(); selectedConversation = null; histories.clear(); profileAvatars.clear(); sourcePresence.clear()
+                contacts = emptyList(); cachedConversations = emptyList(); selectedConversation = null; selectedSession = null; histories.clear(); profileAvatars.clear(); sourcePresence.clear()
                 resetGroups()
                 publishedLocalProfileRevision = null; receiptScanOffset = 0; directoryNext = null
                 directoryRevision = null; directoryComplete = false; directorySeen.clear()
@@ -375,10 +385,95 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         if (contacts.none { it.conversationId == conversationId } && groups.none { it.conversationId == conversationId } &&
             cachedConversations.none { it.conversationId == conversationId }) return@execute
         val cachedOnly = contacts.none { it.conversationId == conversationId } && groups.none { it.conversationId == conversationId }
-        flushDraft(identity); selectedConversation = conversationId; restoreDraft(identity)
+        flushDraft(identity); selectedSession = null; selectedConversation = conversationId; restoreDraft(identity)
         if (histories[conversationId]?.browsingOlder == true) histories.remove(conversationId)
         restoreHistory(identity, conversationId)
         markActive(); publish(); if (!cachedOnly) pulse()
+    }
+
+    fun onlineSessions(target: OnlineSessionTarget, cursor: String?, complete: (Result<OnlineSessionPage>) -> Unit) {
+        val request = OnlineSessionProtocol.list(cursor)
+        sessionCall(target, "session_list", request) { result, peer ->
+            OnlineSessionProtocol.page(request, result, "personal", peer.workspaceId)
+        }.invoke(complete)
+    }
+
+    fun mutateSession(mutation: OnlineSessionMutation, complete: (Result<OnlineSession>) -> Unit) {
+        val request = mutation.request()
+        sessionCall(mutation.target, mutation.operation, request) { result, peer ->
+            val session = OnlineSessionProtocol.receipt(mutation.operation, request, result, "personal", peer.workspaceId)
+            if (session.target != mutation.target) throw WorkspaceException("workspace.source_mismatch", true)
+            if (selectedSession?.let { it.ref == session.ref &&
+                    (it.revision < session.revision || it.revision == session.revision && session.state == "closed") } == true) {
+                if (session.state == "closed") {
+                    auth?.let(::flushDraft)
+                    selectedSession = null; selectedConversation = null; draft = ""; draftFiles = null
+                } else selectedSession = session
+                publish()
+            }
+            session
+        }.invoke(complete)
+    }
+
+    private fun <T> sessionCall(target: OnlineSessionTarget, operation: String, request: JSONObject,
+        parse: (JSONObject, WorkspacePeer) -> T): ((Result<T>) -> Unit) -> Unit = { complete ->
+        val ticket = fence()
+        val peer = snapshot().peers.find { it.id == ticket?.peerId && it.id == snapshot().selectedPeerId }
+        if (ticket == null || peer == null) complete(Result.failure(WorkspaceException("workspace.source_mismatch")))
+        else worker.execute {
+            var dispatched = false
+            val result = runCatching {
+                if (!accepts(ticket) || preferences.selected != peer.id ||
+                    contacts.none { !it.public && target == OnlineSessionTarget("actor", it.actorId.orEmpty()) }) {
+                    throw WorkspaceException("workspace.source_mismatch")
+                }
+                val link = connect(ticket, peer)
+                check(accepts(ticket))
+                if (activationAttempts.settlementOnly(WorkspaceActivationAttempts.Source.from(ticket.auth, peer),
+                        requestedClientVersion, link.clientVersion)) throw WorkspaceException("workspace.activation_pending")
+                dispatched = true
+                val result = link.call(peer.json(), operation, request)
+                if (!accepts(ticket)) throw WorkspaceException("workspace.source_mismatch", operation in OnlineSessionProtocol.mutations)
+                parse(result, peer)
+            }.recoverCatching { failure ->
+                if (failure is WorkspaceException) throw failure
+                throw WorkspaceException("workspace.protocol_invalid", dispatched && operation in OnlineSessionProtocol.mutations, failure)
+            }
+            main.post {
+                if (accepts(ticket)) complete(result)
+                else complete(Result.failure(WorkspaceException("workspace.source_mismatch",
+                    dispatched && operation in OnlineSessionProtocol.mutations)))
+            }
+        }
+    }
+
+    fun selectOnlineSession(session: OnlineSession) {
+        val ticket = fence() ?: return
+        val selection = onlineSelection.incrementAndGet()
+        worker.execute {
+            val peer = preferences.peers.find { it.id == ticket.peerId } ?: return@execute
+            if (selection != onlineSelection.get() || !accepts(ticket) || preferences.selected != peer.id || session.ref.authority != "personal" ||
+                peer.workspaceId != session.ref.workspace || session.state != "open" ||
+                contacts.none { !it.public && session.target == OnlineSessionTarget("actor", it.actorId.orEmpty()) }) return@execute
+            flushDraft(ticket.auth)
+            selectedSession = session
+            selectedConversation = session.ref.id
+            restoreDraft(ticket.auth)
+            if (histories[session.ref.id]?.browsingOlder == true) histories.remove(session.ref.id)
+            restoreHistory(ticket.auth, session.ref.id)
+            markActive(); publish(); pulse()
+        }
+    }
+
+    fun leaveOnlineSession() {
+        val ticket = fence() ?: return
+        onlineSelection.incrementAndGet()
+        worker.execute {
+            if (!accepts(ticket) || selectedSession == null) return@execute
+            flushDraft(ticket.auth)
+            selectedSession = null; selectedConversation = null; draft = ""; draftFiles = null
+            publish()
+        }
     }
 
     fun setDraft(body: String) {
@@ -399,18 +494,18 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         val shown = snapshot(); val identity = auth
         val peer = shown.peers.find { it.id == shown.selectedPeerId }
         val conversation = shown.selectedConversationId
-        if (identity == null || peer == null || conversation == null || shown.selectedCachedConversation != null) {
+        if (identity == null || peer == null || conversation == null || !shown.canSend) {
             main.post { complete(false, "workspace.conversation_unavailable") }; return
         }
         worker.execute {
             var accepted = false
             val error = runCatching {
-                check(auth == identity && preferences.selected == peer.id && selectedConversation == conversation)
+                check(auth == identity && epoch == shown.scopeEpoch && preferences.selected == peer.id && selectedConversation == conversation && selectedSession?.send != false)
                 val version = transport?.clientVersion ?: WorkspaceProtocol.CLIENT_VERSION
                 val profileRequest = JSONObject()
                 if (version != WorkspaceProtocol.CLIENT_VERSION) profileRequest.put("client_version", version)
                 val profile = runtimePort?.invoke("human_profile", profileRequest) ?: error("workspace.identity_unavailable")
-                check(auth == identity && preferences.selected == peer.id && selectedConversation == conversation)
+                check(auth == identity && epoch == shown.scopeEpoch && preferences.selected == peer.id && selectedConversation == conversation && selectedSession?.send != false)
                 val author = WorkspaceAuthor.from(profile)
                 require(author.kind == "human")
                 author.avatar?.let(WorkspaceAvatarCache::rasterBytes)
@@ -456,25 +551,23 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         flushDraft(identity); publish()
         if (removed) RemoteMediaPayloadCache.removeDraft(payloadPort(identity), fileId)
     }
-    fun fileScope(value: WorkspaceSnapshot = snapshot()): String? = value.takeIf {
-        it.identity != null && it.selectedPeerId != null && it.selectedConversationId != null && it.selectedCachedConversation == null
-    }?.let { "${it.identity}\u0000${it.selectedPeerId}\u0000${it.scopeEpoch}\u0000${it.selectedConversationId}" }
+    fun fileScope(value: WorkspaceSnapshot = snapshot()): String? = value.outgoingFileScope
 
     fun sendSticker(prepared: WorkspacePreparedMedia, complete: (Boolean, String?) -> Unit = { _, _ -> }) {
         val shown = snapshot(); val identity = auth
         val peer = shown.peers.find { it.id == shown.selectedPeerId }
         val conversation = shown.selectedConversationId
-        if (identity == null || peer == null || conversation == null || shown.selectedCachedConversation != null) {
+        if (identity == null || peer == null || conversation == null || !shown.canSend) {
             main.post { complete(false, "workspace.conversation_unavailable") }; return
         }
         val scopeEpoch = shown.scopeEpoch
         worker.execute {
             var confirmed = false
             val error = runCatching {
-                check(auth == identity && epoch == scopeEpoch && preferences.selected == peer.id && selectedConversation == conversation)
+                check(auth == identity && epoch == scopeEpoch && preferences.selected == peer.id && selectedConversation == conversation && selectedSession?.send != false)
                 val profile = runtimePort?.invoke("human_profile", JSONObject().put("client_version", WorkspaceOriginProtocol.CLIENT_VERSION))
                     ?: error("workspace.identity_unavailable")
-                check(auth == identity && epoch == scopeEpoch && preferences.selected == peer.id && selectedConversation == conversation)
+                check(auth == identity && epoch == scopeEpoch && preferences.selected == peer.id && selectedConversation == conversation && selectedSession?.send != false)
                 val author = WorkspaceAuthor.from(profile)
                 val content = WorkspaceHumanContent.build("", listOf(prepared))
                 val row = store.pending(identity.partition).lastOrNull {
@@ -1091,7 +1184,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             newRevision || more -> nextCursor
             else -> directoryNext ?: nextCursor
         }
-        if (selectedConversation !in contacts.map { it.conversationId } && selectedConversation !in groups.map { it.conversationId }) {
+        if (selectedSession == null && selectedConversation !in contacts.map { it.conversationId } && selectedConversation !in groups.map { it.conversationId }) {
             flushDraft(ticket.auth); selectedConversation = publicId
         }
         saveDirectory(ticket.auth, peer)
@@ -1147,7 +1240,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             changed || more -> next
             else -> groupsNext ?: next
         }
-        if (selectedConversation !in contacts.map { it.conversationId } && selectedConversation !in groups.map { it.conversationId }) {
+        if (selectedSession == null && selectedConversation !in contacts.map { it.conversationId } && selectedConversation !in groups.map { it.conversationId }) {
             flushDraft(ticket.auth); selectedConversation = contacts.find { it.public }?.conversationId; restoreDraft(ticket.auth)
         }
         saveDirectory(ticket.auth, peer)
@@ -1360,10 +1453,14 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         if (stateAuth != identity) return
         val selected = preferences.selected.takeIf { identity != null }
         val projectedContacts = contacts.map { it.copy(avatar = profileAvatars[profileKey(it)]) }
-        val contact = projectedContacts.find { it.conversationId == selectedConversation }.takeIf { selected != null }
+        val session = selectedSession.takeIf { selected != null }
+        val contact = projectedContacts.find { contact ->
+            if (session == null) contact.conversationId == selectedConversation
+            else !contact.public && session.target == OnlineSessionTarget("actor", contact.actorId.orEmpty())
+        }.takeIf { selected != null }
         val group = groups.find { it.conversationId == selectedConversation }.takeIf { selected != null }
-        val cached = cachedConversations.find { it.conversationId == selectedConversation }.takeIf { selected != null && group == null && contact == null }
-        val conversation = group?.conversationId ?: contact?.conversationId ?: cached?.conversationId
+        val cached = cachedConversations.find { it.conversationId == selectedConversation }.takeIf { selected != null && group == null && contact == null && session == null }
+        val conversation = session?.ref?.id ?: group?.conversationId ?: contact?.conversationId ?: cached?.conversationId
         val queue = if (identity == null) emptyList() else runCatching { store.pending(identity.partition) }
             .getOrElse { notice = "workspace.storage_unavailable"; emptyList() }
         val pending = queue.filter { it.peerId == selected && it.conversationId == conversation }
@@ -1383,7 +1480,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             presence.online(SystemClock.elapsedRealtime()), presence.deadline(), projectedContacts, contact,
             messages, pending.filter { it.state != WorkspacePublication.CONFIRMED }, draft, busy, notice,
             histories[conversation]?.next != null, directoryNext != null, epoch, groups, group, groupsNext != null,
-            pendingGroups.filter { it.peerId == selected && it.state != WorkspacePublication.CONFIRMED }, localParticipant, draftFiles, cachedConversations, cached)
+            pendingGroups.filter { it.peerId == selected && it.state != WorkspacePublication.CONFIRMED }, localParticipant, draftFiles, cachedConversations, cached, session)
         if (identity != null) viewSelection = ViewSelection(identity, selected)
         notifyChanged()
     }

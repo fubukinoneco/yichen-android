@@ -134,7 +134,7 @@ class _MobileStaticTarget(original._PersonaStaticTarget):
 
 
 class MobilePersonaContentOwner(original.ContentApplyOwner):
-    def __init__(self, repository, app):
+    def __init__(self, repository, app, *, reconcile_self=None):
         with repository.identity.authenticated_operation(repository._scope):
             if app.project_root.resolve() != repository.database.path.parent.resolve():
                 raise MobileIdentityError("beichen.governance.content_owner_binding_mismatch")
@@ -142,6 +142,11 @@ class MobilePersonaContentOwner(original.ContentApplyOwner):
             super().__init__(candidate_root=original.default_governance_candidate_root(app.project_root),
                 persona_store=app.persona_store, switch_barrier=barrier)
         self._mobile_barrier = barrier
+        self._reconcile_self = reconcile_self
+
+    def reconcile_applied_appearance(self):
+        if self._reconcile_self is not None:
+            self._reconcile_self(self._mobile_barrier.app)
 
     def _context(self):
         return {"android_global_scope": self._mobile_barrier.scope_key}
@@ -211,8 +216,8 @@ class MobilePersonaContentOwner(original.ContentApplyOwner):
                 "expected_base_revision": revision}
 
 
-def bind_content_owner(repository, app):
-    owner = MobilePersonaContentOwner(repository, app)
+def bind_content_owner(repository, app, *, reconcile_self=None):
+    owner = MobilePersonaContentOwner(repository, app, reconcile_self=reconcile_self)
     repository.bind_content_owner(owner, app)
     return owner
 

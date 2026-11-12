@@ -162,7 +162,6 @@ class MobileBeichenOwner:
         self.formal_manual = None
         self.formal_notices = None
         self._automatic_alarm_lock = threading.RLock()
-        self._automatic_tick_scope = threading.local()
         self._scheduled_alarm_millis = None
         self._automatic_activity_error = None
         self._automatic_notice_error = None
@@ -852,12 +851,16 @@ class MobileBeichenOwner:
                     self.automatic_tasks.signal()
                     self._publish_automatic_activity()
         runner_type, runtime_type = AgentRunner, BeichenHubRuntime
+        processor_type = CommandRoutingProcessor
         runtime_options = {}
         if self.formal_host is not None:
             from mobile_formal_scheduling import (mobile_formal_session_repository,
                 MobileFormalAgentRunner, MobileFormalBeichenRuntime)
+            from mobile_self_echo import MobileCommandRoutingProcessor, install_self_prompt_context
             app.runtime_state.agent_sessions = mobile_formal_session_repository(app.runtime_state.agent_sessions)
             runner_type, runtime_type = MobileFormalAgentRunner, MobileFormalBeichenRuntime
+            processor_type = MobileCommandRoutingProcessor
+            install_self_prompt_context(app.prompt_manager)
             runtime_options["formal_host"] = self.formal_host
             runtime_options["scheduled_response_router"] = self.native_outbound
             runtime_options["workspace_output_ready"] = self._publish_workspace_output_ready
@@ -889,7 +892,7 @@ class MobileBeichenOwner:
             install_phone_attachment_replay(app.agent_runner, device_provider)
         if self.meme_integration is not None:
             self.meme_integration.install(app.agent_runner)
-        app.processor = CommandRoutingProcessor(
+        app.processor = processor_type(
             delegate=app.agent_runner, prompt_manager=app.prompt_manager,
             prompt_inspection=app.prompt_inspection,
         )
@@ -956,7 +959,9 @@ class MobileBeichenOwner:
                 from mobile_persona import bind_content_owner
                 self.governance_repository = MobileGovernanceRepository(
                     self.formal_host.database, self.formal_host.identity)
-                self.persona_content = bind_content_owner(self.governance_repository, self.app)
+                self.persona_content = bind_content_owner(self.governance_repository, self.app,
+                    reconcile_self=self.formal_host.reconcile_beichen_self_identity)
+            self.formal_host.reconcile_beichen_self_identity(self.app)
             from mobile_xingshi_notice import install_mobile_xingshi_notices
             install_mobile_xingshi_notices(self)
         if self.formal_host is not None and self.automatic_task_port is not None and not self.local_only:
@@ -1196,12 +1201,7 @@ class MobileBeichenOwner:
                     first_error = error
                 try:
                     with self.formal_host.identity.authenticated_operation():
-                        previous = getattr(self._automatic_tick_scope, "defer_alarm", False)
-                        self._automatic_tick_scope.defer_alarm = True
-                        try:
-                            self.app.scheduler.terminal_changed()
-                        finally:
-                            self._automatic_tick_scope.defer_alarm = previous
+                        self.app.scheduler.terminal_changed()
                 except Exception as error:
                     if first_error is None:
                         first_error = error
@@ -1231,8 +1231,9 @@ class MobileBeichenOwner:
             raise RuntimeError("mobile.schedule.admission_required")
         if not self.automatic_tasks.signal():
             raise RuntimeError("mobile.schedule.admission_required")
+        # Preserve the scoped native handoff without reading scheduler health under its execution lock.
         self._publish_automatic_activity()
-        return self.automatic_tasks_status()
+        return {"accepted": True}
 
     def automatic_tasks_rearm(self):
         self.app.runtime.mobile_interaction_expiry_wait.notify()
@@ -1608,6 +1609,9 @@ class MobileBeichenOwner:
             raise ValueError("mobile.conversation_debug.request_invalid")
         cursors = {} if activity_cursors is None else activity_cursors
         self.validate_activity_cursors(cursors)
+        if (self.formal_host is not None
+                and self.formal_host._self_identity_status.get("retry_pending") is True):
+            self.formal_host.reconcile_beichen_self_identity(self.app, retry_deferred=True)
         if self.native_outbound is not None:
             self.native_outbound.pump()
         governance_feedback = (self.governance_gateway.pump()

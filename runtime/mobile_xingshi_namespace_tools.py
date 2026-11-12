@@ -27,6 +27,7 @@ from xingshi_contracts import (
     XingshiNotFound, XingshiSourceConflict, canonical_bytes, checked_int, checked_text,
 )
 from xingshi_business_contracts import identifier
+from xingshi_self_identity import BEICHEN_SELF_PERSON_ID
 from xingshi_tools import SqliteXingshiToolAdapter
 
 
@@ -303,6 +304,9 @@ class MobileXingshiNamespaceTools:
             if columns is not None and (columns != source_columns or order != source_order):
                 raise XingshiIntegrityError("mobile.xingshi_restore.query_plan_mismatch")
             columns, order = source_columns, source_order
+            if dataset == "relationship_records" and reader.scope != self.registry.write_scope:
+                # The reserved software identity always belongs to current DATA.
+                where, params = f"({where}) AND record_id<>?", (*params, BEICHEN_SELF_PERSON_ID)
             extra = ",experienced_at_unix_ms" if dataset in _MEMORY_DATASETS else ",revision" if dataset in _HISTORY_DATASETS else ""
             selects.append(f"SELECT {columns}{extra},{index} AS namespace_source_index FROM {table} WHERE {where}")
             values.extend(params)
@@ -356,6 +360,9 @@ class MobileXingshiNamespaceTools:
         matches = []
         with self._read_all(scopes, business=dataset not in _MEMORY_DATASETS) as db:
             for scope in scopes:
+                if (dataset == "relationship_records" and record_id == BEICHEN_SELF_PERSON_ID
+                        and scope != self.registry.write_scope):
+                    continue
                 if dataset in _MEMORY_DATASETS:
                     identities = db.execute("SELECT canonical_memory_id FROM formal_memory_identity_registry WHERE workspace_id=? AND canonical_memory_id=? UNION SELECT canonical_memory_id FROM formal_memory_identity_aliases WHERE workspace_id=? AND alias_id=? LIMIT 2",
                         (scope.workspace_id, record_id, scope.workspace_id, record_id)).fetchall()

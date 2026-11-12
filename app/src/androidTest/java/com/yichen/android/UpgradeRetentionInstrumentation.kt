@@ -50,6 +50,10 @@ class UpgradeRetentionInstrumentation : Instrumentation() {
                 "upgrade_probe.repeat_verify_invalid"
             }
             val repeatVerify = repeatArgument == "true"
+            val alignmentArgument = arguments.getString("beichen_alignment_self", "false")
+            check(alignmentArgument in setOf("true", "false") && (alignmentArgument != "true" || mode != "export_test_channel")) {
+                "upgrade_probe.beichen_alignment_argument_invalid"
+            }
             val testChannelManifestSha256 = arguments.getString("test_channel_manifest_sha256").orEmpty()
             check(testChannelManifestSha256.isEmpty() || (mode == "verify"
                 && testChannelManifestSha256.matches(Regex("[0-9a-f]{64}")))) {
@@ -138,7 +142,8 @@ class UpgradeRetentionInstrumentation : Instrumentation() {
                     MobileIdentitySecretStore(target), MobileIdentitySecretStore(target, "channels"))
             } else namespace.callAttr("get", "run_probe_json").callAttr("__call__",
                 mode, nonce, run.absolutePath, product.absolutePath, install.toString(),
-                MobileIdentitySecretStore(target), MobileIdentitySecretStore(target, "channels"), testChannelManifestSha256)
+                MobileIdentitySecretStore(target), MobileIdentitySecretStore(target, "channels"), testChannelManifestSha256,
+                alignmentArgument == "true")
             val report = JSONObject(result.toString()).put("android_api", Build.VERSION.SDK_INT)
                 .put("android_abis", JSONArray(Build.SUPPORTED_ABIS.toList()))
                 .put("target_package", target.packageName).put("target_install", install)

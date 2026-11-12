@@ -1,6 +1,7 @@
 """Fixed Sequence model work in the current Beichen Run and original executor."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -74,13 +75,15 @@ class MobileBeichenSequenceLlmOwner:
         return record
 
     @staticmethod
-    def _drain(core, task_id, generation, cancellations):
+    def _drain(core, task_id, generation, cancellations, physical_probe=None):
         # Gateway cancellation detaches a waiter before the original worker exits.
         # The platform hook also survives a Core generation replacement.
-        probe = getattr(core, "sequence_task_physically_active", None)
+        legacy_probe = getattr(core, "sequence_task_physically_active", None) if physical_probe is None else None
         while True:
-            if callable(probe):
-                active = probe(task_id, generation)
+            if physical_probe is not None:
+                active = physical_probe(task_id)
+            elif callable(legacy_probe):
+                active = legacy_probe(task_id, generation)
             elif getattr(core, "_generation", generation) == generation:
                 with core._task_cancellations_lock:
                     active = task_id in cancellations
@@ -196,27 +199,29 @@ class MobileBeichenSequenceLlmOwner:
                 metadata={"sequence_parent_operation_id": str(context.current_execution_id),
                     "sequence_operation_key": key})
             core = gateway._core
-            core_generation = core._generation
-            cancellations = core._task_cancellations
-            handle = None
-            try:
-                admitted_at = utc_now()
-                handle = gateway.submit(request, run_id=context.run_id, invocation_id=invocation)
-                with self._lock:
-                    self._active[key] = handle
-                while not handle.done:
-                    if self._closed or cancelled() or time.monotonic() >= deadline:
-                        handle.abandon(message="The current Sequence model operation was cancelled or expired.")
-                        raise HubRuntimeError(HUB_CAPABILITY_EXECUTION_UNCERTAIN,
-                            "Provider cancellation does not prove the model operation completed.")
-                    time.sleep(.025)
-                response = handle.wait(0)
-            except BaseException:
-                repository.revoke_invocation(invocation)
-                raise
-            finally:
-                if handle is not None and handle.llm_task_id is not None:
-                    self._drain(core, handle.llm_task_id, core_generation, cancellations)
+            observe = getattr(core, "observe_sequence_task", None)
+            with (observe(request.request_id) if callable(observe) else nullcontext()) as physical_probe:
+                core_generation = core._generation
+                cancellations = core._task_cancellations
+                handle = None
+                try:
+                    admitted_at = utc_now()
+                    handle = gateway.submit(request, run_id=context.run_id, invocation_id=invocation)
+                    with self._lock:
+                        self._active[key] = handle
+                    while not handle.done:
+                        if self._closed or cancelled() or time.monotonic() >= deadline:
+                            handle.abandon(message="The current Sequence model operation was cancelled or expired.")
+                            raise HubRuntimeError(HUB_CAPABILITY_EXECUTION_UNCERTAIN,
+                                "Provider cancellation does not prove the model operation completed.")
+                        time.sleep(.025)
+                    response = handle.wait(0)
+                except BaseException:
+                    repository.revoke_invocation(invocation)
+                    raise
+                finally:
+                    if handle is not None and handle.llm_task_id is not None:
+                        self._drain(core, handle.llm_task_id, core_generation, cancellations, physical_probe)
             if response.outcome.value != "completed":
                 repository.revoke_invocation(invocation)
                 raise SequenceOwnerExecutionError("mobile.sequence.llm.provider_failed", status="failed",

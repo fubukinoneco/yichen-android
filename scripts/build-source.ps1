@@ -106,7 +106,7 @@ try {
             @($Metadata.elements)[0].outputFile -cne 'app-debug.apk') { throw 'Unexpected debug APK output metadata.' }
         $Dist = Join-Path $Root "dist/source/$Abi"
         New-Item -ItemType Directory -Path $Dist -Force | Out-Null
-        $Destination = Join-Path $Dist 'yichen-android-0.1.77-source-debug.apk'
+        $Destination = Join-Path $Dist 'yichen-android-0.2.0-source-debug.apk'
         Copy-Item -LiteralPath (Join-Path $OutputDirectory 'app-debug.apk') -Destination $Destination -Force
         Write-Host "Source debug APK: $Destination"
         Write-Host 'Developer debug signing only. No production signing key was used; no device installation was attempted.'

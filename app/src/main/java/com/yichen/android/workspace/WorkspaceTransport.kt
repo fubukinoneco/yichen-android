@@ -545,6 +545,9 @@ class WorkspaceTransport internal constructor(
             if(!sessionCurrent(authenticated)) throw WorkspaceException("workspace.session_expired")
             val requestId=WorkspaceProtocol.id()
             val trace=trace()
+            val sessionOperation = operation in OnlineSessionProtocol.operations
+            val sourceWorkspace = verified.getString("workspace_id")
+            if (sessionOperation) OnlineSessionProtocol.request(operation, payload, "personal", sourceWorkspace)
             val mutation=operation in WorkspaceProtocol.MUTATIONS
             val request=JSONObject().put("protocol_version",WorkspaceProtocol.version()).put("trace",trace)
                 .put("request_id",requestId).put("workspace_id",verified.get("workspace_id"))
@@ -556,7 +559,7 @@ class WorkspaceTransport internal constructor(
             diagnosticText("span_id", trace.opt("span_id"))
             if(mutation) {
                 val stable=when(operation) {
-                    "publish" -> WorkspaceProtocol.text(payload,"mutation_id")
+                    "publish", in OnlineSessionProtocol.mutations -> WorkspaceProtocol.text(payload,"mutation_id")
                     "content_publish_v1", "file_publish_v1" -> WorkspaceProtocol.text(payload.getJSONObject("request"),"mutation_id")
                     "ai_publish", "content_ai_publish_v1" -> WorkspaceProtocol.text(payload,"publication_id")
                     "profile_publish" -> "profile:"+credential.getString("device_id")+":"+WorkspaceProtocol.text(payload,"revision")
@@ -574,7 +577,7 @@ class WorkspaceTransport internal constructor(
             val response=exchangeFrame(tls,messageId,frame,expectedEpoch)
             if(response.optString("kind")=="failure") {
                 val failure=response.optJSONObject("error") ?: throw WorkspaceException("workspace.protocol_invalid",mutation)
-                submitted=false;remoteFailure(failure,mutation, operation == "scope_status" || operation in WorkspaceContentProtocol.operations || operation in WorkspaceFilesProtocol.operations)
+                submitted=false;remoteFailure(failure,mutation, sessionOperation || operation == "scope_status" || operation in WorkspaceContentProtocol.operations || operation in WorkspaceFilesProtocol.operations)
             }
             if(response.optString("kind")!="session") WorkspaceProtocol.fail("incompatible")
             val result=response.optJSONObject("response") ?: WorkspaceProtocol.fail()
@@ -584,11 +587,22 @@ class WorkspaceTransport internal constructor(
             val outcome=result.optJSONObject("outcome") ?: WorkspaceProtocol.fail()
             if(outcome.optString("status")=="failed") {
                 val failure=outcome.optJSONObject("error") ?: throw WorkspaceException("workspace.protocol_invalid",mutation)
-                submitted=false;remoteFailure(failure,mutation, operation == "scope_status" || operation in WorkspaceContentProtocol.operations || operation in WorkspaceFilesProtocol.operations)
+                submitted=false;remoteFailure(failure,mutation, sessionOperation || operation == "scope_status" || operation in WorkspaceContentProtocol.operations || operation in WorkspaceFilesProtocol.operations)
             }
             if(outcome.optString("status")!="succeeded") WorkspaceProtocol.fail()
             val data=outcome.optJSONObject("data") ?: WorkspaceProtocol.fail()
-            WorkspaceProtocol.validateResult(operation,payload,data,clientVersion)
+            if (sessionOperation) {
+                if (operation == "session_list") {
+                    if (result.has("idempotency") && !result.isNull("idempotency")) WorkspaceProtocol.fail()
+                    OnlineSessionProtocol.page(payload, data, "personal", sourceWorkspace)
+                } else {
+                    val receipt = result.optJSONObject("idempotency") ?: WorkspaceProtocol.fail()
+                    if (receipt.keys().asSequence().toSet() != setOf("key", "origin") ||
+                        receipt.opt("key") != request.getJSONObject("idempotency").get("key") ||
+                        receipt.opt("origin") !in setOf("executed", "reused")) WorkspaceProtocol.fail()
+                    OnlineSessionProtocol.receipt(operation, payload, data, "personal", sourceWorkspace)
+                }
+            } else WorkspaceProtocol.validateResult(operation,payload,data,clientVersion)
             if (operation == WorkspaceOriginProtocol.LIVE_POLL_OPERATION) data.optJSONObject("event")?.let {
                 if (it.get("workspace_id") != verified.get("workspace_id")) WorkspaceProtocol.fail("source_mismatch")
             }
@@ -648,7 +662,11 @@ class WorkspaceTransport internal constructor(
             "remote.rate_limited", "workspace.rate_limited" -> "workspace.rate_limited"
             "workspace.device_approval_pending" -> remote
             "workspace.device_revoked","workspace.permission_denied" -> remote
-            "conversation.target_offline", "conversation.files_target_unsupported", "conversation.file_not_found", "remote.capability_forbidden" -> remote
+            "conversation.target_offline", "conversation.files_target_unsupported", "conversation.file_not_found", "remote.capability_forbidden",
+            "conversation.session_closed", "conversation.session_revision_conflict", "conversation.mutation_conflict",
+            "conversation.not_found", "conversation.forbidden", "conversation.invalid_request",
+            "workspace.source_mismatch", "workspace.business_unavailable", "workspace.access_denied",
+            "workspace.invalid_request", "workspace.idempotency_conflict", "workspace.not_found" -> remote
             else -> "workspace.remote_rejected"
         }
         val noEffect=remote in setOf("remote.incompatible_version","remote.unsupported_operation","remote.session_expired",

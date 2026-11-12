@@ -15,8 +15,9 @@ from core.beichen_hub.governance.contracts import STRANGER_GROUP_ID
 from core.beichen_hub.identity_channels import ChannelIdentityDetails, validate_channel_identity_groups
 from core.beichen_hub.information_control.contracts import SenderPersonProfile
 from xingshi_business_contracts import DATASETS, sha_parts
-from xingshi_business_direct import FormalBusinessDirectMutations
+from xingshi_business_direct import FormalBusinessDirectMutations, cognition_fast_map
 from xingshi_contracts import XingshiAccessDenied, XingshiIntegrityError, XingshiInvalidRequest, XingshiSourceConflict
+from xingshi_self_identity import require_ordinary_person, validate_account_ownership
 
 
 def _json(value):
@@ -68,6 +69,7 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
             root = db.execute("SELECT * FROM mobile_installation_root WHERE workspace_id=? AND formal_person_id=? AND source_scope_id=?", (root_scope.workspace_id, root_scope.person_id, root_scope.source_scope_id)).fetchone()
             if root is None:
                 raise XingshiSourceConflict("xingshi.formal.registered_root_missing")
+            require_ordinary_person(root["person_id"])
             source = db.execute("SELECT * FROM mobile_relationship_records WHERE workspace_id=? AND person_id=?", (root_scope.workspace_id, root["person_id"])).fetchone()
             if source is None or source["provenance"] != "system_bootstrap" or source["bootstrap_ref"] != root["bootstrap_ref"]:
                 raise XingshiIntegrityError("xingshi.formal.registered_root_proof_mismatch")
@@ -103,16 +105,19 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
             raise XingshiIntegrityError("xingshi.formal.relationship_account_projection_mismatch")
 
     def _bind_accounts(self, db, scope, person, now):
+        validate_account_ownership(person["person_id"], person["channel_identity_index"])
         for key, value in person["channel_identity_index"].items():
             current = db.execute("SELECT record_id,person_id,account_value FROM relationship_account_bindings WHERE workspace_id=? AND account_key=?", (scope.workspace_id, key)).fetchone()
             if current is not None and tuple(current) != (person["record_id"], person["person_id"], value):
                 raise XingshiSourceConflict("xingshi.formal.channel_account_already_bound")
-            db.execute("INSERT INTO relationship_account_bindings VALUES (?,?,?,?,?,?,?) ON CONFLICT(workspace_id,account_key) DO UPDATE SET updated_at_unix_ms=excluded.updated_at_unix_ms", (scope.workspace_id, key, value, person["record_id"], person["person_id"], now, now))
+            db.execute("INSERT INTO relationship_account_bindings VALUES (?,?,?,?,?,?,?) ON CONFLICT(workspace_id,account_key) DO NOTHING", (scope.workspace_id, key, value, person["record_id"], person["person_id"], now, now))
         self._check_accounts(db, scope, person)
 
     def _validate_relationship_snapshot(self, db, scope, item, *, direct_mutation=False):
+        require_ordinary_person(item.get("person_id"))
         if item.get("expected_revision") is None:
             index = item["channel_identity_index"]
+            validate_account_ownership(None, index)
             if any(_native_account(key, value) for key, value in index.items()):
                 raise XingshiInvalidRequest("xingshi.formal.native_binding_governance_only")
             for key in index:
@@ -123,10 +128,12 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
         current = self._entity(db, scope, "relationships", item["person_id"])
         if current is None or current["person_id"] != item["person_id"] or current["revision"] != item["expected_revision"]:
             raise XingshiSourceConflict("xingshi.formal.relationship_revision_changed")
+        require_ordinary_person(current["record_id"])
         self._check_accounts(db, scope, current)
         index = copy.deepcopy(current["channel_identity_index"])
         for patch in item.get("channel_identity_patches") or []:
             key, value = patch["channel_identity"]["key"], patch["channel_identity"]["value"]
+            validate_account_ownership(None, {key: value})
             if _native_account(key, value):
                 raise XingshiInvalidRequest("xingshi.formal.native_binding_governance_only")
             if patch["operation"] == "upsert":
@@ -140,7 +147,8 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
                 raise XingshiSourceConflict("xingshi.formal.channel_account_value_conflict")
             else:
                 del index[key]
-        _channel_details(item.get("channel_identities") or current["channel_identities"], index, hydrate=item.get("channel_identities") is None)
+        details = item.get("channel_identities")
+        _channel_details(current["channel_identities"] if details is None else details, index, hydrate=details is None)
         return current
 
     def _apply_envelope(self, db, scope, run, envelope, commit_id, now):
@@ -245,17 +253,17 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
             payload = item["payload"]
             current = self._entity(db, scope, "cognitions", payload["cognition_id"])
             value = copy.deepcopy(current) if current else {"cognition_id": payload["cognition_id"]}
+            clears = item.get("clear_fields", ()) if envelope.get("business_mutation_id") else ()
             for key in ("content", "notes", "score", "tags", "short_summary", "domain", "action_hint"):
-                if payload.get(key) is not None or current is None:
+                if payload.get(key) is not None or current is None or key in clears:
                     value[key] = payload.get(key)
             value["source_refs"] = copy.deepcopy(item["source_refs"])
-            if item.get("classification_basis") is not None or current is None:
+            if item.get("classification_basis") is not None or current is None or "classification_basis" in clears:
                 value["classification_basis"] = item.get("classification_basis")
             self._business_provenance(value, current, run_id=run["run_id"], step_id=envelope["step_id"],
                                       mutation_id=envelope.get("business_mutation_id"))
             value = self._put_entity(db, scope, "cognitions", value, now, expected=item.get("expected_revision"))
-            fast_map = {key: value[key] for key in ("cognition_id", "short_summary", "tags", "domain", "action_hint")}
-            fast_map.update(workspace_id=scope.workspace_id, cognition_revision=value["revision"], updated_at_unix_ms=value["updated_at_unix_ms"])
+            fast_map = cognition_fast_map(value)
             db.execute("INSERT INTO cognition_fast_map VALUES (?,?,?,?) ON CONFLICT(workspace_id,cognition_id) DO UPDATE SET cognition_revision=excluded.cognition_revision,record_json=excluded.record_json", (scope.workspace_id, payload["cognition_id"], value["revision"], _json(fast_map)))
         new_ids = {item["payload"]["cognition_id"] for item in envelope["cognitions"]}
         retired = set()
@@ -287,7 +295,9 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
         digest = sha_parts("xingshi.person-id.v1", run["workspace_id"], run["run_id"], item["candidate_id"], str(index), str(time.time_ns()), str(os.getpid()), secrets.token_hex(8))
         number = int(digest, 16) >> (256 - 130)
         alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-        return "PID_" + "".join(alphabet[(number >> shift) & 31] for shift in range(125, -1, -5))
+        person_id = "PID_" + "".join(alphabet[(number >> shift) & 31] for shift in range(125, -1, -5))
+        require_ordinary_person(person_id)
+        return person_id
 
     def _write_relationships(self, db, scope, run, envelope, now):
         ids = []
@@ -331,6 +341,11 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
         candidates = {item["candidate_id"]: person_id for item, person_id in zip(envelope["relationships"], ids)
             if item.get("candidate_id") is not None}
         for index, (item, source_id) in enumerate(zip(envelope["relationships"], ids)):
+            # A direct patch that omits edges must not rebuild them from the projection.
+            if (envelope.get("business_mutation_id") is not None
+                    and item.get("person_relationships") is None
+                    and not item.get("person_relationship_patches")):
+                continue
             if item.get("person_relationships") is not None:
                 for removed in db.execute("SELECT target_record_id,record_json FROM relationship_person_edges WHERE workspace_id=? AND source_record_id=?", (scope.workspace_id, source_id)).fetchall():
                     self._ledger(db, scope, "relationship_person_edges", source_id + ":" + removed[0], json.loads(removed[1]), now, "delete")
@@ -396,8 +411,9 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
         return row[0]
 
     def _write_memberships(self, db, scope, run, envelope, now, *, candidates=None):
+        direct = envelope.get("business_mutation_id") is not None
         for item in envelope["organization_memberships"]:
-            person_id = self._resolve_person(db, scope, item, candidates=candidates)
+            person_id = item["person_record_id"] if direct else self._resolve_person(db, scope, item, candidates=candidates)
             if self._entity(db, scope, "organizations", item["organization_id"]) is None:
                 raise XingshiSourceConflict("xingshi.formal.organization_missing")
             key = (scope.workspace_id, item["organization_id"], person_id)
@@ -409,7 +425,7 @@ class FormalBusinessMutations(FormalBusinessDirectMutations):
                     self._ledger(db, scope, "social_organization_memberships", item["organization_id"] + ":" + person_id, previous, now, "delete")
                 continue
             value = {"workspace_id": scope.workspace_id, "organization_id": item["organization_id"], "person_record_id": person_id,
-                     "relation_label": item["relation_label"], "notes": item.get("notes") if item.get("notes") is not None else (previous.get("notes") if previous else None),
+                     "relation_label": item["relation_label"], "notes": item.get("notes") if direct or item.get("notes") is not None else (previous.get("notes") if previous else None),
                      "source_refs": item["source_refs"], "created_at_unix_ms": previous["created_at_unix_ms"] if previous else now, "updated_at_unix_ms": now}
             if previous and previous.get("origin_run_id"):
                 value.update({key: previous[key] for key in ("origin_run_id", "origin_step_id") if key in previous})

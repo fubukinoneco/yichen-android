@@ -1,5 +1,5 @@
 """Private native payload leases; no secondary file inventory or remote authority."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import json
 import re
@@ -14,6 +14,18 @@ class MobileMediaPayloadCache:
     def __init__(self, identity, *, scope=None):
         self.identity = identity
         self._expected = None if scope is None else (scope.auth_session_id, scope.auth_generation)
+
+    @contextmanager
+    def _settlement_guard(self):
+        # Match ingress lock order; command() still validates the live scope for every operation.
+        lock = self.identity._lock
+        if not lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            lock.release()
 
     def command(self, action, **payload):
         with self.identity.authenticated_operation() as current:
@@ -317,6 +329,8 @@ def settle_idle_runs(owner):
     if coordinator is None:
         return
     with ExitStack() as stack:
+        if not stack.enter_context(cache._settlement_guard()):
+            return
         for lock in (runtime._lock, runtime._response_publish_lock, coordinator._condition):
             if not lock.acquire(blocking=False):
                 return

@@ -36,8 +36,8 @@ internal object WorkspaceProtocol {
         "pdi.profile.v1", "pdi.receipt.v1", "pdi.standard_message.v1",
     )
     val OPERATIONS = setOf("directory", "history", "publish", "receipt", "profile", "profile_publish", "pull", "ack", "ai_publish", "ai_receipt", "start_accepting", "stop_accepting",
-        "participants", "groups", "group_members", "group_receipt", "event_source", "relay_scopes", "scope_status", WorkspaceOriginProtocol.KEEPALIVE_OPERATION, WorkspaceOriginProtocol.LIVE_POLL_OPERATION) + WorkspaceContentProtocol.operations + WorkspaceFilesProtocol.operations
-    val MUTATIONS = setOf("publish", "profile_publish", "ack", "ai_publish", "start_accepting", "stop_accepting", "content_ai_publish_v1", "content_publish_v1", "file_publish_v1")
+        "participants", "groups", "group_members", "group_receipt", "event_source", "relay_scopes", "scope_status", WorkspaceOriginProtocol.KEEPALIVE_OPERATION, WorkspaceOriginProtocol.LIVE_POLL_OPERATION) + WorkspaceContentProtocol.operations + WorkspaceFilesProtocol.operations + OnlineSessionProtocol.operations
+    val MUTATIONS = setOf("publish", "profile_publish", "ack", "ai_publish", "start_accepting", "stop_accepting", "content_ai_publish_v1", "content_publish_v1", "file_publish_v1") + OnlineSessionProtocol.mutations
     fun version() = JSONObject().put("major", 0).put("minor", 1)
     fun id() = UUID.randomUUID().toString().replace("-", "")
     fun fail(code: String = "protocol_invalid"): Nothing = throw WorkspaceException("workspace.$code")
@@ -205,6 +205,11 @@ internal object WorkspaceProtocol {
     }
 
     fun validateResult(operation: String, request: JSONObject, data: JSONObject, clientVersion: String = CLIENT_VERSION) {
+        if (operation in OnlineSessionProtocol.operations) {
+            if (operation == "session_list") OnlineSessionProtocol.page(request, data, "personal", null)
+            else OnlineSessionProtocol.receipt(operation, request, data, "personal", null)
+            return
+        }
         if (operation in WorkspaceFilesProtocol.operations) {
             WorkspaceFilesProtocol.result(operation, request, data, clientVersion); return
         }
@@ -347,6 +352,10 @@ internal object WorkspaceProtocol {
 
     fun validateRequest(operation:String,payload:JSONObject,clientVersion:String=CLIENT_VERSION) {
         WorkspaceOriginProtocol.capabilities(clientVersion)
+        if (operation in OnlineSessionProtocol.operations) {
+            OnlineSessionProtocol.request(operation, payload, "personal")
+            return
+        }
         if (operation in WorkspaceFilesProtocol.operations) {
             WorkspaceFilesProtocol.request(operation, payload, clientVersion); return
         }

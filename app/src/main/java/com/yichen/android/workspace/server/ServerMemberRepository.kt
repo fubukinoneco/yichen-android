@@ -11,9 +11,26 @@ import com.yichen.android.workspace.WorkspaceFiles
 import com.yichen.android.workspace.WorkspaceFilesProtocol
 import com.yichen.android.workspace.workspaceBoundHistory
 import com.yichen.android.workspace.workspaceMergeHistory
+import com.yichen.android.workspace.OnlineSession
+import com.yichen.android.workspace.OnlineSessionMutation
+import com.yichen.android.workspace.OnlineSessionPage
+import com.yichen.android.workspace.OnlineSessionProtocol
 
 /** The only conversation operations accepted by the Android-owned native port. */
 internal sealed class ServerMemberRequest(val action: ServerMemberAction) {
+    class SessionList(cursor: String?) : ServerMemberRequest(ServerMemberAction.SESSION_LIST) {
+        private val payload = OnlineSessionProtocol.list(cursor).toString()
+        override fun arguments() = JSONObject(payload)
+    }
+    class SessionMutation(val mutation: OnlineSessionMutation) : ServerMemberRequest(when (mutation.operation) {
+        "session_create" -> ServerMemberAction.SESSION_CREATE
+        "session_rename" -> ServerMemberAction.SESSION_RENAME
+        "session_close" -> ServerMemberAction.SESSION_CLOSE
+        else -> serverInvalid()
+    }) {
+        override val mutationId = ServerMemberProtocol.hex(mutation.request(), "mutation_id")
+        override fun arguments() = mutation.request()
+    }
     abstract fun arguments(): JSONObject
     open val mutationId: String? = null
 
@@ -145,9 +162,39 @@ internal class ServerMemberRepository(private val port: ServerMemberPort, privat
     private fun data(session: ServerMemberSession, request: ServerMemberRequest): JSONObject =
         ServerMemberDiagnostics.stage("dto_parse") { ServerMemberProtocol.data(port.invoke(session, request), session, request.action) }
 
-    fun roster(session: ServerMemberSession, after: String? = null): ServerRosterPage {
-        val request = ServerMemberRequest.Roster(after)
+    fun sessions(session: ServerMemberSession, cursor: String?): OnlineSessionPage {
+        val request = ServerMemberRequest.SessionList(cursor)
+        val data = data(session, request)
+        ServerMemberProtocol.keys(data, setOf("result"))
+        return OnlineSessionProtocol.page(request.arguments(),
+            ServerMemberProtocol.objectAt(data, "result"), "server", session.source.workspaceId)
+    }
+
+    fun mutateSession(session: ServerMemberSession, mutation: OnlineSessionMutation): OnlineSession {
+        val request = ServerMemberRequest.SessionMutation(mutation)
+        OnlineSessionProtocol.request(mutation.operation, request.arguments(), "server", session.source.workspaceId)
+        val data = try { data(session, request) } catch (failure: Exception) {
+            if (failure is ServerMemberException && failure.code != "remote.capability_response_invalid" &&
+                failure.code != "server_member.source_changed") throw failure
+            throw ServerMemberException("remote.capability_response_invalid", true, failure)
+        }
+        return try {
+            ServerMemberProtocol.keys(data, setOf("result"))
+            OnlineSessionProtocol.receipt(mutation.operation, request.arguments(),
+                ServerMemberProtocol.objectAt(data, "result"), "server", session.source.workspaceId)
+                .also { if (it.target != mutation.target) serverInvalid("server_member.source_changed") }
+        } catch (failure: Exception) { throw ServerMemberException("remote.capability_response_invalid", true, failure) }
+    }
+
+    fun roster(session: ServerMemberSession, after: String? = null, limit: Int = 100): ServerRosterPage {
+        val request = ServerMemberRequest.Roster(after, limit)
         return ServerMemberProtocol.roster(data(session, request), session, after, request.limit)
+    }
+    fun rosterKind(session: ServerMemberSession, actorId: String): ServerActorKind {
+        val actor = java.math.BigInteger(serverHex(actorId), 16)
+        // The roster cursor is exclusive and IDs are fixed-width lowercase hex.
+        val before = actor.takeIf { it.signum() > 0 }?.subtract(java.math.BigInteger.ONE)?.toString(16)?.padStart(32, '0')
+        return roster(session, before, limit = 1).kinds[actorId] ?: ServerActorKind.UNKNOWN
     }
     fun live(session: ServerMemberSession, threadId: String, epoch: String): String =
         ServerMemberProtocol.live(data(session, ServerMemberRequest.Live(threadId, epoch)), session, threadId)
@@ -387,7 +434,7 @@ internal class ServerMemberRepository(private val port: ServerMemberPort, privat
         val result = ServerMemberProtocol.objectAt(data(session, ServerMemberRequest.FilePrepare(intent.fileRequest())), "result")
         ServerMemberProtocol.keys(result, setOf("version", "conversation_id"))
         if (ServerMemberProtocol.number(result, "version") != 1L) serverInvalid()
-        return ServerMemberProtocol.hex(result, "conversation_id")
+        return explicitThread(intent.target, ServerMemberProtocol.hex(result, "conversation_id"))
     }
     fun sendFiles(session: ServerMemberSession, intent: ServerSendIntent): ServerMessageSendResult {
         val raw = try { data(session, intent.fileRequest()) } catch (failure: ServerMemberException) { throw failure }
@@ -408,7 +455,11 @@ internal class ServerMemberRepository(private val port: ServerMemberPort, privat
         val result = ServerMemberProtocol.objectAt(data(session, ServerMemberRequest.ContentPrepare(intent.mutationId, intent.target)), "result")
         ServerMemberProtocol.keys(result, setOf("version", "thread_id"))
         if (ServerMemberProtocol.number(result, "version") != 1L) serverInvalid()
-        return ServerMemberProtocol.hex(result, "thread_id")
+        return explicitThread(intent.target, ServerMemberProtocol.hex(result, "thread_id"))
+    }
+    private fun explicitThread(target: ServerMessageTarget, received: String): String {
+        if (target is ServerMessageTarget.DirectThread && target.threadId != received) serverInvalid("server_member.source_changed")
+        return received
     }
     fun sendContent(session: ServerMemberSession, intent: ServerSendIntent): ServerMessageSendResult {
         val request = intent.contentRequest()

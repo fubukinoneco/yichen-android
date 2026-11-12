@@ -131,7 +131,8 @@ class MobileTaskExecutionService : Service() {
 
     private fun adopt(host: Host): Boolean {
         val value = request ?: return false
-        if (!promoted || value.signal == null || value.scope != host.authenticatedScopeDigest()
+        if (!promoted || value.signal == null || value.host != null && value.host !== host ||
+            value.scope != host.authenticatedScopeDigest()
             || host.originalActiveRunCount() <= 0 || value.recoveryExpires <= SystemClock.elapsedRealtime()) return false
         val executing = try { newCpuLease(MobileTaskWakeLease.EXECUTION_MS, false) }
             catch (_: Exception) { failRecovery("mobile.schedule.wake_lock_unavailable"); return false }
@@ -143,6 +144,20 @@ class MobileTaskExecutionService : Service() {
         host.onState("active")
         getSystemService(NotificationManager::class.java).notify(ID, notification())
         return true
+    }
+
+    private fun finishRecoveryHandoff(host: Host, acceptedSignal: MobileAutomaticTaskAlarm.Signal?) {
+        val value = request ?: return
+        if (acceptedSignal != null && acceptedSignal != value.signal) return
+        if (adopt(host)) { refresh(); return }
+        if (request !== value) return
+        if (acceptedSignal != null && promoted && value.scope == host.authenticatedScopeDigest() &&
+            value.recoveryExpires > SystemClock.elapsedRealtime() && host.hasPendingMaintenance()) {
+            // Original scheduler accepted the wake, but has not published active work yet.
+            // Bind its host to the existing finite recovery lease; do not acquire or renew one.
+            request = value.copy(host = host)
+            refresh()
+        } else retire()
     }
 
     private fun failRecovery(code: String) {
@@ -159,7 +174,12 @@ class MobileTaskExecutionService : Service() {
             return
         }
         if (value.signal != null) {
-            if (value.recoveryExpires <= SystemClock.elapsedRealtime()) failRecovery("mobile.schedule.recovery_timeout")
+            if (value.recoveryExpires <= SystemClock.elapsedRealtime()) {
+                failRecovery("mobile.schedule.recovery_timeout")
+            } else value.host?.let { host ->
+                if (host.authenticatedScopeDigest() != value.scope ||
+                    host.originalActiveRunCount() <= 0 && !host.hasPendingMaintenance()) retire()
+            }
             return
         }
         val host = value.host
@@ -257,10 +277,12 @@ class MobileTaskExecutionService : Service() {
             }
             current?.let { service ->
                 service.refresh()
-                if (!service.promoted || service.request?.scope != signal.scopeDigest)
-                    return "mobile.schedule.foreground_service_scope_conflict"
-                if (!MobileAutomaticTaskAlarm.resumeRecovery(context, signal)) return "mobile.schedule.alarm_admission_changed"
-                return "active"
+                if (current === service) {
+                    if (!service.promoted || service.request?.scope != signal.scopeDigest)
+                        return "mobile.schedule.foreground_service_scope_conflict"
+                    if (!MobileAutomaticTaskAlarm.resumeRecovery(context, signal)) return "mobile.schedule.alarm_admission_changed"
+                    return "active"
+                }
             }
             return enqueueStart(context, null, signal.scopeDigest, signal)
         }
@@ -335,11 +357,10 @@ class MobileTaskExecutionService : Service() {
                 host.originalActiveRunCount() > 0
         }
 
-        internal fun finishRecovery(scope: String, host: Host) {
+        internal fun finishRecovery(scope: String, host: Host, acceptedSignal: MobileAutomaticTaskAlarm.Signal?) {
             val service = current ?: return
             if (service.request?.signal == null || service.request?.scope != scope) return
-            if (!service.adopt(host)) service.retire()
-            else service.refresh()
+            service.finishRecoveryHandoff(host, acceptedSignal)
         }
 
         internal fun stopCurrent(context: Context, exceptRecoveryScope: String? = null) {

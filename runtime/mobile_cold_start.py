@@ -93,15 +93,59 @@ def cold_start_namespace_scopes(startup, scope, database):
     return owner._data_scopes
 
 
-def _record_scope(formal_host, record):
+def _matches_local_outbound_terminal(record, runs, expected):
+    from core.beichen_hub.outbound_event_policy import trusted_outbound_terminal_identity
+    from core.beichen_hub.state_store.outbound import SQLiteOutboundIntentRepository
+    from mobile_conversation_routes import CONNECTOR, INSTANCE
+
+    event = record.root_event
+    identity = trusted_outbound_terminal_identity(event)
+    if (identity is None or identity.owner_id != expected["owner_id"]
+            or identity.principal_id != expected["principal_id"]
+            or identity.workspace_id != expected["workspace_id"]
+            or identity.origin_session_id != expected["desktop_session_id"]):
+        return False
+    marker = event.metadata["outbound_terminal"]
+    intent = SQLiteOutboundIntentRepository(runs._database, runs._codec).inspect(marker["intent_id"])
+    if (intent is None or intent.intent_id != marker["intent_id"]
+            or intent.terminal_revision != marker["terminal_revision"]
+            or (intent.owner_id, intent.principal_id) != identity.outbound_scope
+            or (intent.connector_id, intent.connector_instance) != (CONNECTOR, INSTANCE)
+            or intent.physical_target != {"session_id": identity.origin_session_id,
+                "workspace_id": identity.workspace_id, "origin_session_id": identity.origin_session_id}
+            or not intent.origin_run_id or intent.origin_run_id == record.state.run_id):
+        return False
+    data = event.payload.data
+    if (data.get("status") != intent.status.value or data.get("route_label") != intent.route_label
+            or data.get("error_code") != intent.error_code or data.get("partial_delivery") != intent.partial_delivery
+            or data.get("message_summary") != intent.message_summary):
+        return False
+    return (record.state.inbound_event_id == event.event_id
+            and runs.find_by_deduplication_key(event.deduplication_key) == record)
+
+
+def _record_scope(formal_host, record, runs=None):
     event = record.root_event
     expected = formal_host.governance.trusted_host_scope(event.session.session_id)
     actual = event.source.metadata.get("beichen_trusted_host_scope")
     fields = ("owner_id", "principal_id", "workspace_id", "desktop_session_id")
-    if (not isinstance(actual, dict) or any(actual.get(key) != expected[key] for key in fields)
-            or type(actual.get("desktop_worker_generation")) is not int
-            or actual["desktop_worker_generation"] < 1):
-        raise XingshiAccessDenied("mobile.restart.run_scope_mismatch")
+    if (isinstance(actual, dict) and all(actual.get(key) == expected[key] for key in fields)
+            and type(actual.get("desktop_worker_generation")) is int
+            and actual["desktop_worker_generation"] >= 1):
+        return
+    # The original internal scheduler deliberately has no native-user stamp.
+    # Its run must instead match a durable occurrence in this installation DB.
+    if actual is None and runs is not None and event.source.adapter == "beichen_internal":
+        if event.source.instance_id == "outbound_messaging":
+            matched = _matches_local_outbound_terminal(record, runs, expected)
+        else:
+            from core.beichen_hub.scheduling.repository import SQLiteScheduleRepository
+            from mobile_automatic_tasks import match_original_automatic_run
+            schedules = SQLiteScheduleRepository(runs._database, runs._codec)
+            matched = match_original_automatic_run(schedules, runs, record) is not None
+        if matched:
+            return
+    raise XingshiAccessDenied("mobile.restart.run_scope_mismatch")
 
 
 class _ReadonlyRunDatabase:
@@ -146,8 +190,9 @@ def read_cold_start_runtime_record(root, formal_host, connection, run_id):
             raise MobileColdStartError("mobile.restart.audit_not_finalized")
         codec = PayloadCodec(config.compression_threshold_bytes, corrupted_code=HUB_STATE_DATABASE_FAILED,
             corrupted_message="Stored Beichen runtime state is corrupted.")
-        record = SQLiteRunRepository(_ReadonlyRunDatabase(connection), codec).get(run_id)
-        _record_scope(formal_host, record)
+        runs = SQLiteRunRepository(_ReadonlyRunDatabase(connection), codec)
+        record = runs.get(run_id)
+        _record_scope(formal_host, record, runs)
         current = record.state.status.value
         if record.terminal_response_intent is not None:
             intent = record.terminal_response_intent
@@ -208,6 +253,7 @@ class MobileColdStart:
         self._permit = _ColdStartPermit(self, _PERMIT_KEY)
         self._summary = None
         self._runtime_database = None
+        self._runtime_runs = None
         self._accepted_reproof = None
         if (type(process_admission) is bool or any(not callable(getattr(process_admission, name, None))
                 for name in ("authorize", "complete", "fail"))):
@@ -321,7 +367,7 @@ class MobileColdStart:
         """Old generation may be terminated; it is never adopted for execution."""
         self._assert_live()
         event = record.root_event
-        _record_scope(self.host, record)
+        _record_scope(self.host, record, self._runtime_runs)
         if event.source.adapter == "xingshi_formal":
             from mobile_formal_kernel import validate_cold_start_execution
             scope = self.scope
@@ -361,6 +407,7 @@ class MobileColdStart:
             corrupted_code=HUB_STATE_DATABASE_FAILED,
             corrupted_message="Stored Beichen runtime state is corrupted.")
         runs = SQLiteRunRepository(database, codec)
+        self._runtime_runs = runs
         tasks = AgentTaskService(SQLiteAgentTaskRepository(database), SQLiteLogicalWorkThreadRepository(database))
         from mobile_workspace.cold_reproof import ColdReproofIndex
         with self.authorized():
@@ -553,3 +600,4 @@ class MobileColdStart:
             raise MobileColdStartError(code) from None
         finally:
             self._runtime_database = None
+            self._runtime_runs = None

@@ -362,6 +362,49 @@ BEICHEN_SECTIONS = tuple({**section, "body": section["body"].replace(_SEARCH_GUI
     if section["purpose"] == "tools" else section for section in BEICHEN_SECTIONS_1_0_6)
 
 
+YICHEN_SECTIONS_1_0_6 = YICHEN_SECTIONS
+BEICHEN_SECTIONS_1_0_7 = BEICHEN_SECTIONS
+
+YICHEN_SECTIONS = tuple({**section, "body": section["body"].replace(
+    "草稿、历史和滚动现场归原会话，查看界面不是另一个模型任务。",
+    "草稿、历史和滚动现场归原会话，查看界面不是另一个模型任务。快捷小窗也是会话呈现，按其实际身份与目标送出。\n"
+    "要求阶段答复时沿原会话交流，不用另发主动消息来重复普通回复。后台任务完成通知不等于正文或附件已送达；"
+    "内部备忘、待发和对端实际接收也不能混用。是否已交付看对应会话和可信回执。")}
+    if section["purpose"] == "modules.conversation" else section for section in YICHEN_SECTIONS_1_0_6)
+
+BEICHEN_SECTIONS = tuple({**section, "body": section["body"].replace(
+    "人格是北辰长期行为与表达的配置，工作状态是明确的当前工作侧重；它们不替代登录身份、模型渠道或工具权限。",
+    "人格表达北辰既有身份、关系和长期口吻，工作状态是明确的当前工作侧重；不在其中规定工具步骤或固定汇报频率，"
+    "也不替代登录身份、模型渠道或工具权限。")}
+    if section["purpose"] == "persona" else
+    {**section, "body": section["body"].replace(
+        "长工具结果/记录按返回游标读必要全文，列表预览不冒充完整理解；若已经返回完整正文，不为形式重复精读。"
+        "工具已在本轮真实schema中披露可直接调用，未披露才沿目录发现。",
+        "已有来源、版本和范围匹配的定义与回执可复用；只有缺项、变化、错误或原合同要求时再核对。"
+        "长记录沿真实游标读必要全文，不把预览当完整证据，也不为形式重复精读。\n"
+        "普通正文沿原渠道公开。用户指定的阶段、必要澄清、确认或真实阻碍及时说明；其他内容只在此刻有实质价值时说，"
+        "工具准备和步骤切换不报幕，不给有用结果补操作预告。参数原文、应保存内容和最终交付保持完整。")}
+    if section["purpose"] == "conversation" else
+    {**section, "body": section["body"].replace(
+        "当前会话回复与主动路由发送不是同一动作；使用本轮有效目标和原路由revision，不从旧消息猜测仍可发送的地址。"
+        "查到账号、路由或附件不等于已投递，入队/accepted也不等于对方收到。",
+        "普通回复沿原会话，不另发一份重复消息。安卓版主动文本工具只面向当前已核验的原本机会话，"
+        "包括符合原规则的计划创建会话；不枚举或发送QQ等外部目标。只用当前真实返回的route_id，路由版本由宿主处理。"
+        "查到路由、入队/accepted或显示通知不证明送达，按原会话的实际投递回执判断。")}
+    if section["purpose"] == "channels" else
+    {**section, "body": section["body"].replace(
+        "beichen_list_capabilities / beichen_explore_package 定位，beichen_describe_capability 精读；当前已提供的真实工具可直接使用。",
+        "本轮实际tools已有的工具直接用；已知确切ID或工具名但缺定义时直接用beichen_describe_capability。"
+        "目标未知才用beichen_list_capabilities或beichen_explore_package定位，说明不替代真实schema。"
+    ).replace(
+        "序轨是完整方法与作者/校验/测试/发布体系，能力不是工具包，也不是几句提示词。"
+        "创建或调整方法先读独立 beichen.sequence.authoring_guide，再按需读取作者规范和真实节点owner；不用新建能力包装每次简单操作。",
+        "序轨是完整方法与作者/校验/测试/发布体系，不用新建能力包装每次简单操作。"
+        "本地工具构建用beichen_tools_guide；序轨生命周期见beichen.sequence.authoring_guide，实际作者流程与节点/Skill合同按需用"
+        "sequence_authoring_guide读取workflow、nodes或owners。工具、能力、受管材料各走自己的真实入口。")}
+    if section["purpose"] == "tools" else section for section in BEICHEN_SECTIONS_1_0_7)
+
+
 def _protocol(identifier, name, description, sections, tags, version="1.0.0"):
     by_key = {section["purpose"]: section for section in sections}
     if len(by_key) != len(sections) or by_key["index"]["parent"] is not None:
@@ -399,14 +442,18 @@ def _protocol(identifier, name, description, sections, tags, version="1.0.0"):
 def operating_guidance_protocols():
     return (
         _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
-                  YICHEN_SECTIONS, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.6"),
+                  YICHEN_SECTIONS, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.7"),
         _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
-                  BEICHEN_SECTIONS, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.7"),
+                  BEICHEN_SECTIONS, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.8"),
     )
 
 
 def historical_operating_guidance_protocols():
     return (_protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
+        YICHEN_SECTIONS_1_0_6, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.6"),
+        _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
+        BEICHEN_SECTIONS_1_0_7, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.7"),
+        _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
         YICHEN_SECTIONS_1_0_5, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.5"),
         _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
         BEICHEN_SECTIONS_1_0_6, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.6"),

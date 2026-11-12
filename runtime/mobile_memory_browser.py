@@ -238,7 +238,12 @@ def _preview(value, maximum):
 
 
 def _person_label(value):
+    from xingshi_self_identity import BEICHEN_SELF_PERSON_ID, SELF_DISPLAY_NAME
+
     attributes = value.get("objective_identity_attributes") or {}
+    if value["person_id"] == BEICHEN_SELF_PERSON_ID:
+        label = attributes.get("display_name")
+        return label[:256] if isinstance(label, str) and label.strip() else SELF_DISPLAY_NAME
     for name in ("real_name", "name"):
         label = attributes.get(name)
         if isinstance(label, str) and label.strip():

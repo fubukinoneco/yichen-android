@@ -457,6 +457,7 @@
     <string name="ui_logs_retention">日志保留 7 天</string>
     <string name="ui_xingshi_detail_debug">星识云图细节 debug</string>
     <string name="ui_logs_export">导出日志</string>
+    <string name="ui_startup_diagnostics_export">导出启动诊断</string>
     <string name="ui_logs_exported">日志已导出</string>
     <string name="ui_logs_export_failed">日志导出失败，请重新选择保存位置</string>
 </resources>

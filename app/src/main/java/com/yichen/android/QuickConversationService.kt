@@ -62,6 +62,9 @@ internal interface QuickConversationHost {
     fun attach(visible: () -> Boolean, listener: (QuickConversationState) -> Unit)
     fun detach()
     fun state(): QuickConversationState
+    fun mediaDisplayProfile() = UiDisplayProfile.resolve(100)
+    fun mediaScope(key: String): String? = null
+    fun mediaItem(key: String, message: ChatMessage, visible: () -> Boolean): ChatMediaItem? = null
     fun send(value: String, key: String, accepted: () -> Unit)
     fun reply(decision: String, key: String)
     fun microphone()
@@ -113,6 +116,9 @@ class QuickConversationService : Service() {
     private var microphoneService = false
     private var renderedKey = ""
     private var renderedMessages: List<ChatMessage>? = null
+    private val renderedMedia = mutableListOf<ChatMediaContentView>()
+    private var mediaDisplayBounds = Rect()
+    private var mediaDisplayProfile = UiDisplayProfile.resolve(100)
     private val recordingTick = object : Runnable {
         override fun run() { if (attached) render(host.state()) }
     }
@@ -309,6 +315,9 @@ class QuickConversationService : Service() {
 
     private fun render(state: QuickConversationState) {
         if (!attached) return
+        val normalProfile = host.mediaDisplayProfile()
+        val mediaProfileChanged = mediaDisplayProfile != normalProfile
+        mediaDisplayProfile = normalProfile
         latestState = state
         main.removeCallbacks(recordingTick)
         if (renderedKey != state.key) {
@@ -326,7 +335,9 @@ class QuickConversationService : Service() {
             val bottom = !scroll.canScrollVertically(1)
             val scrollY = scroll.scrollY
             renderedMessages = state.messages
+            releaseMessageMedia()
             messages.removeAllViews()
+            val mediaVisible = { renderedMessages === state.messages && messageMediaVisible() }
             state.messages.forEach { message ->
                 if (isConfirmationNotice(message)) {
                     messages.addView(ChatSystemNoticeView(root.context, UiDisplayProfile.resolve(100), message).apply {
@@ -339,17 +350,34 @@ class QuickConversationService : Service() {
                         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                     return@forEach
                 }
-                messages.addView(TextView(root.context).apply {
-                    text = message.text.take(12000); textSize = appearance.fontSize.toFloat(); letterSpacing = 0f
-                    setTextColor(if (message.isError) errorInk else ink)
-                    setPadding(dp(6), dp(4), dp(6), dp(4))
-                    setBackgroundColor(if (message.role == MessageRole.USER)
-                        Color.argb(24, Color.red(accent), Color.green(accent), Color.blue(accent)) else Color.TRANSPARENT)
-                    setTextIsSelectable(true)
-                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                val item = host.mediaItem(state.key, message, mediaVisible)
+                if (item == null) {
+                    val body = if (message.localChatMediaDescriptor()?.isImage == true)
+                        getString(R.string.ui_meme_preview_unavailable) else message.text.take(12000)
+                    messages.addView(TextView(root.context).apply {
+                        text = body; textSize = appearance.fontSize.toFloat(); letterSpacing = 0f
+                        setTextColor(if (message.isError) errorInk else ink)
+                        setPadding(dp(6), dp(4), dp(6), dp(4))
+                        setBackgroundColor(if (message.role == MessageRole.USER)
+                            Color.argb(24, Color.red(accent), Color.green(accent), Color.blue(accent)) else Color.TRANSPARENT)
+                        setTextIsSelectable(true)
+                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                } else {
+                    val media = ChatMediaContentView(root.context, UiDisplayProfile.resolve(100), listOf(item),
+                        currentScope = { if (attached) host.mediaScope(state.key) else null },
+                        presentationVisible = mediaVisible,
+                        quick = QuickChatMediaPresentation({ mediaDisplayBounds }, { width ->
+                            val insets = LocalChatMediaInsets(mediaDisplayProfile, resources.configuration.screenWidthDp)
+                            insets.imageWidth(width, resources.displayMetrics.density, message.role == MessageRole.USER)
+                        }, muted)).apply { setPadding(dp(6), 0, dp(6), dp(4)) }
+                    renderedMedia.add(media)
+                    messages.addView(media, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
             }
             scroll.post { if (bottom) scroll.fullScroll(View.FOCUS_DOWN) else scroll.scrollTo(0, scrollY) }
         }
+        if (mediaProfileChanged) renderedMedia.forEach { it.remeasureImages() }
+        syncMessageMedia()
         // A local draft must not wait for the lazily started model runtime.
         input.isEnabled = state.canEdit
         if (!state.canEdit && input.hasFocus()) unfocus()
@@ -370,6 +398,15 @@ class QuickConversationService : Service() {
         fitWindowBounds()
         if (state.recording) main.postDelayed(recordingTick, 1000)
         if (microphoneService && !state.microphoneBusy) { stopForeground(STOP_FOREGROUND_REMOVE); microphoneService = false }
+    }
+
+    private fun messageMediaVisible() = attached && pickerWindow == null && layout.alpha > 0f && root.alpha > 0f &&
+        root.isAttachedToWindow && root.windowVisibility == View.VISIBLE && root.isShown
+
+    private fun syncMessageMedia() = renderedMedia.forEach { it.syncVisibility() }
+    private fun releaseMessageMedia() {
+        renderedMedia.forEach { it.release() }
+        renderedMedia.clear()
     }
 
     private fun primaryAction(state: QuickConversationState) = composerPrimaryAction(input.text,
@@ -601,6 +638,10 @@ class QuickConversationService : Service() {
     }
     private fun constrain() {
         val area = bounds()
+        if (area != mediaDisplayBounds) {
+            mediaDisplayBounds = area
+            renderedMedia.forEach { it.remeasureImages() }
+        }
         val composerHeight = maxOf(dp(32), input.lineHeight * 2 + input.compoundPaddingTop + input.compoundPaddingBottom) + dp(4)
         val extraHeight = (if (confirmations.visibility != View.GONE) dp(48) else 0) +
             (if (resizeControls.visibility != View.GONE) dp(24) else 0) +
@@ -660,6 +701,7 @@ class QuickConversationService : Service() {
         if (::root.isInitialized && root.viewTreeObserver.isAlive)
             root.viewTreeObserver.removeOnWindowFocusChangeListener(windowFocusListener)
         attached = false
+        releaseMessageMedia()
         if (current.get() === this) current.clear()
         if (hostAttached) { hostAttached = false; host.detach() }
         if (::root.isInitialized && root.isAttachedToWindow) runCatching { manager.removeView(root) }
@@ -697,6 +739,7 @@ class QuickConversationService : Service() {
             service.layout.alpha = 0f
             service.layout.flags = service.layout.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            service.syncMessageMedia()
             service.manager.updateViewLayout(service.root, service.layout)
             return true
         }
@@ -758,6 +801,7 @@ class QuickConversationService : Service() {
                         params.alpha = previousWindowAlpha
                         view.alpha = previousAlpha
                         service.manager.updateViewLayout(view, params)
+                        service.syncMessageMedia()
                     }
                 }
             }
@@ -767,6 +811,7 @@ class QuickConversationService : Service() {
             // Window alpha, not only View alpha, controls untrusted-overlay touch blocking.
             params.alpha = 0f
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            service.syncMessageMedia()
             try { service.manager.updateViewLayout(view, params) }
             catch (error: Exception) { restore(); throw error }
             val unobstructed = { sameWindow() && params.alpha == 0f && view.alpha == 0f &&

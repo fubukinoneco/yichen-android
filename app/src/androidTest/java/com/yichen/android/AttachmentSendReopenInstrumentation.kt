@@ -204,7 +204,18 @@ def labelled_login(source):
         report.put("normal_existing_identity_ui_authentication", true).put("remembered_login_preserved", true)
     }
     private fun showSession(host: MainActivity, owner: Any, session: String) {
-        main { invoke(host, "showChatWorkspace"); check(invoke(owner, "selectConversation", session) == true) }
+        main {
+            invoke(host, "showChatWorkspace")
+            val store = value(owner, "conversationStore") as ConversationStore
+            if (args.getString("release_020") == "true" && store.find(session)?.hidden == true) {
+                // The previous completed test deliberately hid its synthetic rows.
+                // Render their original projection without un-hiding or rewriting them.
+                field(owner, "selectedProjection").set(owner, store.projection(session))
+                invoke(owner, "publish")
+                report.put("hidden_synthetic_rows_rendered_via_test_projection", true)
+                report.put("hidden_rows_restored_to_user_navigation", false)
+            } else check(invoke(owner, "selectConversation", session) == true)
+        }
         await("real_main_file_card_missing") { main { views(host.window.decorView).any { it is ChatMediaFileCard } } }
     }
     private fun verify(baseline: JSONObject, coldOnly: Boolean) {
@@ -349,11 +360,13 @@ def labelled_login(source):
         report.put("mode", mode).put("checks", checks).put("process_id", Process.myPid())
         var success = false
         try {
+            val release020 = args.getString("release_020") == "true"
             check(args.getString("synthetic_install") == "true" && mode in setOf("legacy", "verify", "reopen") &&
-                args.keySet() == setOf("mode", "synthetic_install"))
+                args.keySet() == (setOf("mode", "synthetic_install") + if (release020) setOf("release_020") else emptySet()))
+            check(!release020 || mode == "reopen")
             val info = targetContext.packageManager.getPackageInfo(targetContext.packageName, 0)
-            check(info.versionName == if (mode == "legacy") "0.1.76" else "0.1.77")
-            check(info.longVersionCode == if (mode == "legacy") 77L else 78L)
+            check(info.versionName == if (release020) "0.2.0" else if (mode == "legacy") "0.1.76" else "0.1.77")
+            check(info.longVersionCode == if (release020) 83L else if (mode == "legacy") 77L else 78L)
             report.put("target_version_name", info.versionName).put("target_version_code", info.longVersionCode)
             val baseline = originalBaseline()
             identityRoot = File(baseline.getJSONObject("identity").getString("identity_directory")).canonicalFile
