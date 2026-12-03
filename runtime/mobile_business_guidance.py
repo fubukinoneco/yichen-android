@@ -140,8 +140,9 @@ def package_operation_guide(package_id):
         return capability_operation_guide("beichen.outbound.list_routes") + capability_operation_guide("beichen.outbound.send_text")
     if package_id == "beichen.behavior.creation.tools":
         return "本地工具构建用 beichen_tools_guide，按缺口读取 workflow、owners 或 directory；用原候选、实际测试与登记回执区分各阶段。"
-    if package_id == "beichen.behavior.creation.sequence":
-        return "序轨/受管Skill按需读 sequence_authoring_guide 的 workflow、nodes、resources 或 owners；已有精确接口直接使用，说明不授予权限。"
+    if package_id in {"beichen.behavior.creation.skill", "beichen.behavior.creation.sequence"}:
+        return ("Skill 作者工具按需读取 beichen_skill_authoring_guide 的 workflow、nodes、resources 或 owners。"
+            "现成 Skill 用 beichen_skill_list、beichen_skill_describe、beichen_skill_invoke；说明不授予执行权限。")
     if package_id == "beichen.behavior.creation.workbench":
         return capability_operation_guide("beichen.workbench.task_submit")
     if package_id == "beichen.behavior.creation.component_pages":

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from functools import wraps
 
-from core.beichen_hub.capabilities import packages, registry
+from core.beichen_hub.capabilities import registry
 from core.beichen_hub.capabilities.provider import CapabilityRegistration
 from core.beichen_hub.contracts import (CapabilityAccessProfile, CapabilityDefinition,
     CapabilityExposureMode, CapabilityFailurePolicy, CapabilityPackage,
@@ -39,7 +39,6 @@ def install_meme_metadata():
     if getattr(original, "android_meme_tools", False):
         return
     specs = {name: (schema, effect) for name, _, schema, effect in DEFINITIONS}
-    packages.D0_CAPABILITY_IDS = packages.D0_CAPABILITY_IDS | {PREFIX + name for name in specs}
 
     @wraps(original)
     def metadata(definition):
@@ -53,7 +52,7 @@ def install_meme_metadata():
             "access_profile": CapabilityAccessProfile.ORDINARY if effect == CapabilitySideEffect.READ else CapabilityAccessProfile.EFFECTFUL,
             "behavior_path": ("沟通与外部交互", "查询表情包", name),
             "canonical_action_ref": definition.canonical_action_ref, "prerequisite_kind": None,
-            "foundational": True, "side_effect": effect, "enabled": definition.enabled,
+            "foundational": False, "side_effect": effect, "enabled": definition.enabled,
             "llm_callable": definition.llm_callable}
 
     metadata.android_meme_tools = True

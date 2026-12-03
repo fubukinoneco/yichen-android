@@ -174,6 +174,9 @@ internal class MobilePetView(context: Context) : View(context) {
     private var dragFrame: Runnable? = null
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var doubleTapAction: (() -> Unit)? = null
+    private var holdAction: (() -> Unit)? = null
+    private var holdTask: Runnable? = null
+    private val holdMillis = 2_000L
     private var doubleTapPending = false
     private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
@@ -285,6 +288,11 @@ internal class MobilePetView(context: Context) : View(context) {
     fun setOnDoubleTapListener(action: (() -> Unit)?) {
         cancelTapGesture()
         doubleTapAction = action
+    }
+
+    fun setOnHoldListener(action: (() -> Unit)?) {
+        cancelTapGesture()
+        holdAction = action
     }
 
     fun setForegroundVisible(visible: Boolean) {
@@ -641,10 +649,26 @@ internal class MobilePetView(context: Context) : View(context) {
     }
 
     private fun cancelTapGesture() {
+        holdTask?.let { removeCallbacks(it) }
+        holdTask = null
         doubleTapPending = false
         val now = SystemClock.uptimeMillis()
         val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
         try { tapDetector.onTouchEvent(cancel) } finally { cancel.recycle() }
+    }
+
+    private fun scheduleHold() {
+        val action = holdAction ?: return
+        holdTask?.let { removeCallbacks(it) }
+        val task = Runnable {
+            if (dragPointer != -1 && !dragging && usable()) {
+                cancelTapGesture()
+                dragPointer = -1
+                action()
+            } else holdTask = null
+        }
+        holdTask = task
+        postDelayed(task, holdMillis)
     }
 
     private fun dispatchTapGesture(event: MotionEvent) {
@@ -664,6 +688,7 @@ internal class MobilePetView(context: Context) : View(context) {
                 downX = placedX ?: x; downY = placedY ?: y; dragging = false
                 doubleTapPending = false
                 if (doubleTapAction != null) dispatchTapGesture(event)
+                scheduleHold()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -689,6 +714,8 @@ internal class MobilePetView(context: Context) : View(context) {
                     event.pointerCount == 1 && event.getPointerId(0) == dragPointer &&
                     dx * dx + dy * dy <= touchSlop * touchSlop
                 if (click) {
+                    holdTask?.let { removeCallbacks(it) }
+                    holdTask = null
                     if (doubleTapAction == null) performClick() else dispatchTapGesture(event)
                 } else cancelTapGesture()
                 dragPointer = -1; dragging = false

@@ -189,7 +189,6 @@ class MainActivity : Activity() {
     private val pageScrollPositions = linkedMapOf<String, Int>()
     private var modelForm: ModelForm? = null
     private var sharedChannelsPage: SharedChannelsPage? = null
-    private var workbenchChannelsPage: SharedChannelsPage? = null
     private var emptyPet: MobilePetView? = null
     private var avatarPet: MobilePetView? = null
     private var emptyBrand: ImageView? = null
@@ -258,7 +257,7 @@ class MainActivity : Activity() {
     private var inspirationRefresh: Button? = null
     private var renderedInspiration = ""
     private var workbenchPage: WorkbenchPage? = null
-    private var sequencePage: SequencePage? = null
+    private var skillPage: SkillPage? = null
     private var personaPage: PersonaPage? = null
     private var memeLibraryPage: MemeLibraryPage? = null
     private var memeLibrary: MobileMemeLibrary? = null
@@ -503,7 +502,6 @@ class MainActivity : Activity() {
         drawerPlanning?.setSidebarHeightListener(null)
         capturePageDrafts()
         sharedChannelsPage?.release()
-        workbenchChannelsPage?.release()
         workbenchPage?.release()
         personaPage?.release()
         memeLibraryPage?.release(); memeLibraryPage = null
@@ -544,7 +542,6 @@ class MainActivity : Activity() {
         if (backCallbackRegistered) onBackInvokedDispatcher.unregisterOnBackInvokedCallback(backCallback)
         modelForm?.clearSecret()
         sharedChannelsPage?.clearSecrets()
-        workbenchChannelsPage?.clearSecrets()
         clearIdentitySecrets()
         if (!isChangingConfigurations && (pendingIdentityBackup != null || identityImportPicking)) owner.finishIdentityDocumentOperation()
         if (!isChangingConfigurations) {
@@ -636,7 +633,7 @@ class MainActivity : Activity() {
         drawerScrollPosition = state.getInt("ui:drawerScroll")
         state.getBundle("ui:pageScrolls")?.let { scrolls ->
             scrolls.keySet().filter { it in PAGE_KEYS }.forEach { page ->
-                pageScrollPositions[page] = scrolls.getInt(page)
+                pageScrollPositions[canonicalRoute(page)] = scrolls.getInt(page)
             }
         }
         if (state.containsKey("ui:modelBaseUrl")) {
@@ -671,7 +668,6 @@ class MainActivity : Activity() {
         notebookPage?.let { owner.rememberFormDraft("notebook", scope, it.checkpoint()) }
         runtimePolicyPage?.let { owner.rememberFormDraft("runtime_policy", scope, it.checkpoint()) }
         sharedChannelsPage?.let { owner.rememberFormDraft(MobileChannelOwner.BEICHEN.draftKey, scope, it.captureDraft()) }
-        workbenchChannelsPage?.let { owner.rememberFormDraft(MobileChannelOwner.WORKBENCH.draftKey, scope, it.captureDraft()) }
         speechSettingsPage?.let { owner.rememberFormDraft("speech", scope, it.captureDraft()) }
         workbenchPage?.let { owner.rememberFormDraft("workbench", scope, it.captureDraft()) }
         automaticTasksPage?.let { owner.rememberFormDraft("automation", scope, it.checkpoint()) }
@@ -697,8 +693,6 @@ class MainActivity : Activity() {
         modelForm?.clearSecret()
         sharedChannelsPage?.release()
         sharedChannelsPage = null
-        workbenchChannelsPage?.release()
-        workbenchChannelsPage = null
         emptyPet?.setPresentationEnabled(false)
         avatarPet?.setPresentationEnabled(false)
         emptyPet = null
@@ -740,8 +734,8 @@ class MainActivity : Activity() {
         authoredComponentTitles.clear()
         workbenchPage?.release()
         workbenchPage = null
-        sequencePage?.release()
-        sequencePage = null
+        skillPage?.release()
+        skillPage = null
         personaPage?.release()
         personaPage = null
         memeLibraryPage?.release(); memeLibraryPage = null
@@ -951,6 +945,13 @@ class MainActivity : Activity() {
             setOnClickListener { selectWorkMode() }
         }
         titleRow.addView(workModeSelector)
+        titleRow.addView(iconButton(R.drawable.ic_ui_smile, R.string.ui_pet_summon).apply {
+            tag = "chat:pet-summon"
+            setOnClickListener {
+                if (navigation.lastOrNull() == CHAT && !drawerOpen && !remoteWorkspaceSelected())
+                    petController?.summon()
+            }
+        }, squareParams())
         headings.addView(titleRow)
         statusView = label(R.string.status_disconnected, 13f).apply {
             tag = "chat:status"
@@ -1359,7 +1360,7 @@ class MainActivity : Activity() {
         val manualInputAllowed = manualConversationInputAllowed(state.activeRunId, state.activeRunSessionId,
             state.selectedConversation.sessionId, state.pendingInteraction?.kind)
         return memoryScope(state) != null && !state.busy && !owner.microphoneBusy && !owner.voiceWakeInputBusy &&
-            !owner.userAttachmentBusy && manualInputAllowed
+            !owner.userAttachmentBusy && !state.interactionProjectionPending && manualInputAllowed
     }
 
     private fun composerActionState(state: HubUiState) = composerPrimaryAction(input.text,
@@ -1443,7 +1444,7 @@ class MainActivity : Activity() {
         if (route !in PAGE_KEYS && !isAuthoredComponentRoute(route)) return
         if (route == "workspaces") { workspaceUi?.showWorkspaceDialog(); return }
         if (navigation.last() == route) {
-            if (page == "workbench_model") workbenchPage?.selectChannels()
+            if (page == "workbench_model") workbenchPage?.selectModels()
             return
         }
         resetRootBackConfirmation()
@@ -1455,7 +1456,7 @@ class MainActivity : Activity() {
         closeDrawer()
         navigation.add(route)
         ensurePage(route)
-        if (page == "workbench_model") workbenchPage?.selectChannels()
+        if (page == "workbench_model") workbenchPage?.selectModels()
         showTopPage()
         render(owner.snapshot())
         if (route == "experimental_core") owner.refreshGovernance()
@@ -1493,6 +1494,7 @@ class MainActivity : Activity() {
     private fun canonicalRoute(page: String) = when (page) {
         "device_voice" -> "voice"
         "workbench_model" -> "workbench"
+        "tools" -> "skill"
         "framework_catalog", "components" -> "module_preview"
         else -> page
     }
@@ -1672,6 +1674,8 @@ class MainActivity : Activity() {
     }
 
     private fun showDrawer() {
+        // Preserve the outgoing draft before drawer search can hold the store lock.
+        captureViewState()
         val overlay = drawer ?: buildDrawer().also {
             drawer = it
             root.addView(it, FrameLayout.LayoutParams(
@@ -1965,7 +1969,6 @@ class MainActivity : Activity() {
                 contentDescription = conversation.label
                 isFocusable = true
                 setOnClickListener {
-                    captureViewState()
                     if (owner.selectConversation(conversation.sessionId)) closeDrawer()
                 }
             }
@@ -2388,7 +2391,7 @@ class MainActivity : Activity() {
                 addSetting(contents, R.string.ui_furnace, R.drawable.ic_ui_sparkles,
                     R.string.ui_furnace_summary, "furnace")
                 addSetting(contents, R.string.ui_memory, R.drawable.ic_ui_layers, R.string.ui_formal_settings_summary, "memory")
-                addSetting(contents, R.string.ui_sequence_title, R.drawable.ic_ui_shield, R.string.ui_sequence_registry, "tools")
+                addSetting(contents, R.string.ui_sequence_title, R.drawable.ic_ui_layers, R.string.ui_tools, "skill")
                 addSetting(contents, R.string.ui_automation, R.drawable.ic_ui_clock, R.string.ui_automation_settings_summary, "automation")
                 addSetting(contents, R.string.ui_experiments, R.drawable.ic_ui_shield,
                     R.string.ui_experiments_summary, "experiments")
@@ -2500,9 +2503,9 @@ class MainActivity : Activity() {
             }
             "identity" -> buildIdentityPage(contents)
             "workbench" -> buildWorkbench(contents)
-            "tools" -> {
-                sequencePage = SequencePage(this, displayProfile,
-                    invoke = { operation, payload, reply -> owner.requestModule("sequence", operation, payload, reply) },
+            "skill" -> {
+                skillPage = SkillPage(this, displayProfile,
+                    invoke = { operation, payload, reply -> owner.requestModule("skill", operation, payload, reply) },
                     currentScope = { sequenceScope(owner.snapshot()) }).also { contents.addView(it) }
             }
             "memory" -> {
@@ -3723,19 +3726,15 @@ class MainActivity : Activity() {
     }
 
     private fun buildWorkbench(contents: LinearLayout) {
-        val channels = SharedChannelsPage(this, displayProfile,
-            invoke = { operation, payload, reply -> owner.requestModule("workbench_channels", operation, payload, reply) },
-            connected = { memoryScope(owner.snapshot()) != null },
-            channelOwner = MobileChannelOwner.WORKBENCH, embedded = true).also {
-                owner.formDraft(MobileChannelOwner.WORKBENCH.draftKey, memoryScope(owner.snapshot()))?.let(it::restoreDraft)
-                workbenchChannelsPage = it
-            }
         workbenchPage = WorkbenchPage(this, displayProfile,
-            invoke = { operation, payload, reply -> owner.requestModule("workbench", operation, payload, reply) },
+            invoke = { operation, payload, reply ->
+                val module = if (operation == "search.snapshot" || operation == "search.apply") "workbench_channels" else "workbench"
+                owner.requestModule(module, operation, payload, reply)
+            },
             currentScope = { memoryScope(owner.snapshot()) },
             localAvailable = { memoryScope(owner.snapshot()) != null },
             refreshHost = { owner.refreshWorkbench() },
-            resumeFeedback = { owner.resumeWorkbenchFeedback() }, channelsPage = channels).also {
+            resumeFeedback = { owner.resumeWorkbenchFeedback() }).also {
                 owner.formDraft("workbench", memoryScope(owner.snapshot()))?.let(it::restoreDraft)
                 contents.addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 it.setForeground(activityForeground && navigation.last() == "workbench")
@@ -3980,6 +3979,31 @@ class MainActivity : Activity() {
         contents.addView(choices)
         chatBackground?.addSettings(contents, displayProfile)
         chatAppearance?.addSettings(contents, displayProfile)
+        contents.addView(SettingsActionRow(this, displayProfile).apply {
+            setPadding(0, gap(12), 0, 0)
+            addView(commandButton(R.string.ui_settings_restore_defaults, R.drawable.ic_ui_refresh, false).apply {
+                tag = "display:restore"
+                setOnClickListener { confirmAppearanceRestore() }
+            })
+        })
+    }
+
+    private fun confirmAppearanceRestore() {
+        val source = owner.chatBackgroundBinding() ?: return
+        AlertDialog.Builder(this).setTitle(R.string.ui_settings_restore_defaults)
+            .setMessage(R.string.ui_appearance_restore_confirm)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.ui_settings_restore_defaults) { _, _ ->
+                if (isFinishing || isDestroyed || navigation.lastOrNull() != "appearance" ||
+                    !source.matches(owner.chatBackgroundBinding())) return@setPositiveButton
+                val appearance = chatAppearance?.restoreDefaults(source) == true
+                val background = chatBackground?.restoreDefaults(source) == true
+                val size = displayProfile.percent == UiDisplayProfile.DEFAULT_PERCENT ||
+                    (source.matches(owner.chatBackgroundBinding()) && owner.setDisplayProfile(UiDisplayProfile.DEFAULT_PERCENT))
+                android.widget.Toast.makeText(this,
+                    if (appearance && background && size) R.string.ui_appearance_restore_done else R.string.ui_appearance_restore_failed,
+                    android.widget.Toast.LENGTH_SHORT).show()
+            }.show().also { SettingsLayout.dialog(it, displayProfile) }
     }
 
     private fun legacyPetEnabled() = getSharedPreferences("mobile_pet_presentation", MODE_PRIVATE)
@@ -4069,7 +4093,8 @@ class MainActivity : Activity() {
             "planning" -> R.drawable.ic_ui_calendar
             "persona", "avatar" -> R.drawable.ic_ui_user
             "voice", "device_voice" -> R.drawable.ic_ui_volume
-            "tools", "device", "experimental_core" -> R.drawable.ic_ui_shield
+            "skill" -> R.drawable.ic_ui_sparkles
+            "device", "experimental_core" -> R.drawable.ic_ui_shield
             "appearance" -> R.drawable.ic_ui_sliders
             "workspaces", "workbench" -> R.drawable.ic_ui_network
             "background", "automation", "experimental_auto" -> R.drawable.ic_ui_clock
@@ -4361,7 +4386,7 @@ class MainActivity : Activity() {
             else -> R.string.ui_memory_library
         }
         "memory_maintenance" -> R.string.ui_memory_maintenance_title
-        "tools" -> R.string.ui_sequence_title
+        "skill" -> R.string.ui_sequence_title
         "automation" -> R.string.ui_automation
         "experiments" -> R.string.ui_experiments
         "experimental_auto" -> R.string.ui_auto_organize
@@ -4397,7 +4422,7 @@ class MainActivity : Activity() {
         microphoneSettingsPrompt?.let { (dialog, current) -> if (!current()) dialog.dismiss() }
         owner.setConversationDebugVisible(activityForeground && navigation.last() == CHAT && !drawerOpen && !remoteWorkspaceSelected())
         renderPet(state)
-        sequencePage?.project(sequenceScope(state))
+        skillPage?.project(sequenceScope(state))
         personaPage?.project(sequenceScope(state))
         memeLibraryPage?.project(memeScope(state))
         memeLibraryPage?.setForeground(activityForeground && navigation.last() == "memes")
@@ -4486,7 +4511,6 @@ class MainActivity : Activity() {
         renderInspiration(state)
         renderWorkbench(state)
         sharedChannelsPage?.connectionChanged()
-        workbenchChannelsPage?.connectionChanged()
         renderIdentityPage(state)
         renderCognitionBackupPage(state)
         workbenchRecovery.visibility = if (state.workbenchFeedbackPaused) View.VISIBLE else View.GONE
@@ -4708,9 +4732,8 @@ class MainActivity : Activity() {
         if (!activityForeground || navigation.lastOrNull() != CHAT || remoteWorkspaceSelected() || drawerOpen) return null
         val state = owner.snapshot()
         val identity = frameworkStickerScope(state) ?: return null
-        if (state.busy || owner.hasPendingExecution() || owner.microphoneBusy || owner.voiceWakeInputBusy || owner.userAttachmentBusy ||
-            !manualConversationInputAllowed(state.activeRunId, state.activeRunSessionId, state.selectedConversation.sessionId, state.pendingInteraction?.kind)) return null
-        return "$identity\u0000${state.selectedConversation.sessionId}\u0000${state.activeRunId}\u0000${state.pendingInteraction?.interactionId}"
+        if (!composerInputAllowed(state) || owner.hasPendingExecution()) return null
+        return "$identity\u0000${state.selectedConversation.sessionId}\u0000${state.activeRunId}\u0000${state.pendingInteraction?.interactionId}\u0000${state.interactionWaitRevision}"
     }
 
     private fun openLocalFrameworkStickerPanel() {
@@ -4724,14 +4747,21 @@ class MainActivity : Activity() {
             val sessionId = before.selectedConversation.sessionId
             val identity = frameworkStickerScope(before)
             owner.registerFrameworkStickerLocal(id, sessionId) { value, error ->
-                if (source != localFrameworkStickerSource()) { complete("mobile.framework_stickers.scope_changed"); return@registerFrameworkStickerLocal }
-                val failure = value?.optJSONObject("_host_error")?.optString("code")
                 val token = value?.optString("token")?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
+                if (source != localFrameworkStickerSource()) {
+                    token?.let(owner::removeUserAttachment)
+                    complete("mobile.framework_stickers.scope_changed"); return@registerFrameworkStickerLocal
+                }
+                val failure = value?.optJSONObject("_host_error")?.optString("code")
                 if (error != null || !failure.isNullOrBlank() || token == null) {
                     complete(error ?: failure ?: "mobile.framework_stickers.invalid_response"); return@registerFrameworkStickerLocal
                 }
-                val current = { activityForeground && navigation.lastOrNull() == CHAT && !remoteWorkspaceSelected() &&
-                    frameworkStickerScope(owner.snapshot()) == identity && owner.snapshot().selectedConversation.sessionId == sessionId }
+                val current = {
+                    val state = owner.snapshot()
+                    activityForeground && navigation.lastOrNull() == CHAT && !remoteWorkspaceSelected() &&
+                        frameworkStickerScope(state) == identity && state.selectedConversation.sessionId == sessionId &&
+                        state.interactionWaitRevision == before.interactionWaitRevision
+                }
                 val admitted: (String?, String?) -> Unit = { run, problem -> complete(if (run != null && problem == null) null else problem ?: "mobile.framework_stickers.send_unconfirmed") }
                 if (before.pendingInteraction?.kind == "input" && before.activeRunSessionId == sessionId)
                     owner.interact("", "", stillCurrent = current, admitted = admitted, attachmentTokens = listOf(token), preserveComposerDraft = true)
@@ -5015,7 +5045,7 @@ class MainActivity : Activity() {
         private const val STARTUP_DIAGNOSTIC_EXPORT_REQUEST = 19092
         private const val CHAT = "chat"
         private val PAGE_KEYS = setOf(CHAT, "home", "settings", "framework", "diagnostics", "beichen", "furnace", "model", "workbench_model",
-            "inspiration", "appearance", "device", "device_voice", "planning", "components", "memory", "cognition_backup", "memory_browser", "memory_maintenance", "tools",
+            "inspiration", "appearance", "device", "device_voice", "planning", "components", "memory", "cognition_backup", "memory_browser", "memory_maintenance", "skill", "tools",
             "persona", "memes", "framework_stickers", "runtime_policy", "notebook", "voice", "automation", "background", "workspaces", "server_member", "workbench", "avatar", "storage", "about",
             "experiments", "experimental_auto", "experimental_core", "identity", "personal", "framework_catalog", "module_preview", "social_directory", "social_governance")
     }
@@ -5297,6 +5327,8 @@ private data class HubUiState(
     val xingshiHandoffCleanupWarning: Boolean = false,
     val formalLibraryReadBlocked: Boolean = false,
     val formalStateHint: String? = null,
+    val interactionProjectionPending: Boolean,
+    val interactionWaitRevision: Long,
 )
 
 // A View rebuild or an incomplete catalog must not overwrite a chosen credentials page.
@@ -5616,6 +5648,11 @@ private class HubOwner private constructor(private val context: Context) {
     private var activeRunId: String? = null
     private var activeRunSessionId: String? = null
     private var pendingInteraction: PendingUiInteraction? = null
+    // The Run may already be waiting while its ordered interaction UI is absent.
+    @Volatile private var waitingInteractionRunId: String? = null
+    @Volatile private var interactionWaitRevision = 0L
+    private val interactionProjectionPending: Boolean
+        get() = activeRunId != null && waitingInteractionRunId == activeRunId && pendingInteraction == null
     private var pendingConfirmationNotice: MobileConfirmationFact? = null
     private val submittedInteractions = linkedSetOf<String>()
     private val displayedInteractions = linkedSetOf<String>()
@@ -5926,7 +5963,8 @@ private class HubOwner private constructor(private val context: Context) {
         xingshiHandoffCleanup = xingshiHandoffCleanup?.let { JSONObject(it.toString()) },
         xingshiHandoffCleanupWarning = xingshiHandoffCleanupWarning,
         formalLibraryReadBlocked = automaticTaskPort.formalActiveJobCount() > 0,
-        formalStateHint = formalStateHint)
+        formalStateHint = formalStateHint, interactionProjectionPending = interactionProjectionPending,
+        interactionWaitRevision = interactionWaitRevision)
 
     fun currentLocalChatMediaScope(sessionId: String): String? {
         if (selectedProjection.metadata.sessionId != sessionId) return null
@@ -6004,7 +6042,7 @@ private class HubOwner private constructor(private val context: Context) {
         val canEdit = !busy && !identityBusy && !userAttachmentBusy && !(recoveryRequired && !pollPaused)
         val ownsRun = activeRunSessionId == selectedProjection.metadata.sessionId
         val canSend = formalIdentityAvailable() && canEdit && !closing && !channelMutationPending && executionDemand == null &&
-            !microphoneBusy && !voiceWakeInputBusy && !userAttachmentBusy &&
+            !microphoneBusy && !voiceWakeInputBusy && !userAttachmentBusy && !interactionProjectionPending &&
             manualConversationInputAllowed(activeRunId, activeRunSessionId,
                 selectedProjection.metadata.sessionId, pendingInteraction?.kind)
         val canAddMedia = canSend && userAttachmentPort.snapshot().size < MobileUserAttachmentPort.MAX_FILES
@@ -6022,7 +6060,7 @@ private class HubOwner private constructor(private val context: Context) {
 
     private fun quickStickerScope(key: String): String? {
         if (!quickVisible() || key != quickKey() || !quickState().canSend) return null
-        return "$key\u0000${QuickConversationService.dismissalGeneration()}\u0000$activeRunId\u0000${pendingInteraction?.interactionId}"
+        return "$key\u0000${QuickConversationService.dismissalGeneration()}\u0000$activeRunId\u0000${pendingInteraction?.interactionId}\u0000$interactionWaitRevision"
     }
 
     fun quickHost(): QuickConversationHost = object : QuickConversationHost {
@@ -6113,6 +6151,7 @@ private class HubOwner private constructor(private val context: Context) {
             val sessionId = selectedProjection.metadata.sessionId
             val awaitingInput = pendingInteraction?.kind == "input" && activeRunSessionId == sessionId
             val generation = QuickConversationService.dismissalGeneration()
+            val waitRevision = interactionWaitRevision
             registerFrameworkStickerLocal(id, sessionId) { value, error ->
                 val token = value?.optString("token")?.takeIf { it.matches(Regex("[0-9a-f]{32}")) }
                 if (scope != quickStickerScope(key)) {
@@ -6123,7 +6162,8 @@ private class HubOwner private constructor(private val context: Context) {
                 if (error != null || !failure.isNullOrBlank() || token == null) {
                     done(error ?: failure ?: "mobile.framework_stickers.invalid_response"); return@registerFrameworkStickerLocal
                 }
-                val current = { quickVisible() && key == quickKey() && generation == QuickConversationService.dismissalGeneration() }
+                val current = { quickVisible() && key == quickKey() && generation == QuickConversationService.dismissalGeneration() &&
+                    interactionWaitRevision == waitRevision }
                 val admitted: (String?, String?) -> Unit = { run, problem ->
                     done(if (run != null && problem == null) null else problem ?: "mobile.framework_stickers.send_unconfirmed")
                 }
@@ -6509,7 +6549,7 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     fun requestModule(module: String, operation: String, payload: JSONObject, reply: (JSONObject?, String?) -> Unit) {
-        require(module in setOf("component_pages", "channels", "beichen_channels", "workbench_channels", "workbench", "sequence", "work_modes", "formal_memory", "memory_browser", "memory_maintenance", "persona", "runtime_policy", "notebook", "speech", "social", "storage", "automation"))
+        require(module in setOf("component_pages", "channels", "beichen_channels", "workbench_channels", "workbench", "skill", "sequence", "work_modes", "formal_memory", "memory_browser", "memory_maintenance", "persona", "runtime_policy", "notebook", "speech", "social", "storage", "automation"))
         if (ManualLibraryAccess.blocksRequest(module, automaticTaskPort.formalActiveJobCount() > 0)) {
             payload.remove("password")
             reply(null, ManualLibraryAccess.deferredCode); return
@@ -6986,7 +7026,7 @@ private class HubOwner private constructor(private val context: Context) {
     fun pickUserAttachments(activity: MainActivity) {
         if (!foreground || !formalIdentityAvailable() ||
             busy || closing || executionDemand != null || channelMutationPending || microphoneBusy || voiceWakeInputBusy ||
-            userAttachmentBusy || componentActivity.get() !== activity) return
+            userAttachmentBusy || componentActivity.get() !== activity || interactionProjectionPending) return
         if (!manualConversationInputAllowed(activeRunId, activeRunSessionId,
                 selectedProjection.metadata.sessionId, pendingInteraction?.kind)) return
         if (!beginUserAttachments(activity, null)) {
@@ -7378,6 +7418,7 @@ private class HubOwner private constructor(private val context: Context) {
                 reply(JSONObject().put("accepted", false), null); return
             }
             val sessionId = try {
+                selectionGeneration++
                 val created = conversationStore.create("收支分析", message)
                 selectedProjection = conversationStore.projection(created.sessionId)
                 historyWindow = 200; conversationPage = 0; refreshConversations()
@@ -7446,7 +7487,8 @@ private class HubOwner private constructor(private val context: Context) {
         }
         val scope = identityState.optString("auth_session_id")
         val planningFence = PlanningRequestFence(currentPlanningScope())
-        val sequenceLifecycle = module == "sequence" && operation in setOf("management.set_enabled", "management.remove")
+        val skillModule = module == "skill" || module == "sequence"
+        val skillLifecycle = skillModule && operation in setOf("management.set_enabled", "management.remove")
         // A hidden view may clear its password reference without cancelling an admitted command.
         val commandPayload = JSONObject(payload.toString())
         fun clearSearchKey() {
@@ -7457,16 +7499,16 @@ private class HubOwner private constructor(private val context: Context) {
         enqueue(lane = MobileBridgeRequestQueues.laneFor(module, operation, payload.optString("operation")),
             secrets = listOf(config?.apiKey.orEmpty(), payload.optJSONObject("mutation")?.optString("credential_value").orEmpty(),
                 if (searchMutation) commandPayload.optString("api_key") else "",
-                if (sequenceLifecycle) commandPayload.optString("password") else ""),
+                if (skillLifecycle) commandPayload.optString("password") else ""),
             onDiscarded = {
                 clearSearchKey()
-                if (sequenceLifecycle) { commandPayload.remove("password"); payload.remove("password") }
+                if (skillLifecycle) { commandPayload.remove("password"); payload.remove("password") }
                 finishMutation(); reply(null, "component.scope_changed")
             }, task = {
             try {
                 if (((channelMutation || searchMutation) && (scope != identityState.optString("auth_session_id") ||
                     !identityState.optBoolean("authenticated") || !identityState.optBoolean("formal_ready"))) ||
-                    (module in setOf("component_pages", "persona", "memory_maintenance", "runtime_policy", "notebook", "social", "sequence") && (scope != identityState.optString("auth_session_id") ||
+                    ((skillModule || module in setOf("component_pages", "persona", "memory_maintenance", "runtime_policy", "notebook", "social")) && (scope != identityState.optString("auth_session_id") ||
                     !identityState.optBoolean("authenticated") || (module == "social" && !identityState.optBoolean("formal_ready")) ||
                     closing)) ||
                     (module == "planning" && !planningFence.permits(currentPlanningScope(),
@@ -7482,7 +7524,7 @@ private class HubOwner private constructor(private val context: Context) {
                     return@enqueue JSONObject().put("component_error", ManualLibraryAccess.deferredCode)
                         .put("execution", executionProjection())
                 }
-                if (module in setOf("persona", "runtime_policy", "notebook", "sequence", "formal_memory", "automation", "speech") ||
+                if (skillModule || module in setOf("persona", "runtime_policy", "notebook", "formal_memory", "automation", "speech") ||
                     (module == "storage" && operation in setOf("cleanup_list", "cleanup_preview", "cleanup_confirm"))) {
                     call("prepare_local", File(context.filesDir, "beichen").absolutePath)
                 }
@@ -7494,7 +7536,7 @@ private class HubOwner private constructor(private val context: Context) {
                 JSONObject().put("component_error", code).put("execution", executionProjection())
             } finally {
                 clearSearchKey()
-                if (module in setOf("persona", "memory_maintenance", "notebook", "social") || sequenceLifecycle) {
+                if (module in setOf("persona", "memory_maintenance", "notebook", "social") || skillLifecycle) {
                     commandPayload.remove("password")
                     payload.remove("password")
                 }
@@ -7526,7 +7568,7 @@ private class HubOwner private constructor(private val context: Context) {
         }, failure = { message ->
             finishMutation()
             clearSearchKey()
-            if (module in setOf("notebook", "social") || sequenceLifecycle) { commandPayload.remove("password"); payload.remove("password") }
+            if (module in setOf("notebook", "social") || skillLifecycle) { commandPayload.remove("password"); payload.remove("password") }
             if (scope != identityState.optString("auth_session_id") || (module == "planning" &&
                 !planningFence.permits(currentPlanningScope(), identityState.optBoolean("authenticated"), closing))) {
                 reply(null, "component.scope_changed"); return@enqueue
@@ -7592,8 +7634,8 @@ private class HubOwner private constructor(private val context: Context) {
                 for (uri in ComponentDocuments.selections(data)) {
                     val image = ComponentDocuments.copyImage(context, uri, directory)
                     val binding = call("component_register_image", image.file.path, image.displayName, image.mime)
-                    val bytes = image.preview?.let { value -> JSONArray().apply { for (byte in value) put(byte.toInt() and 255) } }
-                    attachments.put(JSONObject().put("binding", binding).put("preview_bytes", bytes ?: JSONObject.NULL)
+                    val preview = image.preview?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
+                    attachments.put(JSONObject().put("binding", binding).put("preview_base64", preview ?: JSONObject.NULL)
                         .put("preview_mime_type", "image/jpeg"))
                 }
                 JSONObject().put("attachments", attachments)
@@ -8485,6 +8527,8 @@ private class HubOwner private constructor(private val context: Context) {
                     automaticObservationPending = false
                     pollPaused = false
                     pendingInteraction = null
+                    waitingInteractionRunId = null
+                    interactionWaitRevision++
                     activeRunId = null
                     activeRunSessionId = null
                     governanceState = null
@@ -8512,6 +8556,7 @@ private class HubOwner private constructor(private val context: Context) {
                     submittedInteractions.clear()
                     displayedInteractions.clear()
                     val scope = if (result.optBoolean("authenticated")) result.getString("identity_directory") else "locked"
+                    selectionGeneration++
                     conversationStore = identityPresentationStores.getOrPut(scope) {
                         ConversationStore(IdentityPresentationContext(context, if (scope == "locked") File(context.filesDir, "ui-locked") else File(scope)))
                     }
@@ -8757,8 +8802,10 @@ private class HubOwner private constructor(private val context: Context) {
         if (!formalIdentityAvailable() || inspirationBusy || inspirationPending() ||
             inspirationAdmissionUnknown || closing) return
         withWorkbenchAdmission(onReady = { startInspirationAdmitted() },
-            onFailure = { inspirationError = if (it.startsWith("mobile.channels."))
-                text(R.string.ui_workbench_configuration_required) else it; publish() })
+            onFailure = { code ->
+                inspirationError = WorkbenchModelOptions.errorResource(code)?.let(::text) ?: code
+                publish()
+            })
     }
 
     private fun startInspirationAdmitted() {
@@ -8861,17 +8908,41 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     fun newConversation(): Boolean = mutatePresentation {
+        selectionGeneration++
         historyWindow = 200
         selectedProjection = conversationStore.projection(conversationStore.create(text(R.string.ui_new_conversation)).sessionId)
         conversationPage = 0
         refreshConversations()
     }
 
-    fun selectConversation(sessionId: String): Boolean = mutatePresentation {
-        historyWindow = 200
-        require(conversationStore.find(sessionId)?.hidden == false) { "Conversation is unavailable" }
-        selectedProjection = conversationStore.projection(conversationStore.select(sessionId).sessionId)
-        refreshConversations()
+    @Volatile private var selectionGeneration = 0L
+
+    fun selectConversation(sessionId: String): Boolean {
+        if (closing || identityBusy || !identityState.optBoolean("authenticated")) return false
+        val store = conversationStore
+        val scope = identityState.optString("auth_session_id")
+        val generation = ++selectionGeneration
+        val result = AtomicReference<ConversationProjection>()
+        fun current() = generation == selectionGeneration && store === conversationStore &&
+            !identityBusy && identityState.optBoolean("authenticated") && identityState.optString("auth_session_id") == scope
+        enqueue(lane = MobileBridgeLane.LOCAL_METADATA, task = {
+            synchronized(store) {
+                check(generation == selectionGeneration)
+                val projection = store.projection(sessionId)
+                require(!projection.metadata.hidden)
+                store.select(sessionId)
+                result.set(projection)
+            }
+            JSONObject()
+        }, success = {
+            if (current()) {
+                historyWindow = 200
+                selectedProjection = result.get()
+                conversationRevision++
+                publish()
+            }
+        }, failure = { if (current()) presentationFailure() })
+        return true
     }
 
     fun renameConversation(sessionId: String, label: String): Boolean = mutatePresentation {
@@ -8882,6 +8953,7 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     fun hideConversation(sessionId: String): Boolean = mutatePresentation {
+        selectionGeneration++
         historyWindow = 200
         val selected = conversationStore.hide(sessionId, text(R.string.ui_new_conversation))
         if (selected.sessionId != selectedProjection.metadata.sessionId) conversationPage = 0
@@ -9161,7 +9233,8 @@ private class HubOwner private constructor(private val context: Context) {
 
     fun startMicrophone(fromQuick: Boolean = false) {
         if (!formalIdentityAvailable() || recoveryRequired || busy || microphoneBusy || voiceWakeInputBusy ||
-            userAttachmentBusy || executionDemand != null || channelMutationPending || !chatPresentationVisible() || closing) return
+            userAttachmentBusy || executionDemand != null || channelMutationPending || !chatPresentationVisible() ||
+            closing || interactionProjectionPending) return
         val target = selectedProjection.metadata.sessionId
         if (!manualConversationInputAllowed(activeRunId, activeRunSessionId, target, pendingInteraction?.kind)) return
         quickMicrophoneRequested = fromQuick
@@ -9284,7 +9357,8 @@ private class HubOwner private constructor(private val context: Context) {
 
     private fun manualMicrophoneCurrent(target: ManualMicrophoneInputTarget): Boolean = target.matches(
         selectedProjection.metadata.sessionId, deviceReadSession, activeRunId, activeRunSessionId,
-        pendingInteraction?.interactionId, pendingInteraction?.kind)
+        pendingInteraction?.interactionId, pendingInteraction?.kind ?:
+            "waiting".takeIf { interactionProjectionPending })
 
     private fun showMicrophoneFailure(error: String, target: ManualMicrophoneInputTarget, generation: Long,
         ticket: MobileBridgeScopeFence.Ticket?, activity: WeakReference<MainActivity>) {
@@ -9326,7 +9400,7 @@ private class HubOwner private constructor(private val context: Context) {
         require(inputModality == null || inputModality == VOICE_INPUT_MODALITY)
         require(attachmentTokens.isEmpty() || inputModality == null)
         val samePathInsertion = activeRunSessionId == selectedProjection.metadata.sessionId &&
-            pendingInteraction == null && ready && !recoveryRequired
+            waitingInteractionRunId != activeRunId && pendingInteraction == null && ready && !recoveryRequired
         if (busy || identityBusy || channelMutationPending || executionDemand != null || microphoneBusy ||
             userAttachmentBusy || (voiceWakeInputBusy && admitted == null) ||
             (activeRunId != null && !samePathInsertion) || closing) {
@@ -9336,6 +9410,7 @@ private class HubOwner private constructor(private val context: Context) {
         val submittedWorkMode = selectedProjection.workModeOverride.orEmpty()
         val scope = identityState.optString("auth_session_id")
         val generation = identityState.optLong("generation")
+        val waitRevision = interactionWaitRevision
         val originalScope = { stillCurrent() && formalIdentityAvailable() &&
             scope == identityState.optString("auth_session_id") && generation == identityState.optLong("generation") }
         val inputAttachments = userAttachmentPort.snapshot().filter { it.token in attachmentTokens }
@@ -9372,7 +9447,8 @@ private class HubOwner private constructor(private val context: Context) {
             } catch (_: Exception) { presentationFailure() }
             Unit
         }
-        val proceed = { submitPrepared(value, inputModality, accepted, originalScope, admitted,
+        val submissionCurrent = { originalScope() && waitRevision == interactionWaitRevision }
+        val proceed = { submitPrepared(value, inputModality, accepted, submissionCurrent, admitted,
             attachmentTokens, submittedSessionId, submittedWorkMode, inputAttachments, previewAccepted, restoreDraft) }
         submittedAttachmentBinding = attachmentBinding
         if (previewAccepted) publish()
@@ -9396,7 +9472,8 @@ private class HubOwner private constructor(private val context: Context) {
         stillCurrent: () -> Boolean, admitted: ((String?, String?) -> Unit)?, attachmentTokens: List<String>,
         submittedSessionId: String, submittedWorkMode: String, inputAttachments: List<MobileUserAttachmentPort.Prepared>,
         previewAccepted: Boolean = false, restoreDraft: () -> Unit = {}) {
-        val samePathInsertion = activeRunSessionId == submittedSessionId && pendingInteraction == null
+        val samePathInsertion = activeRunSessionId == submittedSessionId &&
+            waitingInteractionRunId != activeRunId && pendingInteraction == null
         if (!stillCurrent() || !ready || recoveryRequired || busy || microphoneBusy ||
             userAttachmentBusy || (voiceWakeInputBusy && admitted == null) ||
             (activeRunId != null && !samePathInsertion) || closing) {
@@ -9767,9 +9844,15 @@ private class HubOwner private constructor(private val context: Context) {
         if (activeRunSessionId != null) require(activeRunSessionId == runSessionId) { "Run session_id changed" }
         conversationStore.retainBackendSession(runSessionId, text(R.string.ui_recovered_conversation))
         activeRunSessionId = runSessionId
+        val previousInteraction = pendingInteraction
         pendingInteraction = null
         when (val runStatus = run.optString("status")) {
             "waiting_for_input", "waiting_for_confirmation" -> {
+                val waitingRun = run.optString("run_id")
+                if (waitingInteractionRunId != waitingRun) {
+                    waitingInteractionRunId = waitingRun
+                    interactionWaitRevision++
+                }
                 status = text(if (runStatus == "waiting_for_input") R.string.status_waiting_input
                     else R.string.status_waiting_confirmation)
                 val interaction = run.optJSONObject("pending_interaction")
@@ -9777,9 +9860,10 @@ private class HubOwner private constructor(private val context: Context) {
                 val kind = interaction?.optString("kind").orEmpty()
                 // A submitted reply can still be queued when the first snapshot reports waiting.
                 executionNeedsPoll = id in submittedInteractions
-                if (run.optString("run_id") !in activityBacklogRuns && id.isNotBlank() &&
-                    id !in submittedInteractions && kind in setOf("input", "confirmation")) {
-                    pendingInteraction = PendingUiInteraction(run.optString("run_id"), id, kind,
+                val expectedKind = if (runStatus == "waiting_for_input") "input" else "confirmation"
+                if (waitingRun !in activityBacklogRuns && id.isNotBlank() &&
+                    id !in submittedInteractions && kind == expectedKind) {
+                    pendingInteraction = PendingUiInteraction(waitingRun, id, kind,
                         interaction?.optJSONObject("expected_format")?.toString()?.takeIf { it.length <= 65536 },
                         interaction?.optJSONObject("metadata")?.optBoolean("mobile_sequence_delegate_available", false) == true,
                         interaction?.optString("prompt").orEmpty(),
@@ -9797,12 +9881,14 @@ private class HubOwner private constructor(private val context: Context) {
                 }
             }
             "queued", "running" -> {
+                waitingInteractionRunId = null
                 executionNeedsPoll = true
                 if (!hasError) status = text(if (runStatus == "queued") R.string.status_queued
                     else ActivityPresentation.phaseLabel(run.optString("phase")))
             }
             in terminalStatuses -> {
                 manualMicrophoneTarget?.onRunTerminal(run.optString("run_id"), runStatus)
+                waitingInteractionRunId = null
                 activeRunId = null
                 activeRunSessionId = null
                 executionNeedsPoll = false
@@ -9817,6 +9903,7 @@ private class HubOwner private constructor(private val context: Context) {
                 hasError = runStatus == "failed" || runStatus == "timed_out"
             }
         }
+        if (previousInteraction?.interactionId != pendingInteraction?.interactionId) interactionWaitRevision++
         synchronizeConfirmationNotice()
     }
 

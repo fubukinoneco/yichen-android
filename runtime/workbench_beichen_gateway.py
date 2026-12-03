@@ -37,6 +37,7 @@ from core.beichen_hub.contracts import ResponseTextItem, SubmissionResult, canon
 from core.beichen_hub.errors import HUB_CAPABILITY_EXECUTION_UNCERTAIN, HubRuntimeError
 from core.beichen_hub.sidecar_protocol import SidecarHostGatewayError
 from core.beichen_hub.state_store import RuntimeStateConfigStore
+from core.yichen_llm_workbench.v2.contracts import TaskCancelDisposition
 from core.yichen_llm_workbench.v2.standard_port_contracts import (
     StandardTaskCancelResponse, StandardTaskSubmitRequest, StandardTaskSubmitResponse,
     StandardTaskTerminalReportAckResponse, StandardTaskTerminalReportPullResponse,
@@ -848,9 +849,7 @@ class WorkbenchBeichenGateway:
                 if (receipt["execution_ref"] != row["execution_ref"]
                         or receipt["caller_idempotency_key"] != "beichen-cancel-" + plan["invocation_id"]):
                     _fail("llm.workbench.task_response_invalid")
-                response = {"status": "succeeded", "output": {"local_task_id": binding["local_task_id"],
-                    "cancellation_requested": receipt.get("error") is None, "terminal_confirmed": False,
-                    "error": receipt.get("error")}}
+                response = self._cancel_projection(binding, receipt)
             with self._lock:
                 plan["response"] = deepcopy(response)
             return response
@@ -900,6 +899,13 @@ class WorkbenchBeichenGateway:
             "admitted": response["admitted"], "retryable": response["retryable"],
             "retry_after_unix_ms": response["retry_after_unix_ms"], "lifecycle_state": response["lifecycle_state"],
             "display": binding["request"]["display_name"], "error": response["error"]}}
+
+    @staticmethod
+    def _cancel_projection(binding, receipt):
+        return {"status": "succeeded", "output": {"local_task_id": binding["local_task_id"],
+            "cancellation_requested": receipt["disposition"] in (
+                TaskCancelDisposition.CANCELLING.value, TaskCancelDisposition.ALREADY_CANCELLING.value),
+            "terminal_confirmed": False, "error": receipt["error"]}}
 
     def _task_get(self, run_id, record, payload):
         if set(payload) != {"task_id"}:
@@ -996,9 +1002,7 @@ class WorkbenchBeichenGateway:
                 raise HubRuntimeError(HUB_CAPABILITY_EXECUTION_UNCERTAIN,
                     "Workbench cancellation outcome is unknown for local_task_id=" + binding["local_task_id"]
                     + ". Keep the original task; cancellation has not confirmed terminal completion.") from error
-            return {"status": "succeeded", "output": {"local_task_id": binding["local_task_id"],
-                "cancellation_requested": receipt.get("error") is None, "terminal_confirmed": False,
-                "error": receipt.get("error")}}
+            return self._cancel_projection(binding, receipt)
 
     def registered_feedback_owner(self, run_id, record):
         """Read-only trusted mapping; arbitrary source metadata is not evidence."""
@@ -1315,7 +1319,10 @@ class WorkbenchBeichenGateway:
         if canonical_json_hash(owner_record.root_event.model_dump(mode="json")) != binding["owner_event_sha256"]:
             _fail("beichen.workbench_task_binding_invalid")
         if row["request_json"] is None:
-            if binding.get("expires_at_unix_ms", 0) <= time.time_ns() // 1_000_000:
+            # Direct bindings can be visible before their request is recorded;
+            # only a legacy preparation has an expiration deadline.
+            expires_at = binding.get("expires_at_unix_ms")
+            if expires_at is not None and expires_at <= time.time_ns() // 1_000_000:
                 _fail("yichen.tool_gateway_preparation_unavailable")
             return
         if not row["execution_ref"]:

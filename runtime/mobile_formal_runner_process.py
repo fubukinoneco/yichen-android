@@ -10,6 +10,7 @@ import inspect
 from types import FunctionType, SimpleNamespace
 from core.llm_core.contracts import ChatOutput, Operation
 from core.beichen_hub.contracts import LLMInvocationOutcome
+from mobile_budget_feedback import project_run_budget
 from mobile_formal_context import formal_context_owner
 from mobile_provider_input_budget import budget_provider_input
 from mobile_formal_tool_projection import project_formal_tools
@@ -262,6 +263,8 @@ def process(self, context: RunContext) -> RunDirective:
                     duration_ms=elapsed_ms(projected_started), prior_message_count=len(frozen_prompt.prior_messages),
                     continuation_message_count=len(frozen_prompt.continuation_messages),
                     tool_schema_count=len(frozen_prompt.capability_catalog.tools))
+            frozen_prompt = project_run_budget(self._prompt_manager, frozen_prompt, context, budget_segment,
+                first_invocation=session.model_invocation_count == 0)
             input_budget_tokens = (
                 self.config.max_context_tokens
                 - self.config.reserved_output_tokens
@@ -1090,6 +1093,7 @@ def bind_formal_process(original):
     if original.__closure__ is not None or process.__closure__ is not None:
         raise RuntimeError("mobile.formal.process_closure_changed")
     namespace = dict(original.__globals__)
+    namespace["project_run_budget"] = project_run_budget
     namespace["formal_context_owner"] = formal_context_owner
     namespace["budget_provider_input"] = budget_provider_input
     namespace["project_formal_tools"] = project_formal_tools

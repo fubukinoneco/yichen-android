@@ -70,6 +70,7 @@ class WorkspaceDocumentFiles:
             raise DocumentFileError("storage_unavailable", known_no_effect=True, message=
                 "请到易辰框架权限授权北辰工作文件夹；普通新文件不会回退到私有目录。")
         signal, finished, native_thread = None, None, None
+        cancellation_sent = False
 
         def stopped():
             try:
@@ -105,29 +106,33 @@ class WorkspaceDocumentFiles:
 
                 native_thread = threading.Thread(target=invoke_native, daemon=True, name="android-document-io")
                 native_thread.start()
-                cancellation_sent = False
                 # The original callback may reenter the caller's identity RLock.
                 while not finished.wait(0.05):
-                    if not cancellation_sent and stopped():
-                        signal.cancel()
+                    if stopped():
                         cancellation_sent = True
+                        signal.cancel()
+                        if not finished.wait(.1):
+                            raise DocumentFileError("cancelled", known_no_effect=operation not in _MUTATING)
+                        break
                 if "error" in outcome:
                     raise outcome["error"]
                 raw = str(outcome["value"])
             if len(raw.encode("utf-8")) > 128 * 1024:
                 raise ValueError("result limit")
             value = json.loads(raw)
+        except DocumentFileError:
+            raise
         except Exception:
             raise DocumentFileError("native_unavailable", known_no_effect=operation in
                 {"status", "describe", "list", "prepare_delete", "read_text_for_update"}) from None
         finally:
             if native_thread is not None and native_thread.ident is not None:
-                if not finished.is_set():
+                if not finished.is_set() and not cancellation_sent:
                     try:
                         signal.cancel()
                     except Exception:
                         pass
-                native_thread.join()
+                native_thread.join(timeout=.1)
         if not isinstance(value, dict):
             raise DocumentFileError("native_result_invalid")
         if value.get("ok") is not True:
@@ -269,12 +274,12 @@ class WorkspaceDocumentFiles:
         return binding, relative
 
     @contextmanager
-    def _source(self, binding, path, cancelled, *, cancellable_open=False):
+    def _source(self, binding, path, cancelled, *, cancellable_open=False, for_delivery=False):
         cancel = cancelled if cancelled is not None else lambda: False
         describe_arguments = {"binding_id": binding, "path": path}
         frozen = self._call("describe", describe_arguments, cancelled=cancelled)
         descriptor = None
-        finished, watcher = None, None
+        opener = None
         try:
             if cancel():
                 raise DocumentFileError("cancelled", known_no_effect=True)
@@ -283,16 +288,35 @@ class WorkspaceDocumentFiles:
                 signal = self.native.newDocumentCancellation()
                 finished = threading.Event()
                 deadline = time.monotonic() + 20
-                def watch_open():
-                    while not finished.wait(.05):
-                        if cancel() or time.monotonic() >= deadline:
-                            signal.cancel()
-                            return
-                watcher = threading.Thread(target=watch_open, daemon=True, name="android-media-source-open-cancel")
-                watcher.start()
-                descriptor = self.native.openWorkspaceDocument(*open_arguments, signal)
+                failure = None
+                handoff = threading.Lock()
+                abandoned = False
+
+                def open_source():
+                    nonlocal descriptor, failure
+                    try:
+                        opened = self.native.openWorkspaceDocument(*open_arguments, signal)
+                        with handoff:
+                            if not abandoned:
+                                descriptor = opened
+                                return
+                        opened.close()
+                    except BaseException as error:
+                        failure = error
+                    finally:
+                        finished.set()
+
+                opener = threading.Thread(target=open_source, daemon=True, name="android-document-source-open")
+                opener.start()
+                # Poll authority on the caller, which can already hold the identity RLock.
+                while not finished.wait(.05):
+                    if time.monotonic() >= deadline or cancel():
+                        signal.cancel()
+                        raise DocumentFileError("cancelled", known_no_effect=True)
                 if signal.isCanceled() or cancel() or time.monotonic() >= deadline:
                     raise DocumentFileError("cancelled", known_no_effect=True)
+                if failure is not None:
+                    raise failure
             else:
                 descriptor = self.native.openWorkspaceDocument(*open_arguments)
             handle = os.dup(int(descriptor.getFd()))
@@ -301,10 +325,12 @@ class WorkspaceDocumentFiles:
         except Exception:
             raise DocumentFileError("read_unavailable", known_no_effect=True) from None
         finally:
-            if finished is not None:
-                finished.set()
-            if watcher is not None:
-                watcher.join(timeout=.2)
+            if opener is not None and opener.ident is not None:
+                if not finished.is_set() and not signal.isCanceled():
+                    signal.cancel()
+                with handoff:
+                    abandoned = True
+                opener.join(timeout=.1)
             if descriptor is not None:
                 descriptor.close()
         with os.fdopen(handle, "rb") as stream:
@@ -315,11 +341,24 @@ class WorkspaceDocumentFiles:
             stream.seek(0)
 
             def unchanged():
-                return (not cancel() and self.legacy._fingerprint(before) == self.legacy._fingerprint(os.fstat(stream.fileno()))
-                    and self._call("describe", describe_arguments, cancelled=cancelled) == frozen)
+                if cancel() or self.legacy._fingerprint(before) != self.legacy._fingerprint(os.fstat(stream.fileno())):
+                    return False
+                try:
+                    current = self._call("describe", describe_arguments, cancelled=cancelled)
+                except DocumentFileError as error:
+                    if for_delivery and error.code in {"mobile.documents.binding_changed", "mobile.documents.file_not_found",
+                            "mobile.documents.document_source_changed"}:
+                        return False
+                    raise
+                if for_delivery:
+                    # SAF can refresh last_modified without changing the source file.
+                    return all(current.get(key) == frozen.get(key) for key in (
+                        "binding_id", "path", "uri", "parent_uri", "name", "size_bytes"))
+                return current == frozen
 
             yield stream, unchanged
-            if not unchanged():
+            # A delivery already checked the source before publishing its private copy.
+            if not for_delivery and not unchanged():
                 raise DocumentFileError("document_source_changed", known_no_effect=True)
 
     def invoke(self, operation, arguments, *, cancelled=None):
@@ -385,8 +424,10 @@ class WorkspaceDocumentFiles:
             raise DocumentFileError("arguments_invalid", known_no_effect=True)
         completed = False
         try:
-            with self._source(binding, relative, cancelled) as (stream, unchanged):
-                if operation == "deliver_file":
+            for_delivery = operation == "deliver_file"
+            with self._source(binding, relative, cancelled, cancellable_open=for_delivery,
+                    for_delivery=for_delivery) as (stream, unchanged):
+                if for_delivery:
                     result = self.legacy.deliver_stream(arguments, relative_parts(relative), stream,
                         cancelled=cancel, unchanged=unchanged)
                     completed = True
@@ -451,7 +492,8 @@ class _WorkspaceArchiveFiles(DocumentFiles):
                 relative_parts(combined)
                 self.owner._reference(self.binding, combined)
             except DocumentFileError:
-                raise DocumentFileError("archive_path_invalid", known_no_effect=True) from None
+                raise DocumentFileError("archive_path_invalid", known_no_effect=True,
+                    details={"archive_stage": "destination_path", "archive_reason": "combined_path_rejected"}) from None
         staging = self.root.parent / "workspace_document_staging"
         staging.mkdir(mode=0o700, exist_ok=True)
         if staging.is_symlink() or staging.resolve() != staging.absolute():

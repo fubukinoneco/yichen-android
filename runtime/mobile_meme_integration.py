@@ -22,6 +22,7 @@ from core.beichen_hub.information_control.contracts import (
 )
 from core.beichen_hub.response_projector import project_tool_result_attachments
 from mobile_document_files import DocumentFiles
+from mobile_meme_guidance import EMPTY_MEME_PROMPT
 
 
 _FINALIZED = "mobile_meme_finalized"
@@ -323,7 +324,7 @@ class MobileMemeIntegration:
                         "rendered_block": manager._module_block(module.module_id, content),
                         "content_hash": manager._hash_text(content),
                         "sources": [*module.sources, "runtime:android.memes"]})
-                elif module.module_id == PromptModuleId.OUTPUT_PROTOCOL:
+                elif module.module_id == PromptModuleId.OUTPUT_PROTOCOL and guidance != EMPTY_MEME_PROMPT:
                     content = module.rendered_content + (
                         "\n\n北辰内置正文表情标记是上述外部工具规则的窄例外：按当前表情词表的独立正文行指令即可，"
                         "由宿主在原位置转成图片，不是伪造JSON工具调用；普通表情表达无需catalog/query/send工具轮次。"

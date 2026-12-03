@@ -207,7 +207,8 @@ def labelled_login(source):
         main {
             invoke(host, "showChatWorkspace")
             val store = value(owner, "conversationStore") as ConversationStore
-            if (args.getString("release_020") == "true" && store.find(session)?.hidden == true) {
+            if ((args.getString("release_020") == "true" || args.getString("release_021") == "reopen") &&
+                store.find(session)?.hidden == true) {
                 // The previous completed test deliberately hid its synthetic rows.
                 // Render their original projection without un-hiding or rewriting them.
                 field(owner, "selectedProjection").set(owner, store.projection(session))
@@ -249,6 +250,10 @@ def labelled_login(source):
         var host = launch()
         val owner = main { requireNotNull(value(host, "owner")) }
         unlock(host, owner, baseline)
+        val release021 = args.getString("release_021") == "reopen"
+        val originalProjection = if (release021) main { value(owner, "selectedProjection") } else null
+        val retainedStore = if (release021) main { value(owner, "conversationStore") as ConversationStore } else null
+        val originallySelected = retainedStore?.let { main { it.selected().sessionId } }
         showSession(host, owner, legacy)
         note("retained_076_raw_local_reference_row_renders_after_normal_077_authentication")
         if (coldOnly) {
@@ -260,9 +265,17 @@ def labelled_login(source):
                 .put("send_session", session)
             note("fresh_process_normal_login_reopens_exact_old_and_new_attachment_json")
             main {
-                check(invoke(owner, "selectConversation", state.getString("original_identity_session")) == true)
-                check(invoke(owner, "hideConversation", session) == true)
-                check(invoke(owner, "hideConversation", legacy) == true)
+                if (release021) {
+                    checkNotNull(retainedStore)
+                    check(retainedStore.selected().sessionId == originallySelected && retainedStore.find(session)?.hidden == true &&
+                        retainedStore.find(legacy)?.hidden == true) { "attachment_regression.release_021_navigation_changed" }
+                    field(owner, "selectedProjection").set(owner, checkNotNull(originalProjection))
+                    invoke(owner, "publish")
+                } else {
+                    check(invoke(owner, "selectConversation", state.getString("original_identity_session")) == true)
+                    check(invoke(owner, "hideConversation", session) == true)
+                    check(invoke(owner, "hideConversation", legacy) == true)
+                }
             }
             report.put("synthetic_rows_hidden_not_deleted", true).put("original_selection_restored", true)
             main { host.finish() }
@@ -355,23 +368,285 @@ def labelled_login(source):
             .put("send_session", session).put("legacy_session", legacy)
         main { host.finish() }
     }
+
+    private fun release021Snapshot(baseline: JSONObject) {
+        val host = launch()
+        val owner = main { requireNotNull(value(host, "owner")) }
+        unlock(host, owner, baseline)
+        val identity = main { invoke(owner, "currentIdentity") as JSONObject }
+        check(identity.optString("auth_method") == "password") { "attachment_regression.release_021_password_required" }
+        val checkpoint = File(targetContext.filesDir, "beichen/.android-upgrade-checkpoint.json")
+        check(checkpoint.isFile && checkpoint.readText() == "{\"baseline\":\"0.2.0\",\"schema_version\":1}\n") {
+            "attachment_regression.release_021_baseline_checkpoint_required"
+        }
+        val python = Python.getInstance()
+        val ns = python.getModule("builtins").callAttr("dict")
+        try {
+            val source = context.assets.open("release_021_retention_probe.py").bufferedReader().use { it.readText() }
+            python.getModule("builtins").callAttr("exec", source, ns)
+            val snapshot = JSONObject(ns.callAttr("get", "capture").callAttr("__call__", targetContext.filesDir.canonicalPath,
+                identityRoot.canonicalPath, targetContext.noBackupFilesDir.canonicalPath, MobileIdentitySecretStore(targetContext, "channels"),
+                "LABELLED-synthetic-retained-channel-credential-not-a-real-key").toString())
+            report.put("retention_snapshot", snapshot).put("synthetic_protected_channel_key_readback_exact", true)
+                .put("upgrade_checkpoint_confirmed", true).put("formal_ready", true)
+            val sqlite = JSONObject(python.getModule("json").callAttr("dumps",
+                python.getModule("mobile_sqlite_temp").callAttr("startup_diagnostic")).toString())
+            report.put("sqlite_startup", sqlite)
+            if (report.getLong("target_version_code") >= 84L) check(sqlite.getBoolean("android_runtime") &&
+                sqlite.getBoolean("prepared_once") && sqlite.isNull("failure_code")) {
+                "attachment_regression.release_021_sqlite_startup"
+            }
+            if (report.getLong("target_version_code") == 85L) {
+                val start = android.os.SystemClock.elapsedRealtime()
+                val facade = RegisteredMaintenanceProbe(this) { host }
+                val directory = facade.module("skill", "snapshot")
+                report.put("skill_snapshot_ms", android.os.SystemClock.elapsedRealtime() - start)
+                val cards = directory.getJSONArray("skills")
+                val entries = (0 until cards.length()).map { cards.getJSONObject(it) }
+                report.put("skill_counts", JSONObject(entries.groupingBy { it.getString("source") }.eachCount()))
+                check(entries.filter { it.getString("source") == "official" }.size == 7)
+                val retained = entries.single { it.optString("source") == "user" &&
+                    it.optString("skill_id") == "test.android.retention.enabled_output" }
+                check(retained.getString("version") == "1.0.0" && retained.getBoolean("enabled"))
+                check(entries.map { it.getString("skill_id") }.distinct().size == entries.size)
+                report.put("skill_unique_user_and_official", true)
+                val details = facade.module("skill", "skill.definition", JSONObject()
+                    .put("skill_id", retained.getString("skill_id")).put("expected_version", retained.getString("version"))
+                    .put("expected_source", "user"))
+                check(details.optString("skill_id") == retained.getString("skill_id") && details.has("definition"))
+                report.put("retained_user_definition_opened", true)
+                val wb = facade.module("workbench", "model.options")
+                report.put("workbench_selection_state", wb.getString("selection_state"))
+                check(wb.getString("selection_state") == "unselected")
+            }
+        } finally { ns.callAttr("clear") }
+        main { host.finish() }
+    }
+
+    private fun release021Views(baseline: JSONObject) {
+        val host = launch()
+        val owner = main { requireNotNull(value(host, "owner")) }
+        unlock(host, owner, baseline)
+        val automation = getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+        report.put("startup_permission_guide", main { StartupPermissionTestSupport.chooseLaterIfShown(host) })
+        fun tagged(tag: String) = views(host.window.decorView).singleOrNull { it.isShown && it.tag == tag }
+        fun click(tag: String) = main { check(tagged(tag)?.takeIf { it.isEnabled }?.performClick() == true) {
+            "attachment_regression.release_021_missing_$tag"
+        } }
+        fun navigate(route: String) = main { invoke(host, "navigate", route) }
+        fun openRestoreCancel(tag: String) {
+            await("release_021_restore_ready") { main { tagged(tag)?.isEnabled == true } }
+            click(tag)
+            val title = host.getString(R.string.ui_settings_restore_defaults)
+            val cancel = host.getString(android.R.string.cancel)
+            await("release_021_restore_cancel") {
+                val window = automation.rootInActiveWindow ?: return@await false
+                if (window.findAccessibilityNodeInfosByText(title).none { it.text?.toString() == title }) return@await false
+                val button = window.findAccessibilityNodeInfosByText(cancel).singleOrNull {
+                    it.text?.toString() == cancel && it.isClickable && it.isEnabled
+                } ?: return@await false
+                button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            waitForIdleSync()
+        }
+        val store = main { value(owner, "conversationStore") as ConversationStore }
+        val percent = main { store.displayPercent() }
+        val appearance = ChatAppearanceStore(targetContext, identityRoot)
+        val appearanceBefore = appearance.snapshot()
+        val backgroundHead = File(identityRoot, "native_preferences/chat_background/head.json")
+        val backgroundBefore = if (backgroundHead.isFile) digest(backgroundHead.readBytes()) else null
+        navigate("appearance")
+        openRestoreCancel("display:restore")
+        check(main { store.displayPercent() } == percent && appearance.snapshot() == appearanceBefore &&
+            (if (backgroundHead.isFile) digest(backgroundHead.readBytes()) else null) == backgroundBefore) {
+            "attachment_regression.release_021_appearance_changed_on_cancel"
+        }
+        note("appearance_default_restore_cancel_preserves_settings")
+        val policyFile = File(identityRoot, "mobile_runtime/runtime_state/beichen_hub/hub_settings.json")
+        val policyBefore = if (policyFile.isFile) digest(policyFile.readBytes()) else null
+        navigate("runtime_policy")
+        openRestoreCancel("runtime-policy:restore")
+        check((if (policyFile.isFile) digest(policyFile.readBytes()) else null) == policyBefore) {
+            "attachment_regression.release_021_runtime_policy_changed_on_cancel"
+        }
+        note("runtime_default_restore_cancel_preserves_settings")
+        main { invoke(host, "showChatWorkspace") }
+        await("release_021_pet_button") { main {
+            val button = tagged("chat:pet-summon")
+            button != null && button.isEnabled && !button.contentDescription.isNullOrBlank()
+        } }
+        note("real_chat_pet_summon_button_is_available_without_changing_preferences")
+        fun web(): android.webkit.WebView? = main {
+            views(host.window.decorView).filterIsInstance<android.webkit.WebView>().firstOrNull { it.isShown }
+        }
+        fun js(web: android.webkit.WebView, script: String): String {
+            val result = AtomicReference<String>()
+            val ready = java.util.concurrent.CountDownLatch(1)
+            main { web.evaluateJavascript(script) { result.set(it); ready.countDown() } }
+            check(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)) { "attachment_regression.release_021_web_timeout" }
+            return result.get().orEmpty()
+        }
+        for ((view, label) in listOf("plans" to "\u6253\u5f00\u8ba1\u5212", "tasks" to "\u6253\u5f00\u4efb\u52a1",
+            "finance" to "\u6253\u5f00\u8bb0\u8d26")) {
+            click("nav:drawer")
+            val selector = JSONObject.quote("[aria-label='$label']")
+            await("release_021_planning_sidebar") {
+                val sidebar = web() ?: return@await false
+                js(sidebar, "!!document.querySelector($selector)") == "true"
+            }
+            check(js(requireNotNull(web()), "(() => { const button=document.querySelector($selector);" +
+                "if(!button||button.disabled)return false;button.click();return true;})()") == "true")
+            val projectedView = JSONObject.quote(view)
+            await("release_021_planning_$view") {
+                val page = web() ?: return@await false
+                js(page, "window.yichenPlanningTarget?.view === $projectedView") == "true" &&
+                    (view != "finance" || js(page, "window.yichenPlanningTarget?.financeSection === 'records'") == "true")
+            }
+            click("nav:back")
+            await("release_021_planning_back") { main { tagged("nav:drawer") != null } }
+        }
+        note("real_sidebar_plan_task_finance_navigation")
+        report.put("formal_ready", true)
+        main { host.finish() }
+    }
+
     override fun onStart() {
         val mode = args.getString("mode")
+        val freshImages = mode == "images-fresh-picker" || mode == "images-fresh-clipdata"
         report.put("mode", mode).put("checks", checks).put("process_id", Process.myPid())
         var success = false
         try {
+            if (freshImages) {
+                stage = "images_fresh_arguments"
+                check(args.getString("synthetic_install") == "true" && args.keySet() == setOf("mode", "synthetic_install"))
+                Verification022Images.requireOfflineDebugUser(targetContext)
+                val info = targetContext.packageManager.getPackageInfo(targetContext.packageName, 0)
+                check(info.versionName == "0.2.2" && info.longVersionCode == 85L)
+                report.put("target_version_name", info.versionName).put("target_version_code", info.longVersionCode)
+                stage = "images_fresh_run"
+                val host = launch()
+                val result = try {
+                    Verification022Images.runFresh(this, host, useClipData = mode == "images-fresh-clipdata")
+                } finally { main { host.finish() } }
+                report.put("F1", result)
+                success = result.getBoolean("passed")
+                return
+            }
+            if (mode == "skill-d2-fresh") {
+                stage = "skill_d2_fresh_arguments"
+                check(args.getString("synthetic_install") == "true" && args.keySet() == setOf("mode", "synthetic_install"))
+                val info = targetContext.packageManager.getPackageInfo(targetContext.packageName, 0)
+                check(info.versionName == "0.2.2" && info.longVersionCode == 85L)
+                report.put("target_version_name", info.versionName).put("target_version_code", info.longVersionCode)
+                val host = launch()
+                val result = try { Verification022Ui.runFreshD2(this, host) } finally { main { host.finish() } }
+                report.put("D2", result)
+                success = result.getBoolean("passed")
+                return
+            }
             val release020 = args.getString("release_020") == "true"
-            check(args.getString("synthetic_install") == "true" && mode in setOf("legacy", "verify", "reopen") &&
-                args.keySet() == (setOf("mode", "synthetic_install") + if (release020) setOf("release_020") else emptySet()))
+            val release021 = args.getString("release_021")
+            check(args.getString("synthetic_install") == "true" && when (release021) {
+                null -> ((mode == "snapshot" && args.getString("release_022") == "upgrade" ||
+                    mode in setOf("views", "diagnostics", "saf", "images", "cold") && args.getString("release_022") == mode) &&
+                    args.keySet() == setOf("mode", "synthetic_install", "release_022")) || mode in setOf("legacy", "verify", "reopen") &&
+                    args.keySet() == (setOf("mode", "synthetic_install") + if (release020) setOf("release_020") else emptySet())
+                "before", "upgrade" -> !release020 && mode == "snapshot" &&
+                    args.keySet() == setOf("mode", "synthetic_install", "release_021")
+                "views" -> !release020 && mode == "views" &&
+                    args.keySet() == setOf("mode", "synthetic_install", "release_021")
+                "reopen" -> !release020 && mode == "reopen" &&
+                    args.keySet() == setOf("mode", "synthetic_install", "release_021")
+                else -> false
+            })
             check(!release020 || mode == "reopen")
             val info = targetContext.packageManager.getPackageInfo(targetContext.packageName, 0)
-            check(info.versionName == if (release020) "0.2.0" else if (mode == "legacy") "0.1.76" else "0.1.77")
-            check(info.longVersionCode == if (release020) 83L else if (mode == "legacy") 77L else 78L)
+            val expected = when {
+                args.getString("release_022") in setOf("upgrade", "views", "diagnostics", "saf", "images", "cold") -> "0.2.2" to 85L
+                release021 in setOf("upgrade", "views", "reopen") -> "0.2.1" to 84L
+                release020 || release021 == "before" -> "0.2.0" to 83L
+                mode == "legacy" -> "0.1.76" to 77L
+                else -> "0.1.77" to 78L
+            }
+            check(info.versionName == expected.first && info.longVersionCode == expected.second)
             report.put("target_version_name", info.versionName).put("target_version_code", info.longVersionCode)
+                .put("first_install_ms", info.firstInstallTime)
+            if (release021 != null) report.put("release_021_phase", release021)
             val baseline = originalBaseline()
             identityRoot = File(baseline.getJSONObject("identity").getString("identity_directory")).canonicalFile
             check(identityRoot.isDirectory && identityRoot.toPath().startsWith(targetContext.filesDir.canonicalFile.toPath()))
-            if (mode == "legacy") legacy() else verify(baseline, mode == "reopen")
+            when (mode) {
+                "legacy" -> legacy()
+                "snapshot" -> release021Snapshot(baseline)
+                "cold" -> {
+                    val host = launch()
+                    unlock(host, main { requireNotNull(value(host, "owner")) }, baseline)
+                    val py = Python.getInstance()
+                    val scope = py.getModule("builtins").callAttr("dict")
+                    val source = context.assets.open("verification_022_perf.py").bufferedReader().use { it.readText() }
+                    py.getModule("builtins").callAttr("exec", source, scope)
+                    report.put("cold_profile", JSONObject(scope.callAttr("get","cold_attribution").callAttr("__call__",
+                        File(targetContext.filesDir, "beichen").absolutePath).toString()))
+                    main { host.finish() }
+                }
+                "saf", "images" -> {
+                    val host = launch()
+                    unlock(host, main { requireNotNull(value(host, "owner")) }, baseline)
+                    main { StartupPermissionTestSupport.chooseLaterIfShown(host) }
+                    val storage = if (mode == "saf") Verification022Saf.run(this, host) else JSONObject().put("passed", true).put("not_scheduled", true)
+                    report.put("saf", storage)
+                    val images = Verification022Images.run(this, host)
+                    report.put("F1", images)
+                    check(storage.optBoolean("passed") && images.optBoolean("passed"))
+                }
+                "diagnostics" -> {
+                    val host = launch()
+                    unlock(host, main { requireNotNull(value(host, "owner")) }, baseline)
+                    main { StartupPermissionTestSupport.chooseLaterIfShown(host) }
+                    val py = Python.getInstance()
+                    fun ns(name: String): com.chaquo.python.PyObject {
+                        val scope = py.getModule("builtins").callAttr("dict")
+                        val source = context.assets.open(name).bufferedReader().use { it.readText() }
+                        py.getModule("builtins").callAttr("exec", source, scope)
+                        return scope
+                    }
+                    fun gate(key: String, f: () -> JSONObject) {
+                        report.put(key, try { f() } catch (err: Exception) {
+                            JSONObject().put("passed", false).put("exception", err.javaClass.simpleName)
+                        })
+                    }
+                    gate("local_performance") { JSONObject(ns("verification_022_perf.py").callAttr("get","measure")
+                        .callAttr("__call__", File(targetContext.filesDir, "beichen").absolutePath).toString()).put("passed",true) }
+                    gate("sequence_limit") {
+                        val scope = ns("verification_022_runtime.py")
+                        val root = java.nio.file.Files.createTempDirectory(targetContext.cacheDir.toPath(), "limit022-").toFile()
+                        val counts = py.getModule("builtins").callAttr("dict")
+                        val path = py.getModule("pathlib").callAttr("Path", root.canonicalPath)
+                        scope.callAttr("get","_sequence_limit").callAttr("__call__", path, counts)
+                        JSONObject(py.getModule("json").callAttr("dumps",counts).toString()).put("passed",true)
+                    }
+                    gate("F1") { Verification022Images.run(this, host) }
+                    gate("D2") { Verification022Ui.runD2(this, host, runCorrectAdmin = true) }
+                    check(listOf("F1","D2","local_performance","sequence_limit").all { report.getJSONObject(it).optBoolean("passed") })
+                }
+                "views" -> if (args.getString("release_022") == "views") {
+                    val host = launch()
+                    unlock(host, main { requireNotNull(value(host, "owner")) }, baseline)
+                    report.put("startup_permission_guide", main { StartupPermissionTestSupport.chooseLaterIfShown(host) })
+                    val python = Python.getInstance()
+                    val scope = python.getModule("builtins").callAttr("dict")
+                    val source = context.assets.open("verification_022_runtime.py").bufferedReader().use { it.readText() }
+                    python.getModule("builtins").callAttr("exec", source, scope)
+                    val temp = java.nio.file.Files.createTempDirectory(targetContext.cacheDir.toPath(), "verify022-").toFile()
+                    val domain = JSONObject(scope.callAttr("get", "run").callAttr("__call__", temp.canonicalPath).toString())
+                    report.put("runtime", domain)
+                    val ui = Verification022Ui.run(this, host, runCorrectAdmin = true)
+                    report.put("ui", ui)
+                    check(domain.optBoolean("passed") && ui.optBoolean("passed"))
+                    main { host.finish() }
+                } else release021Views(baseline)
+                else -> verify(baseline, mode == "reopen")
+            }
             success = true
         } catch (error: Throwable) {
             val failure = generateSequence(error) { it.cause }.last()
@@ -380,11 +655,17 @@ def labelled_login(source):
                 .put("failure_stack", JSONArray(failure.stackTrace.map { it.toString() }))
         } finally {
             report.put("passed", success).put("stage", stage)
-            val output = File(requireNotNull(targetContext.getExternalFilesDir(null)), "hotfix-0177/${mode}-${UUID.randomUUID()}.json")
-            check(output.parentFile!!.isDirectory || output.parentFile!!.mkdirs())
-            output.writeText(report.toString(), Charsets.UTF_8)
-            finish(if (success) Activity.RESULT_OK else Activity.RESULT_CANCELED,
-                Bundle().apply { putString("report_path", output.absolutePath); putString("passed", success.toString()) })
+            val result = Bundle().apply { putString("passed", success.toString()) }
+            if (freshImages) {
+                // Secondary-user external app directories are not readable by the host shell.
+                result.putString("report_json", report.toString())
+            } else {
+                val output = File(requireNotNull(targetContext.getExternalFilesDir(null)), "hotfix-0177/${mode}-${UUID.randomUUID()}.json")
+                check(output.parentFile!!.isDirectory || output.parentFile!!.mkdirs())
+                output.writeText(report.toString(), Charsets.UTF_8)
+                result.putString("report_path", output.absolutePath)
+            }
+            finish(if (success) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
         }
     }
 }

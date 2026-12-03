@@ -18,7 +18,10 @@ internal class MobilePetRuntime(context: Context, private val binding: () -> Mob
     private val legacyEnabled: () -> Boolean) {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private val overlay = MobilePetOverlay(this.context)
+    private val overlay = MobilePetOverlay(this.context) {
+        if (!setQuickEnabled(false))
+            android.widget.Toast.makeText(this.context, R.string.ui_pet_library_changed, android.widget.Toast.LENGTH_SHORT).show()
+    }
     private val consumer = MobilePetReplyConsumer()
     private var closed = false
     private var appForeground = false
@@ -38,7 +41,12 @@ internal class MobilePetRuntime(context: Context, private val binding: () -> Mob
     }
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_SCREEN_OFF) overlay.hide() else if (!closed) applyVisibility()
+            if (closed) return
+            // Queued broadcasts describe past events; recheck current screen/lock state.
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF, Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT,
+                Intent.ACTION_CONFIGURATION_CHANGED -> applyVisibility()
+            }
         }
     }
 
@@ -86,6 +94,23 @@ internal class MobilePetRuntime(context: Context, private val binding: () -> Mob
     fun powerMode() = preferences?.power ?: MobilePetPowerMode.PERFORMANCE
     fun externalVisible() = !closed && overlay.visible() && source?.current?.invoke() == true
 
+    fun setQuickEnabled(value: Boolean): Boolean {
+        val scope = binding() ?: return false
+        if (closed || !scope.current()) return false
+        val success = runCatching {
+            val store = MobilePetLibrary(context, scope, legacyEnabled).library
+            val before = store.snapshot()
+            if (value) {
+                MobilePetDisplayPreferences(context, scope).preferences.snapshot()
+                store.selectedSource(before, scope)
+            }
+            if (before.enabled != value) store.setEnabled(before, value, scope.current)
+            scope.matches(binding())
+        }.getOrDefault(false)
+        refresh(force = true)
+        return success
+    }
+
     private fun applyVisibility() {
         if (closed) return
         val enabled = enabled && source?.current?.invoke() == true
@@ -103,10 +128,11 @@ internal class MobilePetRuntime(context: Context, private val binding: () -> Mob
         if (watching == value) return true
         if (value) {
             try {
+                // System-protected actions only. NOT_EXPORTED can reject SystemUI's unlock event.
                 context.registerReceiver(screen, IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT)
                     addAction(Intent.ACTION_CONFIGURATION_CHANGED)
-                }, Context.RECEIVER_NOT_EXPORTED)
+                })
                 appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, context.packageName, grants)
                 watching = true
             } catch (_: Exception) {

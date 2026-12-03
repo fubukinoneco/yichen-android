@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.util.AtomicFile
@@ -300,7 +301,10 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
                 } catch (error: TextDocumentFailure) { failed(error.code, error.uncertain, error.recoveryNames) }
                 catch (error: JournalDocumentFailure) { failed(error.code, error.uncertain || completed &&
                     operation in setOf("create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text")) }
-                catch (_: Exception) { failed("operation_unconfirmed", operation in setOf("create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text")) }
+                catch (error: Exception) {
+                    failed(if (operation == "describe" && error is OperationCanceledException) "cancelled" else "operation_unconfirmed",
+                        operation in setOf("create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text"))
+                }
                 finally { documentCancellation.remove() }
             }.get()
         } catch (_: java.util.concurrent.RejectedExecutionException) { failed("busy") }
@@ -314,19 +318,20 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         if (expected.session != session || expected.generation != generation || Looper.myLooper() == Looper.getMainLooper())
             throw JournalDocumentFailure("scope_changed")
         return worker.submit<ParcelFileDescriptor> {
-            cancellation?.throwIfCanceled()
-            val value = documentBinding(expected, bindingId)
-            val (parent, item) = documentTarget(expected, value, documentParts(path))
-            if (item.key != documentUri || item.directory) throw JournalDocumentFailure("document_source_changed")
-            cancellation?.throwIfCanceled()
-            val descriptor = context.contentResolver.openFileDescriptor(Uri.parse(item.key), "r", cancellation)
-                ?: throw JournalDocumentFailure("read_unavailable")
+            documentCancellation.set(cancellation)
             try {
-                cancellation?.throwIfCanceled()
-                check(expected); MobileSafDocuments.requireWithin(context, value.tree, parent)
-                cancellation?.throwIfCanceled()
-                descriptor
-            } catch (error: Exception) { descriptor.close(); throw error }
+                val value = documentBinding(expected, bindingId)
+                val (parent, item) = documentTarget(expected, value, documentParts(path))
+                if (item.key != documentUri || item.directory) throw JournalDocumentFailure("document_source_changed")
+                check(expected)
+                val descriptor = context.contentResolver.openFileDescriptor(Uri.parse(item.key), "r", cancellation)
+                    ?: throw JournalDocumentFailure("read_unavailable")
+                try {
+                    check(expected); MobileSafDocuments.requireWithin(context, value.tree, parent)
+                    check(expected)
+                    descriptor
+                } catch (error: Exception) { descriptor.close(); throw error }
+            } finally { documentCancellation.remove() }
         }.get()
     }
 
@@ -364,7 +369,8 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         val (parent, item) = documentTarget(expected, value, documentParts(path))
         if (item.directory) throw JournalDocumentFailure("file_not_readable_text")
         val uri = Uri.parse(item.key)
-        val modified = context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), Bundle(), null)?.use {
+        val modified = context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+            Bundle(), documentCancellation.get())?.use {
             if (!it.moveToFirst()) throw JournalDocumentFailure("document_source_changed")
             if (it.isNull(0)) JSONObject.NULL else it.getLong(0)
         } ?: throw JournalDocumentFailure("provider_unavailable")
@@ -730,7 +736,7 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         check(expected); MobileSafDocuments.requireWithin(context, tree, uri)
         context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_FLAGS), Bundle(), null)?.use { cursor ->
+            DocumentsContract.Document.COLUMN_FLAGS), Bundle(), documentCancellation.get())?.use { cursor ->
             MobileSafDocuments.requireCompleteQuery(cursor)
             if (!cursor.moveToFirst()) throw JournalDocumentFailure("document_unavailable")
             val flags = cursor.getLong(3)
@@ -755,7 +761,8 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         val result = ArrayList<JournalDocumentProvider.Document>()
         context.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_FLAGS), Bundle(), null)?.use { cursor ->
+            DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_FLAGS),
+            Bundle(), documentCancellation.get())?.use { cursor ->
             MobileSafDocuments.requireCompleteQuery(cursor)
             while (cursor.moveToNext()) {
                 check(expected)

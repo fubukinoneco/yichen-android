@@ -561,6 +561,7 @@ internal object MobileDiagnosticLog {
 /** Independent exact-value projection; tool arguments and private references never pass through. */
 internal object ToolFlowDiagnosticContract {
     private val tools = setOf("beichen.describe_capability", "beichen.sequence.describe_protocol",
+        "beichen.skill.list", "beichen.skill.describe", "beichen.skill.invoke", "beichen.skill.read_guide",
         "beichen.protocol_registry.describe", "beichen.sequence.run_protocol", "beichen.protocol_registry.invoke",
         "beichen.sequence.read_guide", "beichen.data_chart.design_stage", "beichen.data_chart.render",
         "beichen.data_chart.send", "beichen.multimedia.inspect", "beichen.multimedia.prepare",
@@ -597,8 +598,9 @@ internal object ToolFlowDiagnosticContract {
             safe.put(name, field)
         }
         for ((name, allowed) in mapOf("requested_target_ref" to (targets + "redacted"),
-            "requested_target_kind" to setOf("tool", "ability_protocol", "guide"),
+            "requested_target_kind" to setOf("tool", "mcp", "skill", "ability_protocol", "guide"),
             "requested_action" to actions, "error_code" to errors,
+            "resolution_reason" to setOf("not_in_model_catalog", "not_disclosed_this_invocation"),
             "protocol_node_id" to setOf("disclose", "navigate", "output", "guidance", "redacted"))) {
             val field = value.opt(name) as? String
             if (field != null && field in allowed) safe.put(name, field)

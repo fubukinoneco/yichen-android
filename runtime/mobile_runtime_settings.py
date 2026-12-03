@@ -1,8 +1,6 @@
 """The current PC Module01 debug field on the original Android settings store."""
 from __future__ import annotations
 
-from dataclasses import replace
-
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from core.beichen_hub.agent import AgentConfig, AgentConfigStore
@@ -12,6 +10,8 @@ from core.beichen_hub.application import (
     RuntimeHubSettingsStore,
 )
 from core.beichen_hub.responsibility import ResponsibilityConfig, ResponsibilityConfigStore
+
+DEFAULT_ANDROID_CONTEXT_TOKENS = 128_000
 
 
 class ConversationDebugSettings(BaseModel):
@@ -79,8 +79,8 @@ def install_mobile_runtime_settings(application):
             payload = store._read()
             if payload.get("android_context_128k_revision") != 1:
                 value = store.update_module01_runtime(expected_revision=value.revision,
-                    agent_updates={"max_context_tokens": 128_000,
-                        "reserved_output_tokens": min(value.agent.reserved_output_tokens, 127_744)}, responsibility_updates={},
+                    agent_updates={"max_context_tokens": DEFAULT_ANDROID_CONTEXT_TOKENS,
+                        "reserved_output_tokens": min(value.agent.reserved_output_tokens, DEFAULT_ANDROID_CONTEXT_TOKENS - 256)}, responsibility_updates={},
                     agent_base=application._module01_agent_base,
                     responsibility_base=application._module01_responsibility_base)
                 payload = store._read()
@@ -104,6 +104,6 @@ def update_mobile_runtime_policy(application, *, expected_revision, agent_update
         if updated.agent != previous.agent:
             application.agent_runner.config = updated.agent
         if updated.responsibility != previous.responsibility:
-            application.runtime_state.responsibility_config = replace(updated.responsibility)
+            application.runtime_state.replace_responsibility_config(updated.responsibility)
         application._module01_runtime = updated
         return updated

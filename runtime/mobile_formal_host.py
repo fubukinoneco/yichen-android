@@ -1018,6 +1018,68 @@ class MobileFormalHost:
                 source.require_native_person(self.identity)
         return record
 
+    def _business_request_run(self, run_id, operation, payload, scheduled_read_context, scheduled_runtime):
+        if scheduled_read_context is None:
+            return self.trusted_run(run_id)
+        from core.beichen_hub.capabilities.provider import ToolExecutionContext
+        from core.beichen_hub.capabilities.yichen_gateway import (
+            XINGSHI_BUSINESS_GET_OPERATION, XINGSHI_BUSINESS_QUERY_OPERATION, _normalize_gateway_payload,
+        )
+        from core.beichen_hub.contracts import CapabilitySideEffect, HubRunPhase, HubRunStatus
+        from core.beichen_hub.errors import HubRuntimeError
+        from mobile_automatic_tasks import match_original_automatic_run
+        from mobile_conversation_routes import MobileConversationRouter
+
+        tool = {XINGSHI_BUSINESS_QUERY_OPERATION: "query_business",
+                XINGSHI_BUSINESS_GET_OPERATION: "get_business"}.get(operation)
+        context, app = scheduled_read_context, self.app
+        denied = "mobile.formal_host.run_scope_mismatch"
+        if (tool is None or type(context) is not ToolExecutionContext or self._closed or app is None
+                or str(context.run_id) != run_id or context.current_execution_id is None):
+            raise XingshiAccessDenied(denied)
+        self.governance.authorize(self.scope, action="formal_memory.read")
+        runtime, state = app.runtime, app.runtime_state
+        router = getattr(runtime, "_scheduled_response_router", None)
+        runs, schedules, executions = state.run_repository, state.schedules, state.tool_executions
+        if (runtime is not scheduled_runtime or type(router) is not MobileConversationRouter
+                or router.host is not self or router.owner.app is not app
+                or runtime._repository is not runs or runs._database is not state._database
+                or schedules._database is not state._database or executions._database is not state._database):
+            raise XingshiAccessDenied(denied)
+        try:
+            record = runs.get(run_id)
+        except HubRuntimeError as error:
+            raise XingshiAccessDenied(denied) from error
+        if (not router.is_scheduled_run(record) or record.state.status != HubRunStatus.RUNNING
+                or record.execution_generation != context.runtime_generation or not record.execution_lease_id
+                or record.state.phase != HubRunPhase.EXECUTING_TOOL
+                or record.state.current_invocation_id != context.invocation_id
+                or context.root_event != record.root_event or context.event_id != record.root_event.event_id
+                or context.source != record.root_event.source or context.actor != record.root_event.actor
+                or context.session != record.root_event.session):
+            raise XingshiAccessDenied(denied)
+        row = executions._database.read_one("SELECT * FROM tool_executions WHERE execution_id=?",
+            (str(context.current_execution_id),))
+        if row is None or row["status"] != "reserved":
+            raise XingshiAccessDenied(denied)
+        request = executions._decode_request(row)
+        if (request.run_id != context.run_id or request.invocation_id != context.invocation_id
+                or request.execution_id != context.current_execution_id
+                or request.runtime_generation != context.runtime_generation
+                or request.capability_id != "beichen.xingshi." + tool or request.side_effect != CapabilitySideEffect.READ
+                or _normalize_gateway_payload(operation, request.arguments) != payload):
+            raise XingshiAccessDenied(denied)
+        try:
+            occurrence = match_original_automatic_run(schedules, runs, record)
+            if occurrence is None or occurrence.status.value not in {"claimed", "submitted"}:
+                raise XingshiAccessDenied(denied)
+            # This proves the current local creator/owner without resolving a
+            # target, sending anything, or granting authority to other tools.
+            router._scheduled_target(record)
+        except (HubRuntimeError, ValueError) as error:
+            raise XingshiAccessDenied(denied) from error
+        return record
+
     def _require_reproved_workspace_run(self, record, actual, expected):
         generation = "desktop_worker_generation"
         if (type(actual) is not dict or set(actual) != set(expected)
@@ -1135,7 +1197,15 @@ class MobileFormalHost:
             raise XingshiAccessDenied("mobile.formal_host.query_path_mismatch")
         return TrustedContextScope(self.cognition_scope, final.path)
 
-    def request(self, run_id, operation, payload, *, business_mutation_id=None):
+    def request(self, run_id, operation, payload, *, business_mutation_id=None, scheduled_read_context=None):
+        scheduled_runtime = None
+        if scheduled_read_context is not None:
+            from core.beichen_hub.capabilities.provider import ToolExecutionContext
+            if (type(scheduled_read_context) is not ToolExecutionContext
+                    or operation not in {"xingshi.business.query", "xingshi.business.get"}):
+                raise XingshiAccessDenied("mobile.formal_host.run_scope_mismatch")
+            scheduled_runtime = self.app.runtime if self.app is not None else None
+            self._require_scheduled_read_runtime(scheduled_runtime, scheduled_read_context)
         if operation == _COGNITION_PREPARE:
             return self._task_bound_cognition(run_id, payload)
         if operation in {"xingshi.cognition.get", "xingshi.cognition.audit"}:
@@ -1157,30 +1227,49 @@ class MobileFormalHost:
             if not isinstance(payload, dict) or not isinstance(payload.get("dataset"), str):
                 raise XingshiInvalidRequest()
             dataset = payload["dataset"]
+            scheduled_lease = None
+            business = tools = None
             if operation != "xingshi.business.mutate" and dataset in {"formal_memory", "formal_memory_dialogue"}:
-                return self._request_authenticated(run_id, operation, payload)
-            if operation == "xingshi.business.mutate" and payload.get("action") not in BUSINESS_MUTATION_ACTIONS.get(dataset, ()):
-                raise XingshiInvalidRequest("xingshi.formal.android_dataset_unavailable")
-            if operation == "xingshi.business.query" and dataset not in QUERY_DATASETS:
-                raise XingshiInvalidRequest("xingshi.formal.android_dataset_unavailable")
-            if operation == "xingshi.business.get" and dataset not in GET_DATASETS:
-                raise XingshiInvalidRequest("xingshi.formal.android_dataset_unavailable")
-            # Keep the business-owner lock outside the native identity guard.
-            with self.identity.authenticated_operation():
-                self.trusted_run(run_id)
-            business = self.ensure_business()
-            if self.namespace_registry is not None and operation != "xingshi.business.mutate":
-                from mobile_xingshi_namespace_tools import MobileXingshiNamespaceTools
-                tools = MobileXingshiNamespaceTools(self)
-                tools.prepare(operation, payload)
-                return self._request_authenticated(run_id, operation, payload, business=business, namespace_tools=tools)
-            return self._request_authenticated(run_id, operation, payload, business=business,
-                                               business_mutation_id=business_mutation_id)
+                pass  # Recall has no business-owner preparation phase.
+            else:
+                if operation == "xingshi.business.mutate" and payload.get("action") not in BUSINESS_MUTATION_ACTIONS.get(dataset, ()):
+                    raise XingshiInvalidRequest("xingshi.formal.android_dataset_unavailable")
+                if operation == "xingshi.business.query" and dataset not in QUERY_DATASETS:
+                    raise XingshiInvalidRequest("xingshi.formal.android_dataset_unavailable")
+                if operation == "xingshi.business.get" and dataset not in GET_DATASETS:
+                    raise XingshiInvalidRequest("xingshi.formal.android_dataset_unavailable")
+                # Keep the business-owner lock outside the native identity guard.
+                with self.identity.authenticated_operation():
+                    preflight = self._business_request_run(run_id, operation, payload, scheduled_read_context, scheduled_runtime)
+                if scheduled_read_context is not None:
+                    scheduled_lease = preflight.execution_lease_id
+                business = self.ensure_business()
+                if self.namespace_registry is not None and operation != "xingshi.business.mutate":
+                    from mobile_xingshi_namespace_tools import MobileXingshiNamespaceTools
+                    tools = MobileXingshiNamespaceTools(self)
+                    tools.prepare(operation, payload)
+            result = self._request_authenticated(run_id, operation, payload, business=business,
+                namespace_tools=tools, business_mutation_id=business_mutation_id,
+                scheduled_read_context=scheduled_read_context, scheduled_runtime=scheduled_runtime,
+                scheduled_lease=scheduled_lease)
+            if scheduled_read_context is not None:
+                self._require_scheduled_read_runtime(scheduled_runtime, scheduled_read_context)
+            return result
         return self._request_authenticated(run_id, operation, payload)
+
+    def _require_scheduled_read_runtime(self, runtime, context):
+        from core.beichen_hub.contracts import HubLifecycleStatus
+        # Runtime and coordinator acquire locks; do not take them while pinning
+        # identity. Inside that guard the durable run/lease is checked again.
+        if (self._closed or self.app is None or self.app.runtime is not runtime
+                or runtime.lifecycle_status != HubLifecycleStatus.RUNNING
+                or runtime.generation != context.runtime_generation or context.is_cancelled()):
+            raise XingshiAccessDenied("mobile.formal_host.run_scope_mismatch")
 
     @authenticated_operation
     def _request_authenticated(self, run_id, operation, payload, *, business=None, namespace_tools=None,
-                               business_mutation_id=None):
+                               business_mutation_id=None, scheduled_read_context=None,
+                               scheduled_runtime=None, scheduled_lease=None):
         if operation == "xingshi.identity.resolve":
             from xingshi_self_identity import SELF_CHANNEL
 
@@ -1229,7 +1318,9 @@ class MobileFormalHost:
             value = self.governance.authorize_beichen(payload["permission"])
             return {**value, "allowed": False} if self._workspace_feedback_source(record) is not None else value
         if operation in {"xingshi.business.query", "xingshi.business.get", "xingshi.business.mutate"}:
-            record = self.trusted_run(run_id)
+            record = self._business_request_run(run_id, operation, payload, scheduled_read_context, scheduled_runtime)
+            if scheduled_lease is not None and record.execution_lease_id != scheduled_lease:
+                raise XingshiAccessDenied("mobile.formal_host.run_scope_mismatch")
             if (operation == "xingshi.business.mutate" and payload["dataset"] == "relationship_records"
                     and payload["action"] == "delete"):
                 root = record.root_event

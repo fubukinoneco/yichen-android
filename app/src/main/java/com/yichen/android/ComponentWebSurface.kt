@@ -27,6 +27,10 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import java.time.LocalDate
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /** A local presentation surface. Identity, credentials and business ownership stay native. */
@@ -186,33 +190,38 @@ internal class ComponentWebSurface(
                     pending.size >= 32 || !pending.add(id)) return@addWebMessageListener
                 val requestEpoch = epoch
                 val requestScope = currentScope()
+                fun postResponse(encode: () -> String) {
+                    main.post {
+                        if (closed || requestEpoch != epoch || !pending.remove(id)) return@post
+                        if (requestScope != currentScope()) {
+                            // End the live planning view's wait without exposing a result from the old scope.
+                            if (module == "planning" && (operation == "presentation.change_snapshot" ||
+                                operation == "presentation.sidebar" || operation == "presentation.open")) {
+                                reply.postMessage(errorResponse(id, "component.scope_changed"))
+                            }
+                            return@post
+                        }
+                        reply.postMessage(encode())
+                    }
+                }
                 try {
                     dispatch(operation, payload) { result, error ->
-                        main.post {
-                            if (closed || requestEpoch != epoch || !pending.remove(id)) return@post
-                            if (requestScope != currentScope()) {
-                                // End the live planning view's wait without exposing a result from the old scope.
-                                if (module == "planning" && (operation == "presentation.change_snapshot" ||
-                                    operation == "presentation.sidebar" || operation == "presentation.open")) {
-                                    reply.postMessage(JSONObject().put("id", id).put("ok", false)
-                                        .put("error", "component.scope_changed").toString())
+                        if (module == "inspiration" && operation == "file_picker.select_images" && result != null) {
+                            try {
+                                imageReplyExecutor.execute {
+                                    val serialized = encodeResponse(id, result, error)
+                                    postResponse { serialized }
                                 }
-                                return@post
+                            } catch (_: RejectedExecutionException) {
+                                postResponse { errorResponse(id, "component.host.operation_failed") }
                             }
-                            val response = JSONObject().put("id", id).put("ok", error == null && result != null)
-                            if (error == null && result != null) response.put("result", result)
-                            else response.put("error", error?.takeIf { ERROR_CODE.matches(it) }
-                                ?: "component.host.operation_failed")
-                            val serialized = response.toString()
-                            if (serialized.length <= 8 * 1024 * 1024) reply.postMessage(serialized)
-                            else reply.postMessage(JSONObject().put("id", id).put("ok", false)
-                                .put("error", "component.host.response_too_large").toString())
+                        } else {
+                            postResponse { encodeResponse(id, result, error) }
                         }
                     }
                 } catch (_: Exception) {
                     pending.remove(id)
-                    reply.postMessage(JSONObject().put("id", id).put("ok", false)
-                        .put("error", "component.host.operation_failed").toString())
+                    reply.postMessage(errorResponse(id, "component.host.operation_failed"))
                 }
             }
             view.loadUrl(pageUrl())
@@ -550,6 +559,18 @@ internal class ComponentWebSurface(
     private fun denied(): WebResourceResponse = WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
         mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
 
+    private fun errorResponse(id: String, code: String): String =
+        JSONObject().put("id", id).put("ok", false).put("error", code).toString()
+
+    private fun encodeResponse(id: String, result: JSONObject?, error: String?): String {
+        if (error != null || result == null) return errorResponse(id,
+            error?.takeIf { ERROR_CODE.matches(it) } ?: "component.host.operation_failed")
+        val serialized = JSONObject().put("id", id).put("ok", true).put("result", result).toString()
+            ?: return errorResponse(id, "component.host.operation_failed")
+        return if (serialized.length <= 8 * 1024 * 1024) serialized
+            else errorResponse(id, "component.host.response_too_large")
+    }
+
     companion object {
         private const val ORIGIN = "https://appassets.androidplatform.net"
         private const val BACK_TIMEOUT_MS = 2500L
@@ -557,6 +578,8 @@ internal class ComponentWebSurface(
         private val CALL_ID = Regex("call-[1-9][0-9]{0,15}")
         private val OPERATION = Regex("[a-z][a-z0-9_.]{1,95}")
         private val ERROR_CODE = Regex("[A-Za-z0-9_.-]{1,120}")
+        private val imageReplyExecutor = ThreadPoolExecutor(0, 1, 30L, TimeUnit.SECONDS,
+            ArrayBlockingQueue(32), { task -> Thread(task, "yichen-component-image-reply") })
     }
 }
 

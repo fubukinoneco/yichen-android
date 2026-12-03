@@ -16,6 +16,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal enum class DeviceControlGrantState {
     UNKNOWN, NOT_GRANTED, GRANTED_NOT_CONNECTED, CONNECTED;
 
+    val needsSettingsHelp: Boolean
+        get() = this == NOT_GRANTED || this == GRANTED_NOT_CONNECTED
+
     fun labelResource(): Int = when (this) {
         UNKNOWN -> R.string.ui_device_control_state_unknown
         NOT_GRANTED -> R.string.ui_device_control_state_missing
@@ -48,8 +51,7 @@ internal data class DevicePermissionGuidePlan(val images: Boolean, val directory
 
 internal object DevicePermissionGuidePolicy {
     fun plan(imagesGranted: Boolean?, directoryGranted: Boolean?, state: DeviceControlGrantState): DevicePermissionGuidePlan {
-        return DevicePermissionGuidePlan(imagesGranted == false, directoryGranted == false,
-            state == DeviceControlGrantState.NOT_GRANTED)
+        return DevicePermissionGuidePlan(imagesGranted == false, directoryGranted == false, state.needsSettingsHelp)
     }
 }
 
@@ -126,7 +128,7 @@ internal class DevicePermissionStartupGuide(private val activity: Activity, priv
         view.findViewWithTag<TextView>("device:guide-control-state")?.setText(controlState.labelResource())
         view.findViewWithTag<Button>("device:guide-images")?.isEnabled = imagesGranted == false && !imagesPending
         view.findViewWithTag<Button>("device:guide-directory")?.isEnabled = directoryGranted == false && !directoryPending
-        view.findViewWithTag<Button>("device:guide-control")?.isEnabled = controlState == DeviceControlGrantState.NOT_GRANTED
+        view.findViewWithTag<Button>("device:guide-control")?.isEnabled = controlState.needsSettingsHelp
     }
 
     fun feedback(popup: AlertDialog, value: String) {

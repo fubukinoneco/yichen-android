@@ -1,13 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_beichen_channels">北辰模型渠道</string>
-    <string name="ui_workbench_channels">工作台模型渠道</string>
-    <string name="ui_workbench_runtime_refresh">刷新工作台运行状态</string>
-    <string name="ui_workbench_runtime_unknown">工作台状态未确认，请刷新</string>
+    <string name="ui_workbench_runtime_unknown">状态未确认</string>
     <string name="ui_workbench_cleanup_unknown">已拒绝新任务；取消或清理结果未确认</string>
     <string name="ui_workbench_cancellation_pending">已拒绝新任务；正在取消在途任务</string>
     <string name="ui_workbench_runtime_enabled">已就绪</string>
-    <string name="ui_workbench_configuration_required">请配置工作台渠道、凭据及父模型</string>
+    <string name="ui_workbench_configuration_required">请先选择工作台模型</string>
+    <string name="ui_workbench_model_unselected">尚未选择</string>
+    <string name="ui_workbench_model_invalid">已失效，请重新选择</string>
+    <string name="ui_workbench_model_empty">请先在北辰中枢配置聊天模型</string>
+    <string name="ui_workbench_model_choose">选择模型</string>
+    <string name="ui_workbench_model_catalog_changed">北辰模型目录已更新，请刷新后重新选择</string>
+    <string name="ui_workbench_save_choice">保存</string>
+    <string name="ui_search_settings_title">搜索设置</string>
+    <string name="ui_search_settings_360">360（默认）</string>
+    <string name="ui_search_settings_key">DeepSeek API Key</string>
+    <string name="ui_search_settings_key_configured">DeepSeek API Key（已配置）</string>
+    <string name="ui_search_settings_clear_key">清除 Key</string>
+    <string name="ui_search_settings_key_required">请填写有效的 DeepSeek API Key</string>
+    <string name="ui_search_settings_key_store_failed">密钥未能安全保存，原设置保持不变</string>
+    <string name="ui_search_settings_revision_conflict">搜索设置已更新，请重新选择后保存</string>
+    <string name="ui_search_settings_cleanup_pending">旧密钥清理未完成，请稍后重试</string>
+    <string name="ui_search_settings_unconfirmed">搜索设置未能完成，请重新打开确认当前状态</string>
+    <string name="ui_search_settings_saved">搜索设置已保存</string>
     <string name="ui_workbench_model_busy">模型服务繁忙（HTTP 429）</string>
     <string name="ui_workbench_runtime_not_accepting">暂不接受新任务</string>
     <string name="ui_workbench_settings_uninitialized">工作台执行设置暂不可用</string>

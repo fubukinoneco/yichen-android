@@ -524,7 +524,8 @@ class XingshiMemoryStore:
         connection.execute("INSERT INTO formal_memory_local_date_ordinals VALUES (?,?,?,?) ON CONFLICT(workspace_id,workspace_local_date) DO UPDATE SET last_allocated_ordinal=excluded.last_allocated_ordinal,updated_at_unix_ms=excluded.updated_at_unix_ms", (workspace, local_date, ordinal, now))
         return canonical_memory_identity(experienced, timezone_name, ordinal)
 
-    def _read_verified(self, connection: sqlite3.Connection, workspace: str, memory_id: str) -> dict[str, Any]:
+    def _read_verified(self, connection: sqlite3.Connection, workspace: str, memory_id: str,
+                       *, verified_heads: tuple[int, int] | None = None) -> dict[str, Any]:
         """Verify ALL initial closure fields before projecting a memory record."""
         validate_canonical_memory_id(memory_id)
         tables = (
@@ -569,7 +570,7 @@ class XingshiMemoryStore:
             receipt, organizer_input, revision = initial_closure(workspace, memory_id, entry, expected_zones, memory["created_at_unix_ms"], self._canonical)
             stored_input = json.loads(self._storage_input(connection, workspace, memory_id, input_row["input_revision"], input_row["organizer_input_json"]))
             rehydrated_input = {**stored_input, "final_standard_information": snapshot}
-            watermark, organizer_head = self._verified_heads(connection, workspace)
+            watermark, organizer_head = verified_heads if verified_heads is not None else self._verified_heads(connection, workspace)
             binding = connection.execute("SELECT timezone_name FROM formal_settings WHERE workspace_id=?", (workspace,)).fetchone()
             if binding is None:
                 raise XingshiIntegrityError()
@@ -672,8 +673,8 @@ class XingshiMemoryStore:
         output_bytes = 2
         with self.database.transaction(write=False) as connection:
             self._binding(connection, scope)
-            self._verified_heads(connection, scope.workspace_id)
             authority = self._process_eligibility(connection, scope)
+            authority.verify_page_heads()
             # The public offset remains a source-key position. Skip excluded
             # audit slots without exposing them or ending an otherwise full page.
             keys = connection.execute(f"SELECT canonical_memory_id FROM formal_memory_records WHERE {where} ORDER BY experienced_at_unix_ms DESC,canonical_memory_id DESC LIMIT ? OFFSET ?", (*params, limit + 1, offset)).fetchall()

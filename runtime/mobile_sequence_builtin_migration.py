@@ -17,8 +17,8 @@ POLICY_ID = "android_builtin_references_0171_v1"
 PHONE_ID = "beichen.android.phone_control_guide"
 SEQUENCE_ID = "beichen.sequence.authoring_guide"
 TARGET_VERSIONS = {PHONE_ID: "2.1.0", SEQUENCE_ID: "1.0.12"}
-_COMPATIBLE_RELEASE_HEADS = {PHONE_ID: frozenset({"2.1.0"}),
-    SEQUENCE_ID: frozenset({"1.0.12", "1.0.13"})}
+_COMPATIBLE_RELEASE_HEADS = {PHONE_ID: frozenset({"2.1.0", "2.1.1"}),
+    SEQUENCE_ID: frozenset({"1.0.12", "1.0.13", "1.0.14"})}
 
 
 def graph_key(protocol):
@@ -51,10 +51,14 @@ class BuiltinReferenceMigration:
         self.sources, self.revisions, self.by_target, self.failures = {}, {}, {}, {}
         self.blocked_protocol_ids = set()
         self.legacy = {(key[0], key[1]): key for key in self.store.protocols if key[0] in TARGET_VERSIONS}
-        from mobile_sequence_guidance import historical_standard_guidance_protocols, standard_guidance_protocols
+        from mobile_phone_operation import historical_phone_operation_protocols
+        from mobile_skill_guidance import historical_standard_guidance_protocols, standard_guidance_protocols
         current = {item.protocol_id: item for item in standard_guidance_protocols()}
         release_pins = {(item.protocol_id, item.version): item for item in (
-            *historical_standard_guidance_protocols(), *current.values())}
+            *historical_phone_operation_protocols(), *historical_standard_guidance_protocols(), *current.values())}
+        compatible = {graph_key(item) for (identifier, version), item in release_pins.items()
+            if version in _COMPATIBLE_RELEASE_HEADS.get(identifier, ())
+            and self.store.protocols.get(graph_key(item)) == item}
         targets = {identifier: release_pins.get((identifier, version))
             for identifier, version in TARGET_VERSIONS.items()}
         self.targets = {identifier: item if item is not None
@@ -62,8 +66,10 @@ class BuiltinReferenceMigration:
         self.current_builtins = {identifier: current[identifier] for identifier in TARGET_VERSIONS
             if identifier in current and current[identifier].version in _COMPATIBLE_RELEASE_HEADS[identifier]
             and self.store.protocols.get(graph_key(current[identifier])) == current[identifier]}
-        self.eligible_builtin_keys = frozenset(graph_key(item)
-            for item in (*self.targets.values(), *self.current_builtins.values()) if item is not None)
+        # Older compatible heads can already be pinned by private publications.
+        # Retain their eligibility so 0171 certificates are reconstructed exactly.
+        self.eligible_builtin_keys = frozenset(compatible)
+        self.eligible_builtin_versions = frozenset(key[:2] for key in compatible)
         # A guide-only release may advance the official reading head without
         # changing the approved 0171 target or any existing migration certificate.
         self.active = all(item is not None and identifier in self.current_builtins
@@ -96,8 +102,7 @@ class BuiltinReferenceMigration:
                 nodes.append(node)
                 continue
             identifier, version = value["protocol_id"], value["version"]
-            if (identifier in TARGET_VERSIONS and version != TARGET_VERSIONS[identifier]
-                    and (identifier not in self.current_builtins or version != self.current_builtins[identifier].version)):
+            if identifier in TARGET_VERSIONS and (identifier, version) not in self.eligible_builtin_versions:
                 if (identifier, version) not in self.legacy:
                     _reject("unknown_builtin_version")
                 node = self._node(node, self.targets[identifier],

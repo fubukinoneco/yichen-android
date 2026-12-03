@@ -64,6 +64,12 @@ internal class RuntimePolicyPage(
         setBackgroundColor(Color.TRANSPARENT); setOnClickListener { read() }
         SettingsLayout.command(this, profile)
     }
+    private val restore = Button(context).apply {
+        tag = "runtime-policy:restore"
+        setText(R.string.ui_settings_restore_defaults)
+        SettingsLayout.command(this, profile, R.drawable.ic_ui_refresh, UiSemantics.CommandRole.SECONDARY)
+        setOnClickListener { confirmRestore() }
+    }
     private val dimensions = listOf("model_invocations", "model_input_tokens", "model_output_tokens",
         "tool_calls", "tool_active_milliseconds", "active_milliseconds", "retries", "proactive_contacts")
     private val dimensionTitles = listOf(R.string.ui_policy_calls, R.string.ui_policy_input_tokens,
@@ -75,7 +81,12 @@ internal class RuntimePolicyPage(
         val row = SettingsActionRow(context, profile)
         row.addView(status, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(refresh, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        addView(row); addView(body); addView(save)
+        addView(row); addView(body)
+        addView(SettingsActionRow(context, profile).apply {
+            setPadding(0, gap(12), 0, 0)
+            addView(save, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+            addView(restore, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        })
         status.setText(R.string.ui_persona_disconnected); availability()
     }
 
@@ -109,6 +120,7 @@ internal class RuntimePolicyPage(
         val active = foreground && scope != null && currentScope() == scope && !pending
         refresh.isEnabled = active
         save.isEnabled = active && fields.isNotEmpty() && !unknown
+        restore.isEnabled = save.isEnabled
         save.alpha = if (save.isEnabled) 1f else .45f
         fields.values.forEach { it.isEnabled = active }
         cotEnabled?.isEnabled = active
@@ -331,14 +343,33 @@ internal class RuntimePolicyPage(
             val payload = JSONObject().put("expected_revision", revision).put("context_limits", groups.getValue("context"))
                 .put("soft_budget", groups.getValue("soft")).put("emergency_boundaries", groups.getValue("emergency"))
                 .put("conversation_debug", JSONObject().put("cot_enabled", requireNotNull(cotEnabled).isChecked))
-            request("update", payload) { value ->
-                val receipt = value.getJSONObject("receipt")
-                require(receipt.getBoolean("accepted") && receipt.getLong("expected_revision") == revision &&
-                    receipt.getLong("actual_revision") == revision + 1)
-                require(value.getJSONObject("settings").getLong("revision") == receipt.getLong("actual_revision"))
-                render(value.getJSONObject("settings"))
-            }
+            submitUpdate(payload)
         } catch (_: Exception) { status.setText(R.string.ui_policy_invalid) }
+    }
+
+    private fun confirmRestore() {
+        if (!restore.isEnabled) return
+        val ticket = generation
+        val expected = revision
+        dialog = AlertDialog.Builder(context).setTitle(R.string.ui_settings_restore_defaults)
+            .setMessage(R.string.ui_policy_restore_confirm)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.ui_settings_restore_defaults) { _, _ ->
+                if (restore.isEnabled && generation == ticket && revision == expected)
+                    submitUpdate(JSONObject().put("expected_revision", expected).put("reset_defaults", true))
+            }.show().also { SettingsLayout.dialog(it, profile) }
+    }
+
+    private fun submitUpdate(payload: JSONObject) {
+        val expected = payload.getLong("expected_revision")
+        request("update", payload) { value ->
+            val receipt = value.getJSONObject("receipt")
+            require(receipt.getBoolean("accepted") && receipt.getLong("expected_revision") == expected &&
+                receipt.getLong("actual_revision") == expected + 1)
+            val settings = value.getJSONObject("settings")
+            require(settings.getLong("revision") == receipt.getLong("actual_revision"))
+            render(settings)
+        }
     }
 
     private fun label(value: String) = TextView(context).apply {

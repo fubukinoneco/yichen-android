@@ -4,12 +4,54 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class WorkbenchSection {
-    TASKS, CHANNELS, SETTINGS;
+    TASKS, MODELS, SETTINGS;
 
     companion object {
         fun restored(value: String): WorkbenchSection = when (value) {
+            "CHANNELS" -> MODELS
             "EXECUTION", "DIAGNOSTICS", "RETENTION" -> SETTINGS
             else -> valueOf(value)
+        }
+    }
+}
+
+internal data class WorkbenchModelOption(val ref: String, val label: String, val available: Boolean)
+
+internal data class WorkbenchModelOptions(
+    val catalogRevision: Long,
+    val selectedRef: String?,
+    val selectionState: String,
+    val options: List<WorkbenchModelOption>,
+) {
+    fun canSave(ref: String?) = selectionState == "invalid" || ref != selectedRef
+
+    companion object {
+        fun read(value: JSONObject): WorkbenchModelOptions {
+            val revision = value.getLong("catalog_revision")
+            require(revision >= 0 && value.has("model_option_ref"))
+            val ref = if (value.isNull("model_option_ref")) null else value.getString("model_option_ref").also {
+                require(it.isNotBlank())
+            }
+            val rows = value.getJSONArray("model_options")
+            val options = (0 until rows.length()).map { index ->
+                val row = rows.getJSONObject(index)
+                val label = row.getString("channel_display_name") + " \u00b7 " + row.getString("model_display_name")
+                WorkbenchModelOption(row.getString("model_option_ref"), label, row.getBoolean("available"))
+            }
+            val state = value.getString("selection_state")
+            require(when (state) {
+                "unselected" -> ref == null
+                "available" -> ref != null && options.any { it.ref == ref && it.available }
+                "invalid" -> ref != null
+                else -> false
+            })
+            return WorkbenchModelOptions(revision, ref, state, options)
+        }
+
+        fun errorResource(code: String?): Int? = when (code) {
+            "mobile.channels.workbench_parent_binding_required" -> R.string.ui_workbench_configuration_required
+            "mobile.channels.workbench_selected_route_unavailable" -> R.string.ui_workbench_model_invalid
+            else -> null
         }
     }
 }
@@ -51,6 +93,25 @@ internal object WorkbenchUiContract {
     private val taskRef = Regex("^task:[0-9a-f]{64}$")
     private val reference = Regex("^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,191}$")
     private val states = setOf("queued", "active", "waiting_for_beichen", "cancelling", "finalizing", "terminal")
+    private val reasoningLabels = mapOf(
+        "reasoning.standard" to R.string.ui_workbench_reasoning_standard,
+        "reasoning.light" to R.string.ui_workbench_reasoning_light,
+        "reasoning.deep" to R.string.ui_workbench_reasoning_deep,
+    )
+
+    fun settingsDirty(draft: WorkbenchExecutionDraft?, baseline: WorkbenchExecutionDraft?) =
+        draft != null && draft != baseline
+
+    fun settingsConflict(draft: WorkbenchExecutionDraft?, baseline: WorkbenchExecutionDraft?, latestRevision: Long?) =
+        settingsDirty(draft, baseline) && baseline != null && latestRevision != null && latestRevision != baseline.revision
+
+    fun reasoningOptions(current: String, original: String): List<String> =
+        (reasoningLabels.keys + listOf(original, current)).toList()
+
+    fun reasoningLabel(ref: String): Int? = reasoningLabels[ref]
+
+    fun definitelyRejected(hostError: JSONObject?, transportFailure: String?): Boolean =
+        transportFailure == null && hostError?.opt("outcome_unknown") == false
 
     fun request(operation: String): JSONObject = JSONObject().put("schema_version", "2.0").put("operation", operation)
 
@@ -91,11 +152,13 @@ internal object WorkbenchUiContract {
         require(draft.revision == baseline.revision && draft.revision >= 1)
         val compression = draft.compression.toIntOrNull()
         require(compression != null && compression in 1..256000) { "workbench.ui.invalid_compression" }
-        require(reference.matches(draft.reasoning)) { "workbench.ui.invalid_reasoning" }
         require(draft.locale in setOf("zh-CN", "en"))
         val patch = JSONObject()
         if (compression.toString() != baseline.compression) patch.put("compression_target_tokens", compression)
-        if (draft.reasoning != baseline.reasoning) patch.put("default_reasoning_option_ref", draft.reasoning)
+        if (draft.reasoning != baseline.reasoning) {
+            require(reference.matches(draft.reasoning)) { "workbench.ui.invalid_reasoning" }
+            patch.put("default_reasoning_option_ref", draft.reasoning)
+        }
         if (draft.locale != baseline.locale) patch.put("agent_name_display_locale", draft.locale)
         require(patch.length() > 0) { "workbench.ui.no_changes" }
         return request("llm.control.apply").put("expected_settings_revision", draft.revision)

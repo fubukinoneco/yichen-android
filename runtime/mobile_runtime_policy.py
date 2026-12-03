@@ -21,6 +21,8 @@ CONTEXT = frozenset({"max_context_tokens", "reserved_output_tokens",
 EMERGENCY = frozenset({"max_active_seconds", "interaction_timeout_seconds",
                       "max_consecutive_failed_tool_batches", "crash_loop_fuse_count",
                       "default_hard_limits", "default_wait_review_milliseconds"})
+UPDATE_FIELDS = {"expected_revision", "context_limits", "soft_budget",
+                 "emergency_boundaries", "conversation_debug", "reset_defaults"}
 
 
 class MobileRuntimePolicyError(RuntimeError):
@@ -36,9 +38,20 @@ def _object(value, allowed):
 
 
 def _updates(payload):
-    _object(payload, {"expected_revision", "context_limits", "soft_budget", "emergency_boundaries", "conversation_debug"})
+    _object(payload, UPDATE_FIELDS)
     if type(payload.get("expected_revision")) is not int or payload["expected_revision"] < 0:
         raise MobileRuntimePolicyError("mobile.runtime_policy.request_invalid")
+    if "reset_defaults" in payload:
+        if payload["reset_defaults"] is not True or set(payload) != {"expected_revision", "reset_defaults"}:
+            raise MobileRuntimePolicyError("mobile.runtime_policy.request_invalid")
+        from core.beichen_hub.agent import AgentConfig
+        from core.beichen_hub.responsibility import ResponsibilityConfig
+        from mobile_runtime_settings import DEFAULT_ANDROID_CONTEXT_TOKENS, MobileRuntimeHubSettingsStore
+        agent = AgentConfig(max_context_tokens=DEFAULT_ANDROID_CONTEXT_TOKENS)
+        budget = ResponsibilityConfig()
+        return ({key: getattr(agent, key) for key in MobileRuntimeHubSettingsStore.MODULE01_AGENT_FIELDS},
+                {key: getattr(budget, key) for key in MobileRuntimeHubSettingsStore.MODULE01_RESPONSIBILITY_FIELDS},
+                {"cot_enabled": False})
     context = _object(payload.get("context_limits", {}), CONTEXT)
     soft = _object(payload.get("soft_budget", {}), {"initial", "renewal", "no_progress_review_windows"})
     emergency = _object(payload.get("emergency_boundaries", {}), EMERGENCY)
@@ -105,8 +118,7 @@ def invoke_runtime_policy(owner, operation, payload):
         if operation not in {"snapshot", "update", "conversation_debug"}:
             raise MobileRuntimePolicyError("mobile.runtime_policy.operation_unavailable")
         allowed = ({"session_id", "run_ids"} if operation == "conversation_debug" else
-            set() if operation == "snapshot" else {"expected_revision", "context_limits", "soft_budget",
-                                                  "emergency_boundaries", "conversation_debug"})
+            set() if operation == "snapshot" else UPDATE_FIELDS)
         _object(payload, allowed)
         raw = json.dumps(payload, allow_nan=False, ensure_ascii=False)
         if len(raw.encode("utf-8")) > 16384:

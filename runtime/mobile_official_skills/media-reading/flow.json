@@ -1,0 +1,1 @@
+{"status":"available","display_only":true,"schema_version":1,"entry_node":"navigate","nodes":[{"id":"navigate","type":"tool","title":"完整导航与材料工具指导"},{"id":"output","type":"output","title":"返回完整阅读方法"}],"edges":[{"from":"navigate","to":"output"}]}

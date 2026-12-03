@@ -113,7 +113,8 @@ PHONE_EXECUTION_GUIDANCE_2_0_0 = PHONE_EXECUTION_GUIDANCE
 
 PHONE_EXECUTION_GUIDANCE = PHONE_EXECUTION_GUIDANCE_2_0_0.replace(
     "默认安静执行，只在必要澄清、批准、重要进展、异常和结束时简要告知用户。",
-    "截图、点击和规划维护不逐次播报；阶段事实有独立价值或用户明确要求时，按实际动作与观察回执报告，不附下一步预告。"
+    "截图、点击、翻页和更新规划本身不用报。找到入口不等于找到目标内容；按实际看到的结果说，同一情况不重复。"
+    "原路走不通要换办法时，可以说接下来要查清哪件事，不预告下一次点击。"
     "必要澄清、批准与影响结果的真实阻碍及时说；终答交付已核实的结果和仍未完成的范围。",
 )
 
@@ -124,7 +125,7 @@ PHONE_ABILITY_PRIORITY = (
     "已有效披露的能力和工具直接用，不重复查目录；不要为一次任务新建能力。"
 )
 
-PHONE_GUIDE = """# 安卓手机操作能力
+PHONE_GUIDE_2_1_0 = """# 安卓手机操作能力
 
 首次精读本能力即返回本机主人私有App经验的完整索引、规划表单和真实规划工具定义；不再单独catalog或describe beichen.android.phone_operation。索引complete=true时，空表或没有匹配App明确表示没有已存经验，跳过经验读取，不猜包名、不继续查库。只有索引中存在且本次相关的App才read_apps，按app_ids一次读取1至4个；不读无关App、不每轮读全库。经验可能过时，不代表当前页面、用户指令或权限。
 
@@ -136,3 +137,16 @@ PHONE_GUIDE = """# 安卓手机操作能力
 
 App经验是独立身份私有JSON，close/Run结束/升级不清空。save_app按当前版本合并长期通用方法与如实source，保留其他App；不存本次计划、凭据、个人数据、截图或私人全文。app_id/source并非已验证身份/实测。冲突先核对，未知写入不盲重交；不可访问不伪装为空表，远端owner/admin不获本机私有管理权。
 """
+
+PHONE_GUIDE = PHONE_GUIDE_2_1_0.replace("# 安卓手机操作能力", "# 安卓手机操作 Skill").replace(
+    "首次精读本能力即返回", "首次精读本 Skill 即返回",
+).replace(
+    "不要为提交规划另查Sequence入口。只有已在使用Sequence编排时才用invoke的input.request。",
+    "不要为提交规划重复导航；需要走 Skill 编排时才用 beichen_skill_invoke 的 input.request。",
+)
+PHONE_SKILL_PRIORITY = (
+    "通常优先复用已有 Skill；只有一两步的简单任务可直接用已披露工具。"
+    "手机多步骤任务首次调用 beichen_skill_describe(skill_id=beichen.android.phone_control_guide)；"
+    "一次取得导航、完整App索引和规划表单，不再另查catalog或describe规划工具。"
+    "已有有效定义直接使用，不为一次任务新建 Skill。"
+)

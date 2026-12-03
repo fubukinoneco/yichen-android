@@ -1,0 +1,1 @@
+{"status":"available","display_only":true,"schema_version":1,"entry_node":"navigate","nodes":[{"id":"navigate","type":"tool","title":"经验导航与临时规划"},{"id":"guidance","type":"output","title":"交回原AI继续操作"}],"edges":[{"from":"navigate","to":"guidance"}]}

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="ui_workbench_channels_tab">模型渠道</string>
+    <string name="ui_workbench_models_tab">模型</string>
     <string name="ui_workbench_settings">设置</string>
     <string name="ui_workbench_retention_settings">保留与清理</string>
 </resources>

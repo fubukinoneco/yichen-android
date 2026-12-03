@@ -1,4 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_workbench_entry_summary">任务与执行设置</string>
+    <string name="ui_workbench_current_model">当前聊天模型</string>
+    <string name="ui_workbench_model_ownership">渠道与密钥统一在北辰中枢管理，此处仅保存工作台模型选择。</string>
+    <string name="ui_workbench_independent_search">独立搜索设置</string>
+    <string name="ui_workbench_task_metadata">%1$s · %2$s</string>
+    <string name="ui_workbench_task_not_found">此任务已不可查看。</string>
+    <string name="ui_workbench_origin_unknown">来源未确认</string>
+    <string name="ui_workbench_status_unavailable">暂无法读取工作台状态。</string>
+    <string name="ui_workbench_runtime_running">运行中</string>
+    <string name="ui_workbench_runtime_starting">启动中</string>
+    <string name="ui_workbench_runtime_no_model">未选模型</string>
+    <string name="ui_workbench_runtime_stopped">已停机</string>
+    <string name="ui_workbench_slots_summary">主槽 %1$d · 每主槽的子槽 %2$d</string>
+    <string name="ui_workbench_advanced">高级与维护</string>
+    <string name="ui_workbench_runtime_diagnostics">运行诊断</string>
+    <string name="ui_workbench_reasoning_standard">标准</string>
+    <string name="ui_workbench_reasoning_light">轻量</string>
+    <string name="ui_workbench_reasoning_deep">深度</string>
+    <string name="ui_workbench_reasoning_custom">自定义：%1$s</string>
+    <string name="ui_workbench_reasoning_unspecified">未设置</string>
+    <string name="ui_workbench_adopt_latest">采用最新设置</string>
+    <string name="ui_workbench_settings_saved">设置已保存。</string>
+    <string name="ui_workbench_read_only_write">工作台暂时只读，本次修改未执行。</string>
+    <string name="ui_workbench_capture_invalid_window">采集窗口必须为 1 至 1800000 毫秒。</string>
+    <string name="ui_workbench_request_rejected">暂不能执行此操作，本次未执行。</string>
+    <string name="ui_workbench_mutation_unconfirmed">上一次修改结果未确认，当前会话的变更已暂停。</string>
 </resources>

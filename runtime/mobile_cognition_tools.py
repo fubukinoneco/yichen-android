@@ -15,7 +15,7 @@ from dataclasses import replace
 
 from core.beichen_hub.capabilities.yichen_gateway import (
     XINGSHI_BUSINESS_GET_OPERATION, XINGSHI_BUSINESS_MUTATE_OPERATION,
-    XINGSHI_BUSINESS_QUERY_OPERATION,
+    XINGSHI_BUSINESS_QUERY_OPERATION, _GatewayHandler,
 )
 from mobile_memory_browser import (
     DEFAULT_READ_MATERIAL_BYTES, MobileMemoryBrowser, _BUSINESS_DATASETS,
@@ -80,7 +80,17 @@ class _CognitionReadHandler:
 
     def execute(self, arguments, context):
         try:
-            result = self.delegate.execute(arguments, context)
+            delegate = self.delegate
+            event = getattr(context, "root_event", None)
+            if type(delegate) is _GatewayHandler and event is not None:
+                from core.beichen_hub.contracts import EventType
+                if (event.event_type == EventType.SCHEDULED_TASK_TRIGGER
+                        and event.source.adapter == "beichen_internal"):
+                    # The original gateway still normalizes input and validates
+                    # output. Only this handler invocation carries the context.
+                    delegate = copy.copy(delegate)
+                    delegate._bridge = _ScheduledReadBridge(delegate._bridge, context)
+            result = delegate.execute(arguments, context)
             _emit_cognition_diagnostic(self.diagnostic, "read_result_observed", context, arguments, result=result)
             return result
         except HubRuntimeError:
@@ -96,6 +106,14 @@ class _CognitionReadHandler:
             raise HubRuntimeError(HUB_CAPABILITY_HANDLER_FAILED,
                 f"星识读取未完成：{code}。按具体错误检查来源、版本或分页位置，不换同义词盲目重试。",
                 retryable=False, details=details) from error
+
+
+class _ScheduledReadBridge:
+    def __init__(self, host, context):
+        self.host, self.context = host, context
+
+    def request(self, run_id, operation, payload):
+        return self.host.request(run_id, operation, payload, scheduled_read_context=self.context)
 
 
 class _CognitionMutationHandler:

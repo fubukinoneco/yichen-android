@@ -5,7 +5,7 @@ import os
 import stat
 
 
-RELEASE_VERSION_CODE = 83
+RELEASE_VERSION_CODE = 86
 BRIDGE_VERSION_CODE = 83
 BRIDGE_VERSION = "0.2.0"
 _NAME = ".android-upgrade-checkpoint.json"
@@ -27,14 +27,23 @@ def _confirmed(root):
 
 
 def _existing_identity_data(root):
-    # Native identity owns these roots. Speech/model caches are not an old install.
-    for directory in (root / "identity" / "Identities", root / "identity" / "Workspaces"):
-        if directory.is_symlink():
-            return True
-        if directory.exists() and (not directory.is_dir() or next(directory.iterdir(), None) is not None):
-            return True
     identity = root / "identity"
-    return identity.is_symlink() or (identity.exists() and not identity.is_dir())
+    try:
+        if not stat.S_ISDIR(identity.lstat().st_mode):
+            return True
+    except FileNotFoundError:
+        return False
+    for directory in identity.iterdir():
+        if directory.name not in {"Identities", "Workspaces"} or not stat.S_ISDIR(directory.lstat().st_mode):
+            return True
+        for entry in directory.iterdir():
+            if (directory.name, entry.name) != ("Identities", "catalog.json.mutation.lock"):
+                return True
+            # Native registry open leaves this empty lock inode even before any identity exists.
+            info = entry.lstat()
+            if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0):
+                return True
+    return False
 
 
 def preflight(root: Path, *, version_code=RELEASE_VERSION_CODE):

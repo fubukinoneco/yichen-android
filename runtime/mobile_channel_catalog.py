@@ -119,6 +119,7 @@ class MobileRuntimeProjection:
     _credential_values: dict = field(default_factory=dict, repr=False)
     _available_channels: frozenset = field(default_factory=frozenset, repr=False)
     _bound_once: bool = field(default=False, repr=False)
+    workbench_version: tuple[int, int] | None = None
 
     def __repr__(self):
         return f"MobileRuntimeProjection(catalog_revision={self.catalog_revision}, secrets=<private>)"
@@ -207,6 +208,9 @@ class MobileChannelCatalog:
         self._secrets = {}
         self._receipt_secrets = {}
         self._vault_errors = {}
+        # Runtime projections are process-local. Role binding saves change the
+        # durable catalog CAS revision, but not the routes Workbench consumes.
+        self._route_revision = 0
         self._vault = credential_vault
         if credential_vault is not None and (
                 getattr(credential_vault, "provider_name", None) != "android-channel-keystore-aes-gcm-v1"
@@ -687,6 +691,7 @@ class MobileChannelCatalog:
                 self._receipt_secrets[request.caller_idempotency_key] = SecretStr("" if secret is None else secret.get_secret_value())
             for receipt in expired_receipts:
                 self._receipt_secrets.pop(receipt["caller_key"], None)
+            self._route_revision += int(changed)
             return result
 
     @staticmethod
@@ -761,15 +766,17 @@ class MobileChannelCatalog:
     def set_model_permissions(self, *, local_allowed, nonlocal_allowed, expected_revision):
         if type(local_allowed) is not bool or type(nonlocal_allowed) is not bool:
             raise MobileChannelError("mobile.channels.permission_invalid")
-        with self._authorized(), self.database.transaction() as db:
-            state = self._state(db)
-            self._revision(state, expected_revision)
-            # The old command remains a CAS-compatible no-op for off requests.
-            local_allowed = nonlocal_allowed = True
-            changed = not state["local_allowed"] or not state["nonlocal_allowed"]
-            revision = state["revision"] + int(changed)
-            db.execute("UPDATE mobile_channel_state SET revision=?,local_allowed=?,nonlocal_allowed=? WHERE singleton=1",
-                       (revision, int(local_allowed), int(nonlocal_allowed)))
+        with self._authorized():
+            with self.database.transaction() as db:
+                state = self._state(db)
+                self._revision(state, expected_revision)
+                # The old command remains a CAS-compatible no-op for off requests.
+                local_allowed = nonlocal_allowed = True
+                changed = not state["local_allowed"] or not state["nonlocal_allowed"]
+                revision = state["revision"] + int(changed)
+                db.execute("UPDATE mobile_channel_state SET revision=?,local_allowed=?,nonlocal_allowed=? WHERE singleton=1",
+                           (revision, int(local_allowed), int(nonlocal_allowed)))
+            self._route_revision += int(changed)
             return {"catalog_revision": revision, "changed": changed, "model_permissions": {"local_allowed": local_allowed, "nonlocal_allowed": nonlocal_allowed}}
 
     def _credential_row(self, db, reference):
@@ -801,6 +808,11 @@ class MobileChannelCatalog:
             if not self._state(db)["local_allowed"]:
                 raise MobileChannelError("mobile.channels.local_permission_required")
         return True
+
+    def workbench_version(self):
+        # In an independent catalog, the parent binding is part of the route.
+        with self._authorized(), self.database.transaction(write=False) as db:
+            return self._state(db)["revision"], 0
 
     def runtime_projection(self, *, allow_unconfigured=False):
         with self._authorized(), self.database.transaction(write=False) as db:
@@ -868,7 +880,8 @@ class MobileChannelCatalog:
                     for identifier, (draft, generation) in rows.items()
                     if draft.auth_kind == "bearer" and self._availability(draft, generation, state) is None},
                 frozenset(identifier for identifier, (draft, generation) in rows.items()
-                    if self._availability(draft, generation, state) is None))
+                    if self._availability(draft, generation, state) is None),
+                workbench_version=(state["revision"], 0) if self.owner == "workbench" else None)
             for identifier, (_, generation) in rows.items():
                 if identifier in checks:
                     checks[identifier] = lambda name=identifier, version=generation, view=projection: self._dispatch_projection(view, name, version)
@@ -1003,6 +1016,7 @@ class MobileChannelCatalog:
                     request.caller_idempotency_key, provider_catalog_request_sha256(request), _json(receipt)))
             self._secrets[draft.channel_id] = (1, secret)
             self._receipt_secrets[request.caller_idempotency_key] = secret
+            self._route_revision += 1
             with self.database.transaction(write=False) as db:
                 return self._snapshot(db)
 

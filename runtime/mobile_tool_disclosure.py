@@ -22,6 +22,12 @@ from core.beichen_hub.contracts.common import ContractModel
 from core.beichen_hub.errors import HUB_CAPABILITY_EXECUTION_UNCERTAIN, HubRuntimeError
 
 
+TOOL_DISCOVERY_NAMES = frozenset({
+    "beichen_describe_capability", "beichen_explore_package", "beichen_list_capabilities",
+    "beichen_skill_list", "beichen_skill_describe",
+})
+
+
 class ToolDisclosureError(HubRuntimeError):
     def __init__(self, suffix):
         code = "mobile.beichen.tools.directory." + suffix
@@ -270,22 +276,52 @@ class MobileToolDisclosureDirectory:
         return result
 
     def render(self, catalog):
-        projection = self.project(catalog)
-        lines = ["Available tools (independent execution registry):"]
-        for item in projection["tools"]:
-            if item["package_id"] is None:
-                lines.append(f"- [tool] {item['llm_name']} [{item['capability_id']}]: {item['description'][:160]}")
-        for item in projection["packages"]:
-            if item["parent_package_id"] is None:
-                guide = item["guide"]
-                lines.append(f"- [tool_package] {item['display_name']} (package_id={item['package_id']}): "
-                    f"{item['description'][:160]} Guide: {guide[:160]}")
-        lines.append("Use tools already supplied in this request directly. For a known exact tool name, use "
-            "beichen_describe_capability only when its valid definition is missing; use beichen_explore_package "
-            "when the target is not yet known. Directory references do not grant execution permission "
-            "or require an ability protocol. Already disclosed tools retain their exact execution pins. "
-            "Workbench task delegation and component-page materials use their registered tools here, "
-            "not a separate framework capability directory or dynamic invoke envelope.")
+        from mobile_tool_navigation import capability_navigation_kind
+
+        supplied = {tool.name for tool in catalog.tools}
+        available = supplied & TOOL_DISCOVERY_NAMES
+        if not available:
+            return ""
+        describe = "beichen_describe_capability" in available
+        explore = "beichen_explore_package" in available
+        search = "beichen_list_capabilities" in available
+        lines = ["Tools / MCP / Skill"]
+        if describe or explore or search:
+            projection = self.project(catalog)
+            app = self.author.host.app
+            for item in projection["tools"]:
+                if item["llm_name"] in supplied:
+                    continue
+                kind = capability_navigation_kind(app, item["capability_id"])
+                if kind == "mcp" or kind == "tool" and item["package_id"] is None:
+                    lines.append(f"- [{kind}] {item['llm_name']} [{item['capability_id']}]: {item['description'][:160]}")
+            if explore:
+                for item in projection["packages"]:
+                    if item["parent_package_id"] is None:
+                        lines.append(f"- [tool_package] {item['display_name']} (package_id={item['package_id']}): "
+                            f"{item['description'][:160]}")
+        guidance = ["Use tools already supplied in this request directly."]
+        tool_guidance = ("For a known exact tool name, use beichen_describe_capability only if its definition or needed specialized instructions are missing"
+            if describe else "")
+        if search:
+            tool_guidance += ("; use " if tool_guidance else "Use ") + "beichen_list_capabilities to search by intent"
+        if explore:
+            tool_guidance += ("; use " if tool_guidance else "Use ") + "beichen_explore_package to browse packages"
+        if tool_guidance:
+            guidance.append(tool_guidance + ".")
+        skill_list = "beichen_skill_list" in available
+        skill_describe = "beichen_skill_describe" in available
+        if skill_list and skill_describe:
+            guidance.append("To discover and read Skill entries, use beichen_skill_list and beichen_skill_describe with the exact skill_id.")
+        elif skill_list:
+            guidance.append("Use beichen_skill_list to discover Skill entries.")
+        elif skill_describe:
+            guidance.append("Use beichen_skill_describe with the exact skill_id to read a Skill.")
+        guidance.append("Directory references do not grant execution permission. Already disclosed tools retain their exact execution pins.")
+        if describe or explore or search:
+            guidance.append("Workbench task delegation and component-page materials use their registered tools here, "
+                "not a separate framework capability directory or dynamic invoke envelope.")
+        lines.append(" ".join(guidance))
         return "\n".join(lines)
 
 
@@ -307,9 +343,10 @@ def install_tool_disclosure_prompt(manager, directory):
                 active = _PROMPT_DIRECTORY.get()
                 if active is None:
                     return original_renderer(catalog=catalog, **kwargs)
+                kwargs["sequence_catalog"] = None
                 remainder = original_renderer(catalog=SimpleNamespace(capabilities=[], packages=[],
                     control_mode=catalog.control_mode), **kwargs)
-                return active.render(catalog) + "\n\n" + remainder
+                return "\n\n".join(part for part in (active.render(catalog), remainder) if part)
 
             render.android_tool_disclosure = True
             manager_module.render_tool_navigation = render

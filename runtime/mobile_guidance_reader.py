@@ -1,4 +1,4 @@
-"""Read only release-owned Android manuals, without protocol execution grants."""
+"""Read only release-owned Android manuals, without Skill execution grants."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,21 +17,24 @@ from core.beichen_hub.errors import HubRuntimeError
 from mobile_operating_guidance import BEICHEN_GUIDE_ID, YICHEN_GUIDE_ID
 from mobile_sequence_guidance import (
     COMPONENT_GUIDE_ID, PET_GUIDE_ID, PHONE_GUIDE_ID, SEQUENCE_GUIDE_ID,
-    SPEECH_GUIDE_ID, XINGSHI_GUIDE_ID, standard_guidance_protocols,
+    SPEECH_GUIDE_ID, XINGSHI_GUIDE_ID,
 )
+from mobile_skill_contract import SKILL_AUTHORING_GUIDE_ID, skill_id_for_protocol
+from mobile_skill_guidance import standard_guidance_protocols
 from mobile_tool_result_budget import (
     GUIDANCE_READER_ID as CAPABILITY_ID, GUIDANCE_RESULT_MAX_BYTES,
     serialized_output_bytes,
 )
 
 
-LLM_NAME = "beichen_sequence_read_guide"
+LLM_NAME = "beichen_skill_read_guide"
 OWNED_GUIDE_IDS = frozenset({
     SEQUENCE_GUIDE_ID, XINGSHI_GUIDE_ID, PHONE_GUIDE_ID,
     BEICHEN_GUIDE_ID, YICHEN_GUIDE_ID,
 })
 NAVIGABLE_GUIDE_IDS = frozenset({BEICHEN_GUIDE_ID, YICHEN_GUIDE_ID})
 RETIRED_GUIDE_ALIASES = {
+    SEQUENCE_GUIDE_ID: (SKILL_AUTHORING_GUIDE_ID, "index"),
     SPEECH_GUIDE_ID: (YICHEN_GUIDE_ID, "expression.speech"),
     PET_GUIDE_ID: (YICHEN_GUIDE_ID, "expression.pet"),
     COMPONENT_GUIDE_ID: (YICHEN_GUIDE_ID, "components"),
@@ -40,7 +43,8 @@ INPUT_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["guide_id"],
     "properties": {
         "guide_id": {"type": "string", "minLength": 1, "maxLength": 128,
-            "description": "Exact standard guide ID. Current IDs: " + ", ".join(sorted(OWNED_GUIDE_IDS))},
+            "description": "Exact standard guide ID. Current IDs: " + ", ".join(sorted(
+                skill_id_for_protocol(identifier) for identifier in OWNED_GUIDE_IDS))},
         "purpose": {"type": "string", "minLength": 1, "maxLength": 128,
             "description": "Exact purpose from children; omit or use index for the root directory. No fuzzy matching."},
     },
@@ -48,14 +52,14 @@ INPUT_SCHEMA = {
 DEFINITION = CapabilityDefinition(
     capability_id=CAPABILITY_ID, llm_name=LLM_NAME,
     description=(
-        "Read complete release-owned Android guidance without issuing any tool/protocol execution permission. "
+        "Read complete release-owned Android guidance without issuing tool or Skill execution permission. "
         "Supply guide_id; omit purpose or use index for its directory, then pass an exact child purpose. "
         "Groups return direct children, breadcrumbs and full required sections plus the exact selected body. "
         "Unknown purpose returns matched=false and the root, never a guessed section. "
         "Framework/voice/pet/components: yichen.framework.operating_guide; "
         "Beichen/personality/channels/memes/plans/permissions: beichen.hub.operating_guide; "
-        "sequence, Xingshi and phone control retain their separate standard guides. "
-        "This reader cannot read user protocols, arbitrary files or database contents."
+        "Skill authoring: beichen.skill.authoring_guide; Xingshi and phone control retain their standard guides. "
+        "This reader cannot read user Skills, arbitrary files or database contents."
     ),
     input_schema=INPUT_SCHEMA, side_effect=CapabilitySideEffect.READ,
     access_profile=CapabilityAccessProfile.ORDINARY,
@@ -182,8 +186,10 @@ class MobileGuidanceReader:
         if ({item.protocol_id for item in guides} != OWNED_GUIDE_IDS
                 or len(guides) != len(OWNED_GUIDE_IDS)):
             _invalid_metadata()
-        self._guides = {item.protocol_id: _Guide(item.protocol_id, item.protocol_name,
-            item.version, _sections(item)) for item in guides}
+        self._guides = {}
+        for item in guides:
+            identifier = skill_id_for_protocol(item.protocol_id)
+            self._guides[identifier] = _Guide(identifier, item.protocol_name, item.version, _sections(item))
 
     def execute(self, arguments, context):
         if not Draft202012Validator(INPUT_SCHEMA).is_valid(arguments):

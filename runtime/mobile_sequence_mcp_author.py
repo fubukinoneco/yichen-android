@@ -33,8 +33,11 @@ from mobile_sequence_authority import (
 from mobile_sequence_managed_nodes import MobileManagedNodeSettings, MobileManagedRequestError
 
 
-MCP_AUTHOR_ID = "beichen.sequence.authoring.put_mcp"
-MCP_AUTHOR_NAME = "sequence_authoring_put_mcp"
+from mobile_skill_contract import AUTHORING_PREFIX
+
+
+MCP_AUTHOR_ID = AUTHORING_PREFIX + "put_mcp"
+MCP_AUTHOR_NAME = "beichen_skill_authoring_put_mcp"
 
 
 def _reject(reason):

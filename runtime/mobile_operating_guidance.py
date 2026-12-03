@@ -405,7 +405,49 @@ BEICHEN_SECTIONS = tuple({**section, "body": section["body"].replace(
     if section["purpose"] == "tools" else section for section in BEICHEN_SECTIONS_1_0_7)
 
 
-def _protocol(identifier, name, description, sections, tags, version="1.0.0"):
+YICHEN_SECTIONS_1_0_7 = YICHEN_SECTIONS
+BEICHEN_SECTIONS_1_0_8 = BEICHEN_SECTIONS
+
+_SKILL_TERMS = {
+    "序轨、星识和手机操作": "Skill、星识和手机操作",
+    "AI工具、序轨包或提示注入": "AI 工具、Skill 或提示注入",
+    "序轨材料与受管事务": "Skill 材料与受管事务",
+    "有序轨材料工具时": "需要保存 Skill 材料时",
+    "序轨材料包": "Skill 材料包",
+    "官方protocol_id": "官方 Skill 身份",
+    "序轨协议、星识云图和安卓手机操作": "Skill、星识云图和安卓手机操作",
+    "“序轨协议”": "“Skill”",
+    "序轨管理工具发现和可复用方法": "Skill 页管理现行工具、MCP 与 Skill",
+    "能力材料/发布问题读独立序轨指南": "Skill 材料或发布问题读独立 Skill 创建与使用指南",
+}
+
+
+def _skill_sections(sections):
+    updated = []
+    for section in sections:
+        title, body = section["title"], section["body"]
+        for old, new in _SKILL_TERMS.items():
+            body = body.replace(old, new)
+        if section["purpose"] == "tools":
+            title = "工具、MCP、Skill 与独立工作台"
+            body = body.replace(
+                "序轨是完整方法与作者/校验/测试/发布体系，不用新建能力包装每次简单操作。"
+                "本地工具构建用beichen_tools_guide；序轨生命周期见beichen.sequence.authoring_guide，实际作者流程与节点/Skill合同按需用"
+                "sequence_authoring_guide读取workflow、nodes或owners。工具、能力、受管材料各走自己的真实入口。",
+                "北辰能力导航分工具、MCP、Skill；普通工具和 MCP 不重复登记成 Skill。"
+                "Skill 用 beichen_skill_list 定位、beichen_skill_describe 按 skill_id 精读，再用 beichen_skill_invoke 执行。"
+                "创建或维护先用 beichen_skill_read_guide 读取 beichen.skill.authoring_guide；作者合同用 "
+                "beichen_skill_authoring_guide 按需读 workflow、nodes、resources 或 owners。工具构建仍用 beichen_tools_guide。",
+            ).replace("不签发其他工具或协议的D2/D3", "不签发其他工具或 Skill 的 D2/D3")
+        updated.append({**section, "title": title, "body": body})
+    return tuple(updated)
+
+
+YICHEN_SECTIONS = _skill_sections(YICHEN_SECTIONS_1_0_7)
+BEICHEN_SECTIONS = _skill_sections(BEICHEN_SECTIONS_1_0_8)
+
+
+def _protocol(identifier, name, description, sections, tags, version="1.0.0", *, skill=False):
     by_key = {section["purpose"]: section for section in sections}
     if len(by_key) != len(sections) or by_key["index"]["parent"] is not None:
         raise ValueError("Guide requires a unique root")
@@ -426,15 +468,17 @@ def _protocol(identifier, name, description, sections, tags, version="1.0.0"):
             visit(key, set())
     root = by_key["index"]
     routes = "\n".join(f"- `{item['purpose']}`：{item['title']}" for item in sections if item["parent"] == "index")
+    reader = "beichen_skill_read_guide" if skill else "beichen_sequence_read_guide"
+    method = "Skill" if skill else "协议"
     instruction = (f"# {name}\n\n{root['body']}\n\n## 按需阅读\n\n"
-        f"使用只读工具 beichen_sequence_read_guide，guide_id=`{identifier}`；purpose省略或index读取本目录。"
+        f"使用只读工具 {reader}，guide_id=`{identifier}`；purpose省略或index读取本目录。"
         "下级目录返回自己的子章节；知道目标可直接传完整purpose。正文按需完整返回，不用预览冒充全文。"
-        "阅读不授予其他工具/协议的披露或执行资格。\n\n" + routes)
+        f"阅读不授予其他工具/{method}的披露或执行资格。\n\n" + routes)
     return AbilityProtocol(protocol_id=identifier, protocol_name=name, version=version,
         description=description, disclosure=ProtocolDisclosure.CORE, entry_node="guide",
         nodes=[ProtocolNode(node_id="guide", node_type=ProtocolNodeType.OUTPUT, title=name, instruction=instruction)],
         allowed_node_types=(ProtocolNodeType.OUTPUT,),
-        output_contract="Read-only section navigation; use beichen_sequence_read_guide for complete selected material.",
+        output_contract=f"Read-only section navigation; use {reader} for complete selected material.",
         metadata={"protocol_markdown": instruction, "publication": "android_standard_guidance_v1",
                   "android_guidance_v1": {"sections": list(sections)}}, tags=tags)
 
@@ -442,14 +486,18 @@ def _protocol(identifier, name, description, sections, tags, version="1.0.0"):
 def operating_guidance_protocols():
     return (
         _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
-                  YICHEN_SECTIONS, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.7"),
+                  YICHEN_SECTIONS, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.8", skill=True),
         _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
-                  BEICHEN_SECTIONS, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.8"),
+                  BEICHEN_SECTIONS, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.9", skill=True),
     )
 
 
 def historical_operating_guidance_protocols():
     return (_protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
+        YICHEN_SECTIONS_1_0_7, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.7"),
+        _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
+        BEICHEN_SECTIONS_1_0_8, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.8"),
+        _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
         YICHEN_SECTIONS_1_0_6, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.6"),
         _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
         BEICHEN_SECTIONS_1_0_7, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.7"),

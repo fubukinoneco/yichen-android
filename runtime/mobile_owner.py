@@ -57,30 +57,19 @@ class MobileFoundationProvider:
         )
 
     def load(self):
-        from dataclasses import replace
-        from mobile_sequence_frontend import wrap_frontend_registration
         from mobile_sequence_disclosure import wrap_protocol_disclosure_registration
         from mobile_tool_navigation import wrap_navigation_registration
         from mobile_work_modes import wrap_mode_registration
-        from mobile_sequence_frontend_submit import frontend_submission_registrations
         from mobile_guidance_reader import guidance_reader_registration
-        canonical = {
-            "beichen.sequence.list_protocols": "list",
-            "beichen.sequence.describe_protocol": "describe",
-            "beichen.sequence.run_protocol": "invoke",
-        }
+        from mobile_skill_contract import FOUNDATION_SKILL_IDS
+        from mobile_skill_runtime import frontend_skill_submission_registrations, skill_registration
+
         items = tuple(item for item in self.source.load() if item.definition.capability_id in self.allowed)
-        # The legacy aliases remain aliases. Canonical tools reuse the exact
-        # original handler, schema, timeout and executor, not a second gateway.
-        registered = (*items, *(replace(item, definition=item.definition.model_copy(update={
-            "capability_id": "beichen.protocol_registry." + canonical[item.definition.capability_id],
-            "llm_name": "beichen_protocol_registry_" + canonical[item.definition.capability_id],
-            "foundational": False,
-        })) for item in items if item.definition.capability_id in canonical))
-        return (*(wrap_mode_registration(wrap_protocol_disclosure_registration(wrap_frontend_registration(wrap_navigation_registration(item,
-                    directory=lambda: getattr(self.app, "mobile_tool_disclosure", None)), self.sequence_runtime),
-                    self.sequence_runtime), self.app) for item in registered),
-                *frontend_submission_registrations(self.sequence_runtime),
+        return (*(skill_registration(item, self.app) if item.definition.capability_id in FOUNDATION_SKILL_IDS
+                  else wrap_mode_registration(wrap_protocol_disclosure_registration(wrap_navigation_registration(item,
+                    directory=lambda: getattr(self.app, "mobile_tool_disclosure", None), app=self.app),
+                    self.sequence_runtime), self.app) for item in items),
+                *frontend_skill_submission_registrations(self.sequence_runtime),
                 wrap_protocol_disclosure_registration(guidance_reader_registration(), self.sequence_runtime))
 
 
@@ -281,6 +270,8 @@ class MobileBeichenOwner:
                     from mobile_xingshi_namespace import bind_namespace_notebook
                     bind_namespace_notebook(self.app, formal_host.namespace_registry)
                 from mobile_sequence_managed_nodes import MobileManagedNodeSettings, MobileSequenceManagedNodes
+                from mobile_skill_history import install_skill_managed_history
+                install_skill_managed_history()
                 self.sequence_managed_settings = MobileManagedNodeSettings(formal_host, self.root / "sequence_managed",
                     mutation_allowed=self._managed_mutation_allowed,
                     descriptor_refs_provider=lambda: tuple(item["descriptor_ref"] for item in self._managed_descriptor_options()))
@@ -560,13 +551,13 @@ class MobileBeichenOwner:
         return True
 
     def _managed_authoring_mutation_allowed(self, request, context):
-        if (request.capability_id == "beichen.sequence.authoring.put_mcp"
+        if (request.capability_id == "beichen.skill.authoring.put_mcp"
                 and context.current_execution_id == request.execution_id):
             provider = self.app.mobile_sequence_mcp_authoring
             provider.assert_authority(request, provider.definition, context, require_confirmation=True)
             return self._managed_mutation_allowed(writing_run=str(request.run_id))
         provider = self.app.mobile_sequence_authoring
-        if (request.capability_id != "beichen.sequence.authoring.put_skill"
+        if (request.capability_id != "beichen.skill.authoring.put_skill"
                 or context.current_execution_id != request.execution_id):
             return False
         provider.assert_authority(request, provider.definitions["put_skill"], context)
@@ -646,11 +637,19 @@ class MobileBeichenOwner:
         app = self.app
         original = app.runtime
         from mobile_sequence import compose_sequence, bind_sequence_executor
+        from mobile_skill_catalog import MobileSkillCatalog
+        from mobile_skill_guidance import install_skill_guidance
+        from mobile_skill_runtime import install_frontend_skill_contract, install_skill_metadata
         from mobile_automatic_tasks import (MobileAutomaticTaskColdGate, MobileScheduleEventSource,
             MobileScheduleRepository, MobileScheduleService, MobileScheduleSignalWorker,
             bind_automatic_task_executor)
         from core.beichen_hub.scheduling.service import ScheduleService
         compose_sequence(app, owner_bindings=None if self.sequence_managed_nodes is None else self.sequence_managed_nodes.owner_bindings)
+        install_skill_guidance(app)
+        app.mobile_skill_catalog = MobileSkillCatalog(app,
+            official_protocols=app.sequence_runtime_protocols.load(), managed=self.sequence_managed_nodes)
+        install_frontend_skill_contract()
+        install_skill_metadata()
         original_schedules = app.runtime_state.schedules
         repository = MobileScheduleRepository(original_schedules._database, original_schedules._codec)
         app.runtime_state.schedules = repository
@@ -716,10 +715,10 @@ class MobileBeichenOwner:
                 search_service=self.search_service))
             from mobile_web_reader_tools import MobileWebReaderProvider
             providers.append(MobileWebReaderProvider(self.formal_host, read=self.web_read_service))
-            from mobile_sequence_authoring import (install_sequence_authoring_metadata,
-                MobileSequenceAuthoringProvider, MobileSequenceAuthoringAuthorizationPolicy)
-            install_sequence_authoring_metadata()
-            sequence_authoring_provider = MobileSequenceAuthoringProvider(self.formal_host,
+            from mobile_sequence_authoring import MobileSequenceAuthoringAuthorizationPolicy
+            from mobile_skill_authoring import make_skill_authoring_provider, install_skill_authoring_contract
+            install_skill_authoring_contract()
+            sequence_authoring_provider = make_skill_authoring_provider(self.formal_host,
                 managed_settings=self.sequence_managed_settings, managed_nodes=self.sequence_managed_nodes,
                 managed_writer_gate=self._managed_authoring_mutation_allowed,
                 managed_descriptor_options=lambda: self._managed_descriptor_options(include_schemas=True))
@@ -810,7 +809,13 @@ class MobileBeichenOwner:
                 sequence_sandbox = install_mobile_sequence_sandbox(self.formal_host, self.sequence_execution_port)
                 app.mobile_sequence_authoring.sandbox_owner = sequence_sandbox
             from mobile_sequence_activation import install_mobile_sequence_activation
+            from mobile_skill_history import bind_skill_managed_receipt_history, bind_skill_publication_history
+            from mobile_skill_tool_history import bind_archived_tool_validation, install_archived_skill_dispatcher
+            install_archived_skill_dispatcher(app)
             sequence_activation = install_mobile_sequence_activation(self.formal_host)
+            bind_skill_publication_history(sequence_activation)
+            bind_archived_tool_validation(sequence_activation)
+            bind_skill_managed_receipt_history(self.sequence_managed_nodes)
             app.mobile_sequence_authoring.activation_owner = sequence_activation
             tool_authoring_provider.bind_execution_owners(isolated_owner=sequence_sandbox,
                 owner_bindings=self.sequence_managed_nodes)
@@ -885,8 +890,8 @@ class MobileBeichenOwner:
         if self.phone_operations is not None:
             from mobile_phone_operation import install_phone_operation_prompt
             install_phone_operation_prompt(app.prompt_manager, self.phone_operations)
-        from mobile_sequence_frontend import install_sequence_frontend_runner
-        install_sequence_frontend_runner(app.agent_runner, app.sequence_runtime)
+        from mobile_skill_runtime import install_skill_frontend_runner
+        install_skill_frontend_runner(app.agent_runner, app.sequence_runtime)
         if self.formal_host is not None:
             from mobile_phone_attachment_replay import install_phone_attachment_replay
             install_phone_attachment_replay(app.agent_runner, device_provider)

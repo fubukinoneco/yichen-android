@@ -5,6 +5,7 @@ changing model parameters. Keep the existing bytes/3 + 256 budgeting policy.
 """
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import dataclass
 import json
 import math
@@ -23,7 +24,7 @@ class ProviderInputEstimate:
     input_bytes: int
 
 
-def preview_provider_input(gateway, request):
+def preview_provider_input(gateway, request, *, context=None, invocation_id=None):
     """Return exact messages/tools for the Android continuation adapters.
 
     Neither builder performs HTTP, creates receipts, consumes history, nor changes
@@ -39,6 +40,11 @@ def preview_provider_input(gateway, request):
     if type(adapter) is MobileDeepSeekAdapter:
         payload = adapter._chat_payload(request, stream=False)
     elif type(adapter) in {MobileCompatibleReasoningAdapter, MobileOpenAIAdapter} and adapter.api_variant == "openai_chat_completions":
+        if context is not None:
+            # Bind only this synchronous preview; never mark the shared adapter
+            # or add preview authority to the model request/wire payload.
+            adapter = copy(adapter)
+            adapter._mobile_reasoning_preview = (request, context, invocation_id)
         payload = adapter._chat_completions_payload(request, stream=False)
     elif type(adapter) is MobileOpenAIAdapter and adapter.api_variant == "responses":
         payload = adapter._responses_payload(request)
@@ -50,8 +56,8 @@ def preview_provider_input(gateway, request):
     return {"messages": payload["messages"], "tools": payload.get("tools", [])}
 
 
-def estimate_provider_input(gateway, request):
-    payload = preview_provider_input(gateway, request)
+def estimate_provider_input(gateway, request, *, context=None, invocation_id=None):
+    payload = preview_provider_input(gateway, request, context=context, invocation_id=invocation_id)
     if payload is None:
         return None
     size = len(json.dumps(payload, ensure_ascii=False, sort_keys=True,
@@ -83,7 +89,8 @@ def budget_provider_input(gateway, manager, frozen, build_request, config, *, fo
     def preview(projected):
         assembly = manager.assemble_frozen(projected, persist_snapshot=False)
         request = build_request(assembly)
-        provider = estimate_provider_input(gateway, request)
+        provider = (estimate_provider_input(gateway, request) if context is None else
+                    estimate_provider_input(gateway, request, context=context, invocation_id=assembly.snapshot.invocation_id))
         return ProviderInputBudget(projected, request,
             estimate_request_tokens(assembly.messages, assembly.snapshot.capability_catalog.tools),
             provider, provider.tokens if provider else None)

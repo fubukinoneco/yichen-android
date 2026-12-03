@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="ui_device_guide_title">设备授权</string>
+    <string name="ui_device_guide_title">设备权限</string>
     <string name="ui_device_guide_later">稍后</string>
     <string name="ui_device_guide_cancel">取消</string>
     <string name="ui_device_guide_close">完成／关闭</string>
@@ -15,7 +15,7 @@
     <string name="ui_device_control_guide_description">手机受控操作可在任务中读取其他应用当前窗口的控件标签与状态、截图、点击或插入普通短文本。页面文字与截图可能包含敏感内容并发往当前获准的模型；结构读取同样须有敏感读取和非本地外传许可，既有系统授权不代替这些许可。密码及明确敏感页不读取结构正文，输入框已有正文不读取；不自动输入密码或提交，不在空闲时扫描。点击仍可能触发发送等实际操作。系统授权不代替核心管理员审批：没有核心资格时须由真实人工核心管理员批准；启用核心资格时按原规则自决，但不代替Android真实系统开关。升级后若服务能力未生效，请在系统设置手动重新开启。</string>
     <string name="ui_device_control_state_missing">手机受控操作尚未获得系统授权。</string>
     <string name="ui_device_control_state_connected">系统授权已开启，服务已连接。具体操作仍遵循核心管理员审批。</string>
-    <string name="ui_device_control_state_unbound">系统授权已开启，但服务暂未连接。可在系统无障碍设置中检查易辰；必要时请手动重新开启。</string>
+    <string name="ui_device_control_state_unbound">系统授权已开启，但服务暂未连接。若稍候仍未连接，请在系统无障碍设置中关闭再开启「易辰受控手机操作」。</string>
     <string name="ui_device_control_state_unknown">暂时无法确认系统授权状态。可打开系统无障碍设置检查易辰。</string>
     <string name="ui_device_control_settings_unavailable">无法打开系统授权页。请在手机系统设置的无障碍选项中查找易辰受控手机操作。</string>
 </resources>

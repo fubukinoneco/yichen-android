@@ -5,7 +5,6 @@ import json
 import base64
 import os
 import re
-import sqlite3
 import threading
 import sys
 from contextlib import nullcontext
@@ -490,6 +489,8 @@ def _xingshi_handoff_projection(owner, value):
 @_backup_admission.entry
 def open(data_dir: str, config_json: str) -> str:
     global _owner
+    # Keep SQLite unloaded until the process-private TEMP preparation has run.
+    import sqlite3
     from mobile_component_pages import ComponentPageError
     from mobile_owner import MobileBeichenOwner, MobileOwnerConstructionError
 
@@ -967,7 +968,8 @@ def governance_status() -> str:
 def inspiration_start(prompt: str) -> str:
     with _lock:
         owner = _ensure_workbench_owner()
-    return _json(owner.inspiration().start(prompt))
+    with owner._operations:
+        return _json(owner.inspiration(new_task=True).start(prompt))
 
 
 @_backup_admission.entry
@@ -1320,7 +1322,7 @@ def _discard_components():
     if _component_pages is not None:
         _component_pages.close()
         _component_pages = None
-    for service in (_channel_catalog, _workbench_catalog, _planning, _component_port, _component_images, _component_host):
+    for service in (_workbench_catalog, _channel_catalog, _planning, _component_port, _component_images, _component_host):
         if service is not None:
             service.close()
     _planning = _component_port = _component_images = _component_host = _component_binding = None
@@ -1508,8 +1510,9 @@ def _ensure_channel_catalog(owner="beichen"):
         return _channel_catalog
     if owner == "workbench":
         if _workbench_catalog is None:
-            _workbench_catalog = MobileChannelCatalog(host.database.path.parent, formal_host=host,
-                credential_vault=_channel_vault, owner="workbench")
+            from mobile_workbench_model_catalog import MobileWorkbenchModelCatalog
+            _workbench_catalog = MobileWorkbenchModelCatalog(host.database.path.parent, formal_host=host,
+                beichen_catalog=_ensure_channel_catalog("beichen"), credential_vault=_channel_vault)
         return _workbench_catalog
     raise ValueError("mobile.channels.owner_invalid")
 
@@ -1551,6 +1554,8 @@ def _ensure_workbench_owner():
 
 def _channel_operation(operation, payload, *, owner="beichen"):
     from mobile_channel_catalog import MobileChannelError
+    if owner == "workbench" and operation not in {"search.snapshot", "search.apply"}:
+        raise MobileChannelError("mobile.channels.workbench_channels_managed_by_beichen")
     catalog = _ensure_channel_catalog(owner)
     if operation in {"search.snapshot", "search.apply"}:
         settings = catalog.search_settings
@@ -1559,9 +1564,9 @@ def _channel_operation(operation, payload, *, owner="beichen"):
                 raise MobileChannelError("mobile.search.arguments_invalid")
             return settings.snapshot()
         return settings.apply(payload)
-    runtime_owner = _workbench_owner if owner == "workbench" else _owner
     publication = {"configuration_owner": owner, "publication_pending": False,
         "published_catalog_revision": None, "publication_error": None}
+    runtime_owner = _owner
     if runtime_owner is not None:
         publication = runtime_owner.catalog_publication_status()
     if operation == "catalog.snapshot":
@@ -1586,6 +1591,23 @@ def _channel_operation(operation, payload, *, owner="beichen"):
         result = catalog.import_legacy_configuration(**payload)
     else:
         raise MobileChannelError("mobile.channels.operation_unavailable")
+    workbench_publication = {}
+    if result.get("changed", True) and not result.get("replayed", False):
+        try:
+            # Invalidate a saved choice even if its execution owner is not
+            # loaded. A fresh workspace has no Workbench choice to inspect.
+            workbench_path = catalog.database.path.parent.parent / "workbench-channels" / "catalog.sqlite3"
+            if _workbench_catalog is not None or workbench_path.is_file():
+                _ensure_channel_catalog("workbench").reconcile_model_selection()
+        except Exception:
+            workbench_publication["workbench_publication_error"] = "mobile.workbench.model_selection_reconciliation_failed"
+    if _workbench_owner is not None:
+        try:
+            _workbench_owner.publish_catalog()
+        except Exception:
+            # Beichen's save receipt is independent of Workbench activation.
+            # Workbench's live admission check still fences an old generation.
+            pass
     if runtime_owner is not None:
         try:
             publication = runtime_owner.publish_catalog(result["catalog_revision"])
@@ -1594,16 +1616,17 @@ def _channel_operation(operation, payload, *, owner="beichen"):
             # must not invite another save or claim that an issued effect failed.
             publication = {**publication, "publication_pending": True,
                 "publication_error": "mobile.channels.catalog_publication_failed"}
-    elif owner == "workbench":
-        try:
-            publication = _ensure_workbench_owner().publish_catalog(result["catalog_revision"])
-        except Exception:
-            publication = {**publication, "publication_pending": True,
-                "publication_error": "mobile.channels.catalog_publication_failed"}
-    return {**result, "saved": True, **publication}
+    return {**result, "saved": True, **publication, **workbench_publication}
 
 
 def _workbench_operation(owner, operation, payload):
+    if operation == "model.options" and not payload:
+        return owner.model_options()
+    if operation == "model.select" and set(payload) == {"model_option_ref", "expected_catalog_revision"}:
+        return owner.select_model(**payload)
+    if operation in {"model.options", "model.select"}:
+        from mobile_channel_catalog import MobileChannelError
+        raise MobileChannelError("mobile.channels.request_invalid")
     if operation == "runtime.snapshot" and not payload:
         return owner.ensure_ready()
     if operation == "control.invoke":
@@ -1930,7 +1953,7 @@ def _manual_library_organizing() -> bool:
 
 @_backup_admission.entry
 def component_invoke(module: str, operation: str, payload_json: str) -> str:
-    if module not in {"planning", "inspiration", "component_pages", "channels", "beichen_channels", "workbench_channels", "workbench", "sequence", "work_modes", "formal_memory", "memory_browser", "memory_maintenance", "persona", "runtime_policy", "notebook", "speech", "social", "storage", "automation"} or not isinstance(payload_json, str) or len(payload_json) > COMPONENT_REQUEST_BYTES:
+    if module not in {"planning", "inspiration", "component_pages", "channels", "beichen_channels", "workbench_channels", "workbench", "skill", "sequence", "work_modes", "formal_memory", "memory_browser", "memory_maintenance", "persona", "runtime_policy", "notebook", "speech", "social", "storage", "automation"} or not isinstance(payload_json, str) or len(payload_json) > COMPONENT_REQUEST_BYTES:
         raise ValueError("component.invalid_request")
     try:
         if len(payload_json.encode("utf-8")) > COMPONENT_REQUEST_BYTES:
@@ -1967,29 +1990,18 @@ def component_invoke(module: str, operation: str, payload_json: str) -> str:
         from mobile_identity import MobileIdentityError
         from xingshi_contracts import XingshiAccessDenied
         try:
-            if operation == "model.test":
+            if operation == "model.test" and module != "workbench_channels":
                 from mobile_channel_probe import test_model
                 with _lock:
-                    catalog = _ensure_channel_catalog("workbench" if module == "workbench_channels" else "beichen")
+                    catalog = _ensure_channel_catalog("beichen")
                     speech_port = _speech_port
                 # A physical diagnostic never pins the framework lock, starts
                 # a Hub owner, or consumes another owner's model events.
                 result = test_model(catalog, payload, speech_port=speech_port)
-                workbench = None
             else:
                 with _lock:
                     result = _channel_operation(operation, payload,
                         owner="workbench" if module == "workbench_channels" else "beichen")
-                    workbench = _workbench_owner if module == "workbench_channels" else None
-            if result.get("saved") and workbench is not None:
-                try:
-                    workbench.ensure_ready()
-                    result.update(workbench.catalog_publication_status())
-                except Exception:
-                    # The original CAS is already durable even if local
-                    # publication cannot finish in this bounded request.
-                    result.update(publication_pending=True,
-                        publication_error="mobile.channels.catalog_publication_failed")
             return _json(result)
         except MobileChannelError as error:
             return _json({"_host_error": {"code": error.code, "retryable": False,
@@ -2027,7 +2039,7 @@ def component_invoke(module: str, operation: str, payload_json: str) -> str:
         if operation == "workbench.task.submit":
             _require_workbench_owner().ensure_ready()
         return _json(port.invoke(operation, payload))
-    if module == "sequence" and operation.startswith("managed."):
+    if module in {"skill", "sequence"} and operation.startswith("managed."):
         # The owner applies the real core-admin and explicit destination gates.
         # Do not hold the bridge lock while a user-confirmed discovery is running.
         with _lock:
@@ -2295,11 +2307,13 @@ def component_invoke(module: str, operation: str, payload_json: str) -> str:
                 _require_owner().automatic_tasks.signal()
                 return _json(state)
             raise ValueError("component.formal_operation_unavailable")
-        if module == "sequence":
+        if module in {"skill", "sequence"}:
             if operation.startswith("management."):
                 from mobile_sequence_management import MobileSequenceManagementError, invoke_sequence_management
+                from mobile_skill_management import invoke_skill_management
                 try:
-                    return _json(invoke_sequence_management(_require_owner(), operation, payload))
+                    handler = invoke_skill_management if module == "skill" else invoke_sequence_management
+                    return _json(handler(_require_owner(), operation, payload))
                 except MobileSequenceManagementError as error:
                     return _json({"_host_error": {"code": error.code, "retryable": False,
                         "outcome_unknown": error.outcome_unknown}})
@@ -2310,6 +2324,15 @@ def component_invoke(module: str, operation: str, payload_json: str) -> str:
                 except MobileSequenceDefinitionError as error:
                     return _json({"_host_error": {"code": error.code, "retryable": False,
                         "outcome_unknown": False}})
+            if module == "skill":
+                if operation not in {"snapshot", "skill.definition"}:
+                    raise ValueError("component.skill_operation_unavailable")
+                from mobile_skill_management import MobileSequenceManagementError, invoke_skill_catalog
+                try:
+                    return _json(invoke_skill_catalog(_require_owner(), operation, payload))
+                except MobileSequenceManagementError as error:
+                    return _json({"_host_error": {"code": error.code, "retryable": False, "outcome_unknown": False}})
+            # Historical native clients keep the original snapshot and payload contract.
             if operation != "snapshot" or payload:
                 raise ValueError("component.sequence_operation_unavailable")
             from mobile_sequence import sequence_snapshot

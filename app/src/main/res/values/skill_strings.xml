@@ -1,0 +1,35 @@
+<resources>
+    <string name="ui_skill_title">Skill</string>
+    <string name="skill_tools">工具</string>
+    <string name="skill_mcp">MCP</string>
+    <string name="skill_search_tools">查找工具或能力包</string>
+    <string name="skill_search_mcp">查找 MCP 服务或工具</string>
+    <string name="skill_search_skills">查找 Skill</string>
+    <string name="skill_clear_search">清除 %1$s 查找</string>
+    <string name="skill_count">%1$d</string>
+    <string name="skill_tab_count">%1$s，%2$d 项</string>
+    <string name="skill_tools_overview">共 %1$d 个工具 · %2$d 个能力包</string>
+    <string name="skill_tool_count">%1$d 个工具</string>
+    <string name="skill_tool_direct">直达</string>
+    <string name="skill_tool_on_demand">按需</string>
+    <string name="skill_tool_metadata">调用约束</string>
+    <string name="skill_tree_empty">暂无条目</string>
+    <string name="skill_source_official">官方 Skill</string>
+    <string name="skill_source_user">用户发布</string>
+    <string name="skill_source_managed">受管 Skill</string>
+    <string name="skill_official_badge">官方</string>
+    <string name="skill_flow_badge">流程图</string>
+    <string name="skill_mcp_empty_title">暂未接入外部 MCP 服务</string>
+    <string name="skill_mcp_empty_detail">接入后将按服务节点列出可用工具，浏览不触发外联。</string>
+    <string name="skill_mcp_source">受管连接</string>
+    <string name="skill_mcp_unverified">待验证</string>
+    <string name="skill_mcp_service_detail">服务详情</string>
+    <string name="skill_management">Skill 管理与历史</string>
+    <string name="skill_publications">已发布 Skill 与校验</string>
+    <string name="skill_node_interfaces">节点接口</string>
+    <string name="skill_navigation_prompt">能力导航提示词</string>
+    <string name="skill_enable">启用 Skill</string>
+    <string name="skill_disable">停用 Skill</string>
+    <string name="skill_remove">从目录移除 Skill</string>
+    <string name="skill_lifecycle_authorization_failed">核心管理员身份或密码未通过验证，请重试。</string>
+</resources>

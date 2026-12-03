@@ -17,7 +17,7 @@ internal enum class NavigationCategory(val ink: Int, val surface: Int) {
             "planning", "automation", "experimental_auto" -> ORGANIZATION
             "framework", "workspaces", "storage" -> WORKSPACE
             "memory", "cognition_backup", "memory_browser", "memory_maintenance",
-            "social_directory", "social_governance", "notebook", "tools", "framework_catalog" -> KNOWLEDGE
+            "social_directory", "social_governance", "notebook", "skill", "tools", "framework_catalog" -> KNOWLEDGE
             "beichen", "model", "workbench", "inspiration", "persona", "avatar", "appearance", "background", "voice", "device_voice" -> CREATIVE
             else -> SYSTEM
         }

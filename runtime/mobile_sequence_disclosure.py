@@ -11,6 +11,7 @@ import threading
 
 from core.beichen_hub.contracts import CapabilityTargetKind, sequence_canonical_hash, utc_now
 from core.beichen_hub.errors import HubRuntimeError
+from mobile_skill_contract import INVOKE_ID, MATERIAL_PREFIX, protocol_id_for_skill, public_graph, skill_id_for_protocol
 from mobile_tool_result_budget import (
     COMPLETE_DEFINITION_MAX_BYTES, DESCRIBE_PROTOCOL_IDS, GUIDANCE_READER_ID,
     GUIDANCE_RESULT_MAX_BYTES, serialized_output_bytes,
@@ -23,7 +24,7 @@ MAX_PINS = 2048
 
 def _reject(suffix):
     raise HubRuntimeError("mobile.sequence.disclosure." + suffix,
-        "Read this ability's complete current definition again before invoking it; "
+        "Read this Skill's complete current definition again before invoking it; "
         "the previous disclosure is unavailable or no longer pins this exact graph.")
 
 
@@ -34,7 +35,7 @@ def _check_complete_output(value, *, guide_id=None):
     if guide_id is not None:
         raise HubRuntimeError("mobile.sequence.disclosure.guide_result_too_large",
             "The complete release-owned guide definition exceeds the model output budget. "
-            "Use beichen_sequence_read_guide with guide_id=" + guide_id
+            "Use beichen_skill_read_guide with guide_id=" + skill_id_for_protocol(guide_id)
             + " and an exact purpose (omit purpose for its directory). "
             "No definition receipt or execution permission was issued.", retryable=False)
     raise HubRuntimeError("mobile.sequence.disclosure.definition_too_large",
@@ -243,6 +244,92 @@ class MobileSequenceDisclosureOwner:
         while len(self._pins) >= MAX_PINS:
             self._pins.popitem(last=False)
 
+    def _with_invocation_entry(self, projected, context, limit):
+        from core.beichen_hub.capabilities.builtins import _DescribeCapabilityHandler
+        from mobile_tool_navigation import _DescribeOperationGuide
+
+        repository = self.app.runtime_state.capability_disclosures
+        if not any(item.capability_id == INVOKE_ID for item in context.catalog_snapshot.capabilities):
+            return projected, None
+        delegate = _DescribeOperationGuide(_DescribeCapabilityHandler(self.app.sequence_protocols, repository))
+        entry, pending = _deferred_describe(delegate, repository, {"name": INVOKE_ID, "target_kind": "tool"}, context)
+        candidate = {**projected, "invocation_entry": entry,
+            "invocation_guide": "使用 beichen_skill_invoke；skill_id 取此 Skill 的 ID，input 遵守其输入契约。"
+            "如尚未精读依赖工具，先读取所需定义。"}
+        if serialized_output_bytes(candidate) <= limit:
+            return candidate, pending
+        fallback = {**projected, "invocation_guide":
+            "本次未披露调用入口；执行前单独精读 beichen.skill.invoke 的完整工具定义。"}
+        return (fallback if serialized_output_bytes(fallback) <= limit else projected), None
+
+    def _issue_skill_pin(self, receipt_target, key, package_hash, context):
+        receipt = self.app.runtime_state.capability_disclosures.issue_protocol_receipt(
+            protocol_id=receipt_target, catalog_generation=context.catalog_snapshot.generation,
+            catalog_hash=context.catalog_snapshot.catalog_hash, work_mode=context.work_mode,
+            control_mode=context.control_mode, run_id=context.run_id, invocation_id=context.invocation_id,
+            logical_work_thread=context.logical_work_thread)
+        if not any(item.receipt_id == receipt.receipt_id for item in self._eligible(context)):
+            _reject("receipt_unavailable")
+        with self._lock:
+            self._prune()
+            self._pins[receipt.receipt_id] = _Pin(receipt.receipt_id, key, package_hash, receipt.expires_at)
+
+    def describe_skill(self, skill_id, context, *, arguments, capability_id):
+        identifier = protocol_id_for_skill(skill_id)
+        catalog = self.app.mobile_skill_catalog
+        pending_disclosures = []
+        if identifier.startswith("android:skill:"):
+            detail = catalog.detail(skill_id, include_disabled=False, include_managed_body=False)
+            binding = catalog.managed_route(identifier)
+            key = (identifier, binding.owner_ref, binding.owner_version)
+            if detail["owner_ref"] != binding.owner_ref or detail["version"] != binding.owner_version:
+                _reject("definition_changed")
+            package_hash = detail["content_sha256"]
+            definition = {"skill_id": identifier, "skill_name": detail["display_name"],
+                "description": detail["description"], "version": binding.owner_version,
+                "input_schema": binding.input_schema, "output_schema": binding.output_schema}
+            projected = {"target_kind": "skill", "target_id": identifier, "skill_id": identifier,
+                "source": "managed", "definition": definition,
+                "skill_pin": {"skill_id": identifier, "owner_ref": binding.owner_ref,
+                    "version": binding.owner_version, "content_sha256": package_hash}}
+            limit = _check_complete_output(projected)
+            projected, pending = self._with_invocation_entry(projected, context, limit)
+            self._issue_skill_pin(identifier, key, package_hash, context)
+            if pending is not None:
+                pending.commit()
+            return projected
+
+        store = self._store()
+        with store.lock:
+            protocol = self.app.sequence_protocols.get(identifier)
+            key = _key(protocol)
+            if store.protocols.get(key) != protocol:
+                _reject("definition_changed")
+            detail = catalog.detail(skill_id, include_disabled=False)
+            public_id = detail["skill_id"]
+            package_hash = store.package_hashes.get(key)
+            projected = {"target_kind": "skill", "target_id": public_id, "skill_id": public_id,
+                "source": detail["source"], "definition": public_graph(detail["definition"]),
+                "skill_pin": {**public_graph(_protocol_pin(key, package_hash)), "skill_id": public_id}}
+            if detail["source"] == "official":
+                projected["package"] = {key: detail[key] for key in ("name", "metadata", "body", "files", "flow")}
+            projected = self.phone_entry(projected, arguments, context,
+                capability_id=capability_id, protocol=protocol, pending_disclosures=pending_disclosures)
+            limit = _check_complete_output(projected, guide_id=identifier if _is_owned_navigable_guide(protocol) else None)
+            projected, pending = self._with_invocation_entry(projected, context, limit)
+            projected = _with_entry_prerequisites(projected, protocol, context, max_bytes=limit)
+            self._issue_skill_pin(identifier, key, package_hash, context)
+            if pending is not None:
+                pending.commit()
+            for provider, definitions in pending_disclosures:
+                provider._disclose_tools(definitions, context)
+            return projected
+
+    def assert_managed_admission(self, identifier, binding, context):
+        pin = self._select(identifier, context)
+        if pin.key != (identifier, binding.owner_ref, binding.owner_version):
+            _reject("definition_changed")
+
     def describe(self, delegate, arguments, context, *, canonical):
         identifier = str(arguments["protocol_id"] if canonical else arguments["name"])
         store = self._store()
@@ -275,18 +362,17 @@ class MobileSequenceDisclosureOwner:
             if not canonical:
                 invocation_entry, candidate_pending = _deferred_describe(delegate,
                     self.app.runtime_state.capability_disclosures,
-                    {"name": "beichen.protocol_registry.invoke", "target_kind": "tool"}, context)
+                    {"name": INVOKE_ID, "target_kind": "tool"}, context)
                 candidate = {**projected, "invocation_entry": invocation_entry,
-                    "invocation_guide": "执行本能力使用本次完整披露的beichen_protocol_registry_invoke，"
-                    "protocol_id取本能力ID，input遵守本能力输入契约；仍须先读依赖工具。"
-                    "beichen_sequence_run_protocol的授权可能只绑定另一能力，不以它替代此标准入口。"}
+                    "invocation_guide": "执行本能力使用本次完整披露的 beichen_skill_invoke，"
+                    "skill_id 取本能力 ID，input 遵守本能力输入契约；仍须先读依赖工具。"}
                 # Preserve a large user definition that fits on its own. No
                 # entry receipt is issued when its full sidecar cannot fit.
                 if serialized_output_bytes(candidate) <= limit:
                     projected, invocation_pending = candidate, candidate_pending
                 else:
                     fallback = {**projected, "invocation_guide":
-                        "本次未披露调用入口；执行前单独describe beichen.protocol_registry.invoke完整工具定义。"}
+                        "本次未披露调用入口；执行前单独精读 beichen.skill.invoke 的完整工具定义。"}
                     if serialized_output_bytes(fallback) <= limit:
                         projected = fallback
                 # Full definitions and the existing invocation entry take priority.
@@ -384,6 +470,30 @@ class _Handler:
         if self.kind == "guide":
             result = self.delegate.execute(arguments, context)
             return self.owner.phone_entry(result, arguments, context, capability_id=GUIDANCE_READER_ID)
+        if arguments.get("target_kind") == "skill":
+            return self.owner.describe_skill(arguments["name"], context,
+                arguments=arguments, capability_id="beichen.describe_capability")
+        if arguments.get("target_kind") == "mcp":
+            from mobile_tool_navigation import capability_navigation_kind, mcp_owner_cards
+            direct = next((item for item in mcp_owner_cards(self.owner.app, context.catalog_snapshot)
+                if item["owner_ref"] == arguments["name"]), None)
+            if direct is not None:
+                entry, pending = _deferred_describe(self.delegate,
+                    self.owner.app.runtime_state.capability_disclosures,
+                    {"name": MATERIAL_PREFIX + "describe", "target_kind": "tool"}, context)
+                projected = {**direct, "disclosure_entry": entry}
+                _check_complete_output(projected)
+                pending.commit()
+                return projected
+            arguments = {**arguments, "target_kind": "tool"}
+            result, pending = _deferred_describe(self.delegate,
+                self.owner.app.runtime_state.capability_disclosures, arguments, context)
+            if capability_navigation_kind(self.owner.app, result["target_id"]) != "mcp":
+                raise HubRuntimeError("HUB-CAPABILITY-UNKNOWN", "The requested capability is not MCP.")
+            projected = {**result, "target_kind": "mcp"}
+            _check_complete_output(projected)
+            pending.commit()
+            return projected
         if arguments.get("target_kind", "tool") != CapabilityTargetKind.ABILITY_PROTOCOL.value:
             result, pending = _deferred_describe(self.delegate,
                 self.owner.app.runtime_state.capability_disclosures, arguments, context)

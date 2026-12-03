@@ -108,13 +108,17 @@ internal class MobileChatAppearance(private val activity: Activity,
         if (values != displayed) { displayed = values; changed(values) }
     }
 
-    private fun change(source: ChatBackgroundBinding?, before: ChatAppearanceStore.Snapshot?, values: ChatAppearanceValues) {
-        if (closed || source == null || before == null || !settingsVisible() || !source.matches(binding())) return
+    fun restoreDefaults(source: ChatBackgroundBinding): Boolean = change(source, state, ChatAppearanceValues())
+
+    private fun change(source: ChatBackgroundBinding?, before: ChatAppearanceStore.Snapshot?, values: ChatAppearanceValues): Boolean {
+        if (closed || source == null || before == null || !settingsVisible() ||
+            scope?.matches(source) != true || !source.matches(binding())) return false
         try {
             ChatAppearanceStore(activity, source.root).change(before, values, source.current)
             notice = null
         } catch (_: Exception) { notice = activity.getString(R.string.ui_chat_appearance_failed) }
         refresh()
+        return notice == null && source.matches(binding())
     }
 
     fun addSettings(contents: LinearLayout, profile: UiDisplayProfile) {

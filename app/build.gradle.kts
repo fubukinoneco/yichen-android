@@ -18,8 +18,8 @@ android {
         applicationId = "com.yichen.android"
         minSdk = 34
         targetSdk = 35
-        versionCode = 83
-        versionName = "0.2.0"
+        versionCode = 86
+        versionName = "0.2.3"
         testInstrumentationRunner = when (yichenTestRunner) {
             "maintenance_registered" -> "com.yichen.android.MaintenanceRegisteredInstrumentation"
             "maintenance" -> "com.yichen.android.MaintenanceInstrumentation"
@@ -127,6 +127,7 @@ chaquopy {
         }
         extractPackages("core")
         extractPackages("mobile_sequence_assets")
+        extractPackages("mobile_official_skills")
         extractPackages("mobile_component_assets")
         extractPackages("mobile_data_chart_assets")
         pyc { src = false }

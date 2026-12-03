@@ -278,7 +278,13 @@ class MobileBeichenSequenceLlmOwner:
             messages.append(ChatMessage(role="assistant",
                 content=[ContentPart(type="text", text=data["text"])] if data.get("text") else [],
                 tool_calls=calls))
-            for call, result in zip(calls, batch.results, strict=True):
-                messages.append(ChatMessage(role="tool", tool_call_id=call.call_id,
-                    content=[ContentPart(type="text", text=_json(result.output))]))
-            _json([item.model_dump(mode="json") for item in messages])
+            try:
+                for call, result in zip(calls, batch.results, strict=True):
+                    messages.append(ChatMessage(role="tool", tool_call_id=call.call_id,
+                        content=[ContentPart(type="text", text=_json(result.output))]))
+                next_context = [item.model_dump(mode="json") for item in messages]
+                _json(next_context)
+            except ValueError as error:
+                # Successful tools are already settled; only the next model turn failed.
+                raise SequenceOwnerExecutionError("mobile.sequence.llm.next_context_too_large",
+                    receipt={"tool_execution_ids": [str(item.execution_id) for item in batch.results]}) from error

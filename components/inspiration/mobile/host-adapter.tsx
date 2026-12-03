@@ -11,6 +11,7 @@ export type Invoke = (
 ) => Promise<Record<string, unknown>>;
 
 export const MAX_PREVIEW_BYTES = 128 * 1024;
+const MAX_PREVIEW_BASE64_LENGTH = Math.ceil(MAX_PREVIEW_BYTES / 3) * 4;
 const MAX_IMAGES_PER_SELECTION = 8;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const previewMimeTypes = new WeakMap<Uint8Array, string>();
@@ -89,20 +90,24 @@ export async function selectPromptImages(invoke: Invoke): Promise<PromptImageAtt
     throw new Error("inspiration.invalid_image_selection");
   return selection.attachments.map((value) => {
     if (value === null || typeof value !== "object") throw new Error("inspiration.invalid_image_attachment");
-    const attachment = value as { binding?: PromptImageAttachment["binding"]; preview_bytes?: unknown; preview_mime_type?: unknown };
+    const attachment = value as { binding?: PromptImageAttachment["binding"]; preview_base64?: unknown; preview_mime_type?: unknown };
     const handle = attachment.binding?.handle;
     if (!attachment.binding || !handle || handle.kind !== "image" ||
         !Number.isSafeInteger(handle.size_bytes) || handle.size_bytes < 1 || handle.size_bytes > MAX_IMAGE_BYTES)
       throw new Error("inspiration.invalid_image_attachment");
-    const preview = attachment.preview_bytes;
-    if (preview !== null && preview !== undefined && (!Array.isArray(preview) || preview.length > MAX_PREVIEW_BYTES ||
-        preview.some((byte) => !Number.isInteger(byte) || byte < 0 || byte > 255)))
-      throw new Error("inspiration.invalid_image_preview");
-    const previewBytes = preview == null ? null : Uint8Array.from(preview as number[]);
-    if (previewBytes !== null) {
+    const preview = attachment.preview_base64;
+    let previewBytes: Uint8Array | null = null;
+    if (preview != null) {
+      if (typeof preview !== "string" || preview.length > MAX_PREVIEW_BASE64_LENGTH)
+        throw new Error("inspiration.invalid_image_preview");
+      let decoded: string;
+      try { decoded = atob(preview); }
+      catch { throw new Error("inspiration.invalid_image_preview"); }
+      if (decoded.length > MAX_PREVIEW_BYTES) throw new Error("inspiration.invalid_image_preview");
       if (typeof attachment.preview_mime_type !== "string" ||
           !["image/png", "image/jpeg", "image/gif", "image/webp"].includes(attachment.preview_mime_type))
         throw new Error("inspiration.invalid_preview_mime");
+      previewBytes = Uint8Array.from(decoded, (byte) => byte.charCodeAt(0));
       previewMimeTypes.set(previewBytes, attachment.preview_mime_type);
     }
     return { binding: attachment.binding, previewBytes };

@@ -65,13 +65,38 @@ internal class MobilePetController(private val activity: Activity,
 
     fun attachChat(view: MobilePetView) {
         chat?.setOnDoubleTapListener(null)
+        chat?.setOnHoldListener(null)
         chat = view
         view.setOnDoubleTapListener {
             if (!closed && chat === view && inAppEnabled() && binding()?.current?.invoke() == true)
                 QuickConversationService.toggle(activity)
         }
+        view.setOnHoldListener {
+            if (!closed && chat === view && chatVisible && inAppEnabled()) setQuickEnabled(false)
+        }
         refresh()
     }
+    fun summon() {
+        if (!setQuickEnabled(true)) return
+        if (displayState?.mode?.outside == true && !Settings.canDrawOverlays(activity))
+            toast(R.string.ui_pet_overlay_required)
+        else if (displayState?.mode == MobilePetDisplayMode.OUTSIDE_APP)
+            toast(R.string.ui_pet_outside_summoned)
+    }
+
+    private fun setQuickEnabled(enabled: Boolean): Boolean {
+        if (closed || pending != null) return false
+        val success = runtime?.setQuickEnabled(enabled) == true
+        refresh()
+        onChanged()
+        if (!success) toast(R.string.ui_pet_library_changed)
+        return success
+    }
+
+    private fun toast(resource: Int) {
+        android.widget.Toast.makeText(activity, resource, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     fun attachPreview(view: MobilePetView) { preview = view; refresh() }
     fun enabled(): Boolean = lastEnabled
     fun inAppEnabled() = lastEnabled && displayState?.mode?.inApp == true
@@ -385,6 +410,7 @@ internal class MobilePetController(private val activity: Activity,
     fun release() {
         closed = true; cancelPending(); worker.shutdown()
         chat?.setOnDoubleTapListener(null)
+        chat?.setOnHoldListener(null)
         chat?.setSource(null); preview?.setSource(null)
         chat = null; preview = null; enabledSwitch = null; selector = null; status = null; description = null
         addButton = null; removeButton = null

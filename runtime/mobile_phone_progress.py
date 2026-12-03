@@ -1,7 +1,8 @@
 """Bounded evidence feedback, not a phone goal verifier or an action runner."""
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field
 import hashlib
 import json
 
@@ -35,6 +36,17 @@ def observation_fingerprint(operation, output):
     return ("visual" if operation == "screenshot" else "semantic", hashlib.sha256(raw.encode("utf-8")).hexdigest())
 
 
+@dataclass
+class _ObservationTrail:
+    recent_path: deque = field(default_factory=lambda: deque(maxlen=10))
+    repeated: int = 0
+    same: int = 0
+
+    def reset(self):
+        self.recent_path.clear()
+        self.repeated = self.same = 0
+
+
 class PhoneProgress:
     """One already-authenticated Run/task. New UI information is not goal progress.
 
@@ -43,14 +55,23 @@ class PhoneProgress:
     """
     def __init__(self):
         self.seen = OrderedDict()
+        self._trails = {source: _ObservationTrail() for source in ("semantic", "visual")}
         self.sources = set()
         self.last = None
-        self.repeated = 0
         self.unobserved_actions = 0
         self.actions_without_new_information = 0
         self.read_failures = 0
         self.strategies = set()
         self.stopped = False
+
+    def _stalled_evidence(self, trail):
+        same_limit = STOP_MULTI_STRATEGY_REPEATS if len(self.strategies) >= 2 else STOP_REPEATED_OBSERVATIONS
+        if trail.same >= same_limit:
+            return True
+        if trail.repeated < STOP_REPEATED_OBSERVATIONS:
+            return False
+        path = tuple(trail.recent_path)
+        return any(path[period:] == path[:-period] for period in range(2, len(path) // 2 + 1))
 
     def record(self, operation, arguments, output, *, no_effect=False):
         event = "no_observation"
@@ -81,26 +102,39 @@ class PhoneProgress:
                     event = "completed_action_observation_unavailable" if action_completed else "action_not_completed"
         if observed is not None:
             evidence = observation_fingerprint(observed_operation, observed)
+            source = evidence[0]
+            trail = self._trails[source]
             self.unobserved_actions = self.read_failures = 0
-            if evidence in self.seen:
-                self.repeated += 1
+            if evidence in self.seen or evidence in trail.recent_path:
+                trail.repeated += 1
                 event = "same_visible_evidence" if evidence == self.last else "revisited_visible_evidence"
-                self.seen.move_to_end(evidence)
+                # Re-reading a page does not add another step to a navigation cycle.
+                if trail.recent_path and evidence == trail.recent_path[-1]:
+                    trail.same += 1
+                else:
+                    trail.same = 0
+                    trail.recent_path.append(evidence)
             else:
-                source = evidence[0]
                 event = "first_observation_for_source" if source not in self.sources else "new_visible_information"
                 if source in self.sources:
-                    self.repeated = self.actions_without_new_information = 0
-                    self.strategies.clear()
+                    trail.reset()
+                    # Semantic navigation supersedes a stale visual trail, but animation is not semantic novelty.
+                    if source == "semantic":
+                        self._trails["visual"].reset()
+                    if source == "semantic" or "semantic" not in self.sources:
+                        self.actions_without_new_information = 0
+                        self.strategies.clear()
+                trail.recent_path.append(evidence)
                 self.sources.add(source)
-                self.seen[evidence] = None
-                while len(self.seen) > MAX_EVIDENCE_STATES:
-                    self.seen.popitem(last=False)
+            self.seen[evidence] = None
+            self.seen.move_to_end(evidence)
+            while len(self.seen) > MAX_EVIDENCE_STATES:
+                self.seen.popitem(last=False)
             self.last = evidence
-        self.stopped = self.stopped or (self.repeated >= STOP_REPEATED_OBSERVATIONS
-            or self.repeated >= STOP_MULTI_STRATEGY_REPEATS and len(self.strategies) >= 2
+        repeated = max(trail.repeated for trail in self._trails.values())
+        self.stopped = self.stopped or (any(self._stalled_evidence(trail) for trail in self._trails.values())
             or self.unobserved_actions >= STOP_UNOBSERVED_ACTIONS or self.read_failures >= STOP_READ_FAILURES)
-        warning = (self.repeated >= WARN_REPEATED_OBSERVATIONS
+        warning = (repeated >= WARN_REPEATED_OBSERVATIONS
             or self.unobserved_actions >= WARN_UNOBSERVED_ACTIONS or self.read_failures >= WARN_REPEATED_OBSERVATIONS)
         if not (self.stopped or warning or missing_after_action or no_effect):
             return None
@@ -117,7 +151,7 @@ class PhoneProgress:
             "event": event, "state": "stopped" if self.stopped else "adjust_required",
             "stopped": self.stopped, "stop_code": PHONE_PROGRESS_STOP_CODE if self.stopped else None,
             "goal_verified": False, "action_completed": action_completed,
-            "action_replay_allowed": False, "repeated_observations": self.repeated,
+            "action_replay_allowed": False, "repeated_observations": repeated,
             "actions_without_new_information": self.actions_without_new_information,
             "unobserved_actions": self.unobserved_actions, "consecutive_read_failures": self.read_failures,
             "strategy_count": len(self.strategies), "guidance": guidance}

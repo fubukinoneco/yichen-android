@@ -1,8 +1,8 @@
 # Windows PowerShell 源码构建
 
-适用版本：`0.2.0`，`versionCode = 83`。源码仓库是私有的 [fubukinoneco/yichen-android](https://github.com/fubukinoneco/yichen-android)，不是 Windows 主仓库 `fubukinoneco/yichen`。
+适用版本：`0.2.3`，`versionCode = 86`。源码仓库为 [fubukinoneco/yichen-android](https://github.com/fubukinoneco/yichen-android)，与 Windows 桌面端主仓库 `fubukinoneco/yichen` 独立维护。
 
-只想安装使用时，优先在同一私有仓库的 [v0.2.0 Release](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.0) 下载完整签名 APK。该 APK 已包含语音识别、语音合成和唤醒模型，不需要另行下载模型。下面的步骤面向需要自行构建的开发者；开发签名不能用于正式用户的必经升级。
+只想安装使用时，优先在本仓库的 [v0.2.3 Release](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.3) 下载完整签名 APK。该 APK 已包含语音识别、语音合成和唤醒模型，不需要另行下载模型。下面的步骤面向需要自行构建的开发者；开发签名包不能直接覆盖官方正式签名安装。
 
 源码不包含任何模型权重。词表、词典、FST、模型清单和第三方许可保留在源码中；权重由你从固定上游地址下载到本机。不要把下载的 `.onnx`、构建缓存、签名文件或个人配置提交到仓库。
 
@@ -21,14 +21,14 @@ gh auth setup-git
 if ($LASTEXITCODE -ne 0) { throw 'Git credential setup failed.' }
 
 $Source = 'C:\src\yichen-android'
-git -c core.longpaths=true clone --branch v0.2.0 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
+git -c core.longpaths=true clone --branch v0.2.3 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
 if ($LASTEXITCODE -ne 0) { throw 'Clone failed. Check repository access and the release tag.' }
 git -C $Source config core.longpaths true
 if ($LASTEXITCODE -ne 0) { throw 'Local Git configuration failed.' }
 Set-Location -LiteralPath $Source
 ```
 
-如果不用 Git，可在已登录且有访问权限的浏览器中打开仓库，选择 `v0.2.0` 标签，再使用 `Code > Download ZIP`，解压后把 `$Source` 设为包含 `settings.gradle.kts` 的目录。私有仓库的网页、下载和 Release 都需要相应访问权限。
+如果不用 Git，可在浏览器中打开仓库，选择 `v0.2.3` 标签，再使用 `Code > Download ZIP`，解压后把 `$Source` 设为包含 `settings.gradle.kts` 的目录。
 
 ## 2. 安装明确版本的构建工具
 
@@ -210,7 +210,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Source build failed.' }
 ARM64 输出为：
 
 ```text
-dist/source/arm64-v8a/yichen-android-0.2.0-source-debug.apk
+dist/source/arm64-v8a/yichen-android-0.2.3-source-debug.apk
 ```
 
 构建 x86_64 模拟器包时，重新运行同一命令并改为 `-Abi x86_64`，输出位于 `dist/source/x86_64/`。每次只构建一个 ABI。

@@ -1,4 +1,4 @@
-"""Workbench lifecycle is independent from the Beichen harness and channel owner."""
+"""Independent Workbench lifecycle with model routes from the Beichen catalog."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -41,8 +41,9 @@ class MobileWorkbenchOwner:
         self._pending = False
         self._shutdown_pending = False
         self._configuration_pending = False
-        self._configuration_revision = None
-        self._configuration_requested_revision = None
+        self._configuration_version = None
+        self._published_catalog_revision = None
+        self._configuration_requested_version = None
         self._configuration_error = None
         self._catalog_worker = None
         self._catalog_event = 0
@@ -67,7 +68,7 @@ class MobileWorkbenchOwner:
             self._phase, self._reason = "cleanup_unknown", "mobile.workbench.cleanup_unknown.restart_required"
         else:
             # The old enabled column is only a derived lifecycle fact now.
-            # Revalidate this identity's own catalog, including legacy off rows.
+            # Revalidate this identity's explicit selection, including legacy off rows.
             self.publish_catalog()
 
     @contextmanager
@@ -93,7 +94,7 @@ class MobileWorkbenchOwner:
                     "cancellation_pending": self._shutdown_pending,
                     "cleanup_unknown": self._unknown, "reason_code": self._reason,
                     "publication_pending": self._configuration_pending,
-                    "published_catalog_revision": self._configuration_revision,
+                    "published_catalog_revision": self._published_catalog_revision,
                     "publication_error": self._configuration_error,
                     "configuration_owner": "workbench", "automatic_fallback": False}
 
@@ -128,6 +129,33 @@ class MobileWorkbenchOwner:
             if worker.is_alive():
                 raise MobileWorkbenchOwnerError("mobile.workbench.owner_not_ready")
         return self.snapshot()
+
+    def model_options(self):
+        with self._authorized():
+            return self.catalog.workbench_model_snapshot()
+
+    def select_model(self, *, model_option_ref, expected_catalog_revision):
+        with self._authorized():
+            result = self.catalog.select_workbench_model(model_option_ref=model_option_ref,
+                expected_catalog_revision=expected_catalog_revision)
+        try:
+            publication = self.publish_catalog()
+        except Exception:
+            # Selection was saved, even if its local activation is deferred.
+            publication = {**self.catalog_publication_status(), "publication_pending": True,
+                "publication_error": "mobile.workbench.catalog_publication_failed"}
+        return {**result, "saved": True, **publication}
+
+    def _catalog_current(self):
+        # The durable save can win a race with its notification. Fence new Task
+        # admission here as well; an already admitted Task keeps its projection.
+        return self.catalog.workbench_version() == self._configuration_version
+
+    def _record_catalog_publication(self, projection):
+        self._configuration_version = projection.workbench_version
+        self._published_catalog_revision = projection.catalog_revision
+        self._configuration_pending = self._configuration_requested_version > self._configuration_version
+        self._configuration_error = None
 
     def _spawn(self, operation, name):
         # One finite lifecycle operation; never a polling or always-on service.
@@ -193,9 +221,7 @@ class MobileWorkbenchOwner:
                 with self._lock:
                     if not self._revoked and not self._shutdown_pending:
                         self._phase, self._reason, self._pending = "running", None, False
-                        self._configuration_revision = projection.catalog_revision
-                        requested = self._configuration_requested_revision
-                        self._configuration_pending = requested is not None and requested != projection.catalog_revision
+                        self._record_catalog_publication(projection)
                         if self._configuration_pending:
                             candidate.stage_catalog()
                             publication_retry = True
@@ -213,10 +239,9 @@ class MobileWorkbenchOwner:
                             self._phase = "configuration_error"
                             self._reason = (error.code if isinstance(error, MobileChannelError)
                                             else "mobile.workbench.activation_rejected")
-                            if (projection is not None and projection.workbench_model_ref is None
-                                    and self._configuration_requested_revision == projection.catalog_revision):
-                                self._configuration_revision = projection.catalog_revision
-                                self._configuration_pending = False
+                            if projection is not None and projection.workbench_model_ref is None:
+                                self._record_catalog_publication(projection)
+                                publication_retry = self._configuration_pending
                             elif not isinstance(error, MobileChannelError) or error.code != "mobile.channels.revision_conflict":
                                 self._configuration_error = "mobile.workbench.catalog_publication_failed"
                             else:
@@ -240,7 +265,8 @@ class MobileWorkbenchOwner:
                     self._phase, self._reason, self._pending = "off", "mobile.workbench.identity_locked", False
                     self._shutdown_pending = False
                     self._configuration_pending = False
-                    self._configuration_revision = None
+                    self._configuration_version = None
+                    self._published_catalog_revision = None
                     self._configuration_error = None
                     self.catalog.release_runtime_projection(self)
                 self._publish_activity()
@@ -259,6 +285,8 @@ class MobileWorkbenchOwner:
                 raise MobileWorkbenchOwnerError("mobile.workbench.catalog_publication_pending")
             if self._runtime is None or self._phase != "running":
                 raise MobileWorkbenchOwnerError(self._reason or "mobile.workbench.owner_not_ready")
+            if new_task and not self._catalog_current():
+                raise MobileWorkbenchOwnerError("mobile.workbench.catalog_publication_pending")
             return self._runtime
 
     def control(self, payload):
@@ -334,19 +362,17 @@ class MobileWorkbenchOwner:
     def catalog_publication_status(self):
         with self._lock:
             return {"configuration_owner": "workbench", "publication_pending": self._configuration_pending,
-                "published_catalog_revision": self._configuration_revision,
+                "published_catalog_revision": self._published_catalog_revision,
                 "publication_error": self._configuration_error}
 
-    def publish_catalog(self, catalog_revision=None):
-        if catalog_revision is None:
-            catalog_revision = self.catalog.snapshot()["catalog_revision"]
+    def publish_catalog(self):
+        version = self.catalog.workbench_version()
         with self._lock:
             if self._storage_cleanup_active:
                 raise MobileWorkbenchOwnerError("mobile.workbench.storage_cleanup_busy")
-            catalog_revision = max(catalog_revision, self._configuration_requested_revision or 0,
-                self._configuration_revision or 0)
-            self._configuration_requested_revision = catalog_revision
-            self._configuration_pending = (catalog_revision != self._configuration_revision
+            self._configuration_requested_version = max(version, self._configuration_requested_version or version,
+                self._configuration_version or version)
+            self._configuration_pending = (self._configuration_requested_version != self._configuration_version
                 and not (self._revoked and self._runtime is None and not self._pending))
             self._configuration_error = None
             if self._runtime is not None and self._configuration_pending:
@@ -354,7 +380,7 @@ class MobileWorkbenchOwner:
             if self._unknown and self._configuration_pending:
                 self._configuration_error = "mobile.workbench.cleanup_unknown.restart_required"
             elif (not self._closed and not self._revoked and not self._storage_cleanup_active
-                    and self._runtime is None and not self._pending):
+                    and self._configuration_pending and self._runtime is None and not self._pending):
                 self._phase, self._reason, self._pending = "starting", None, True
                 self._configuration_pending = True
                 self._spawn(self._activate, "android-workbench-start")
@@ -396,6 +422,24 @@ class MobileWorkbenchOwner:
                 self._catalog_worker = None
                 self._configuration_error = "mobile.workbench.catalog_publication_failed"
 
+    def _beichen_terminal_feedback_pending(self, runtime, kernel):
+        if any(session.spec.parent_execution_id is None
+               and session.spec.request.task_port_ref == runtime.PORTS[runtime.BEICHEN]
+               and session.terminal_business_sha256 is not None
+               and not session.acknowledgements for session in kernel.coordinator.sessions()):
+            return True
+        with self._lock:
+            gateways = tuple(self._gateways)
+        for gateway in gateways:
+            # If the ACK receipt was lost after Workbench committed it, the
+            # gateway still needs its exact replay. A mere binding is not a report.
+            store = gateway._store
+            with store.transaction() as db:
+                if db.execute("SELECT 1 FROM workbench_bindings WHERE " + store._pending_condition()
+                        + " AND report_json IS NOT NULL LIMIT 1", store.scope).fetchone():
+                    return True
+        return False
+
     def _publish_catalog_once(self):
         if not self._operations.acquire(blocking=False):
             return
@@ -433,6 +477,9 @@ class MobileWorkbenchOwner:
                 finally:
                     kernel._provider_config_lock.release()
                 if projection.workbench_model_ref is None:
+                    # Keep the issued owner live for maintain() to pull and ACK.
+                    if self._beichen_terminal_feedback_pending(runtime, kernel):
+                        return
                     try:
                         runtime.stop()
                     except BaseException:
@@ -448,9 +495,9 @@ class MobileWorkbenchOwner:
                             self._reason = projection.route_errors["workbench"]
                             self._set_configured(False)
                 with self._lock:
-                    self._configuration_revision = projection.catalog_revision
-                    self._configuration_pending = self._configuration_requested_revision != projection.catalog_revision
-                    self._configuration_error = None
+                    self._record_catalog_publication(projection)
+                    if self._configuration_pending and self._runtime is runtime:
+                        runtime.stage_catalog()
             except Exception:
                 with self._lock:
                     self._configuration_error = "mobile.workbench.catalog_publication_failed"
@@ -459,8 +506,8 @@ class MobileWorkbenchOwner:
         finally:
             self._operations.release()
 
-    def inspiration(self):
-        runtime = self.require_runtime(new_task=True)
+    def inspiration(self, *, new_task=False):
+        runtime = self.require_runtime(new_task=new_task)
         with self._lock:
             if self._inspiration is None:
                 from mobile_inspiration import MobileInspiration

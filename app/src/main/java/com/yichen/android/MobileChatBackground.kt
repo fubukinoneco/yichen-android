@@ -307,18 +307,24 @@ internal class MobileChatBackground(private val activity: Activity,
         }
     }
 
+    fun restoreDefaults(source: ChatBackgroundBinding): Boolean =
+        change(removeImage = false, transparency = ChatBackgroundStore.Snapshot().transparency, originalScope = source)
+
     private fun change(removeImage: Boolean, transparency: Int? = null,
-        originalScope: ChatBackgroundBinding? = null, originalBefore: ChatBackgroundStore.Snapshot? = null) {
-        val scope = originalScope ?: binding() ?: return
-        if (!scope.matches(binding())) return
-        if (pending != null || !settingsVisible()) return
+        originalScope: ChatBackgroundBinding? = null, originalBefore: ChatBackgroundStore.Snapshot? = null): Boolean {
+        val scope = originalScope ?: binding() ?: return false
+        if (closed || !scope.matches(binding())) return false
+        if (pending != null || !settingsVisible()) return false
         try {
             val store = ChatBackgroundStore(activity, scope.root)
             val before = originalBefore ?: store.snapshot()
-            store.change(before, transparency ?: before.transparency, removeImage, scope.current)
+            val nextTransparency = transparency ?: before.transparency
+            if (removeImage || nextTransparency != before.transparency)
+                store.change(before, nextTransparency, removeImage, scope.current)
             notice = null
         } catch (_: Exception) { notice = activity.getString(R.string.ui_chat_background_failed) }
         refresh()
+        return notice == null && scope.matches(binding())
     }
 
     fun refresh() {

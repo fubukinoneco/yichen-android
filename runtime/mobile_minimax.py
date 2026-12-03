@@ -213,6 +213,9 @@ class MobileCompatibleReasoningAdapter(OpenAIAdapter):
         resolver = getattr(self._mobile_host_runtime, "_mobile_compat_reasoning_resolver", None)
         if callable(resolver):
             try:
+                preview = getattr(self, "_mobile_reasoning_preview", None)
+                if preview is not None:
+                    return resolver(request, message, pointer, preview=preview)
                 return resolver(request, message, pointer)
             except Exception:
                 _reject()
@@ -256,10 +259,62 @@ class MobileCompatibleReasoningAdapter(OpenAIAdapter):
         super().close()
 
 
+def _plain_scheduled_request(runtime, formal_host, request, run_id, invocation, preview=None):
+    """Prove a current local plan has no cross-run private material to restore."""
+    from core.beichen_hub.contracts import HubRunPhase, HubRunStatus
+    from core.beichen_hub.processor import RunContext
+    from mobile_automatic_tasks import match_original_automatic_run
+    from mobile_conversation_routes import MobileConversationRouter
+
+    app = formal_host.app
+    if formal_host._closed or app is None or app.llm_core_runtime is not runtime:
+        return False
+    state = app.runtime_state
+    record = state.run_repository.get(run_id)
+    if not MobileConversationRouter.is_scheduled_run(record):
+        return False
+    formal_host.governance.authorize(formal_host.scope, action="formal_memory.read")
+    router = getattr(app.runtime, "_scheduled_response_router", None)
+    session = state.agent_sessions.get(run_id)
+    if session.handoff_source_run_id is not None:
+        return False
+    pending = session.pending
+    if preview is not None:
+        preview_request, context, invocation = preview
+        if (preview_request is not request or type(context) is not RunContext
+                or context.run_state.run_id != run_id or context.root_event != record.root_event
+                or context.generation != record.execution_generation):
+            _reject()
+        expected_phase = HubRunPhase.RENDERING_PROMPT
+    else:
+        expected_phase = HubRunPhase.CALLING_MODEL
+        if (pending is None or pending.kind != "model_invocation" or pending.invocation_id != invocation
+                or pending.channel_id != request.route.channel_id or pending.model_id != request.route.model_id):
+            _reject()
+    if (type(router) is not MobileConversationRouter or router.host is not formal_host or router.owner.app is not app
+            or app.runtime._repository is not state.run_repository
+            or any(repository._database is not state._database
+                   for repository in (state.run_repository, state.schedules, state.agent_sessions))
+            or record.state.run_id != run_id or record.state.status != HubRunStatus.RUNNING
+            or record.state.phase != expected_phase or record.state.current_invocation_id != invocation
+            or not record.execution_lease_id or session.last_generation != record.execution_generation
+            or session.run_id != run_id or session.root_event_id != record.root_event.event_id or session.prior_history):
+        _reject()
+    occurrence = match_original_automatic_run(state.schedules, state.run_repository, record)
+    if occurrence is None or occurrence.status.value not in {"claimed", "submitted"}:
+        _reject()
+    # Reuse the original creator/current-owner proof, without resolving a
+    # destination, sending a message, or obtaining any private continuation.
+    router._scheduled_target(record)
+    return True
+
+
 def bind_mobile_compatible_reasoning(runtime, formal_host):
-    def resolve(request, message, pointer):
+    def resolve(request, message, pointer, *, preview=None):
         run_id, invocation = _binding(request)
         with formal_host.identity.authenticated_operation():
+            if pointer is None and _plain_scheduled_request(runtime, formal_host, request, run_id, invocation, preview):
+                return None
             target = formal_host.trusted_run(run_id, read_only=True)
             app = formal_host.app
             session = app.runtime_state.agent_sessions.get(run_id)

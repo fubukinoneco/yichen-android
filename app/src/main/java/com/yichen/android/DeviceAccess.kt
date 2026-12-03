@@ -295,13 +295,14 @@ internal class DeviceAccess(private val activity: Activity, private val profile:
         }
         directoryNotice?.let { UiSemantics.status(it, profile(), directoriesState(),
             if (runCatching { trees().isNotEmpty() }.getOrDefault(false)) UiSemantics.Tone.INFO else UiSemantics.Tone.NEUTRAL) }
-        controlNotice?.let { UiSemantics.status(it, profile(), controlState(),
-            if (DeviceControlGrantState.read(activity) == DeviceControlGrantState.NOT_GRANTED)
-                UiSemantics.Tone.ATTENTION else UiSemantics.Tone.INFO) }
         imagesButton?.isEnabled = !pendingPermission
+        if (controlNotice == null && guideDialog == null) return
+        val controlState = DeviceControlGrantState.read(activity)
+        controlNotice?.let { UiSemantics.status(it, profile(), activity.getString(controlState.labelResource()),
+            if (controlState.needsSettingsHelp) UiSemantics.Tone.ATTENTION else UiSemantics.Tone.INFO) }
         guideDialog?.let { popup ->
             startupGuide.refresh(popup, imagesState(), imagesGranted(), directoriesState(),
-                workspaceStorage?.workFolderGranted(), DeviceControlGrantState.read(activity),
+                workspaceStorage?.workFolderGranted(), controlState,
                 pendingPermission, pendingDirectorySession != null)
         }
     }
@@ -312,7 +313,7 @@ internal class DeviceAccess(private val activity: Activity, private val profile:
 
     private fun openControlAuthorization(session: String) {
         if (!available() || identitySession() != session || session.isBlank()) return
-        if (DeviceControlGrantState.read(activity) != DeviceControlGrantState.NOT_GRANTED && guideDialog?.isShowing == true) {
+        if (guideDialog?.isShowing == true && !DeviceControlGrantState.read(activity).needsSettingsHelp) {
             refresh(); return
         }
         try {

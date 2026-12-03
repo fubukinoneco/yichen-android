@@ -11,7 +11,7 @@ from core.beichen_hub.experience_journal.contracts import (
 from core.beichen_hub.experience_journal.normalization import ExperienceEnvelopeCodec, ExperienceNormalizerRegistry
 from core.beichen_hub.information_control.contracts import FinalStandardInformation, canonical_json_hash
 from core.beichen_hub.information_control.service import InformationControlService
-from mobile_memory_segments import LogicalMemoryMaterialBudgetError, read_segments, store_field
+from mobile_memory_segments import LogicalMemoryMaterialBudgetError, read_segmented_snapshot, store_field
 from xingshi_contracts import XingshiIntegrityError, canonical_bytes
 
 
@@ -67,8 +67,8 @@ def diagnostic_only(snapshot):
     return bool(indexes) and len(indexes) == len(snapshot.get("content", ()))
 
 
-def _policy(snapshot, raw):
-    return {"schema_version": 1, "content_sha256": hashlib.sha256(raw).hexdigest(),
+def _policy(snapshot, digest):
+    return {"schema_version": 1, "content_sha256": digest,
         "diagnostic_only": diagnostic_only(snapshot), "tool_summary": typed_tool(snapshot),
         "filtered_response_errors": list(user_response_error_indexes(snapshot))}
 
@@ -87,17 +87,24 @@ def storage_policy(source_evidence):
     return policy if isinstance(policy, dict) else {}
 
 
-def _reference(snapshot, workspace, raw):
-    digest = hashlib.sha256(raw).hexdigest()
+def _reference(snapshot, workspace, *, size, digest):
     return ExperienceEvidenceReference(owner_module=_OWNER, evidence_id="android-final:" + digest,
-        version_id=snapshot["final_hash"], content_sha256=digest, byte_size=len(raw),
+        version_id=snapshot["final_hash"], content_sha256=digest, byte_size=size,
         media_type="application/json", durability=EvidenceDurability.JOURNAL_LIFETIME,
         reader_capability=_READER, locator="android-memory-snapshot:" + workspace + ":" + digest)
 
 
 def verify_m01_source(connection, canonical_port, workspace, source_evidence, *,
                       expected_sequence, expected_information_id, expected_final_hash, expected_journal_hash):
-    """Verify the REAL envelope, then restore its referenced complete FSI."""
+    snapshot, _ = verify_m01_source_proof(connection, canonical_port, workspace, source_evidence,
+        expected_sequence=expected_sequence, expected_information_id=expected_information_id,
+        expected_final_hash=expected_final_hash, expected_journal_hash=expected_journal_hash)
+    return snapshot
+
+
+def verify_m01_source_proof(connection, canonical_port, workspace, source_evidence, *,
+                            expected_sequence, expected_information_id, expected_final_hash, expected_journal_hash):
+    """Verify the original envelope and return the snapshot and its verified reference digest, if present."""
     try:
         if not isinstance(source_evidence, dict) or type(source_evidence.get("sequence")) is not int:
             _reject()
@@ -109,6 +116,7 @@ def verify_m01_source(connection, canonical_port, workspace, source_evidence, *,
                 or source.idempotency_key != "final-information:" + expected_information_id + ":" + expected_final_hash):
             _reject()
         content = source.envelope.content
+        snapshot_sha256 = None
         if content.inline_snapshot is not None:
             snapshot = content.inline_snapshot
         else:
@@ -118,9 +126,9 @@ def verify_m01_source(connection, canonical_port, workspace, source_evidence, *,
                 (workspace, expected_information_id, expected_final_hash)).fetchone()
             if row is None:
                 _reject()
-            snapshot = json.loads(read_segments(connection, canonical_port, json.loads(row[0])))
-            raw = canonical_bytes(snapshot, canonical_port)
-            if content != ExperienceContent(evidence_references=(_reference(snapshot, workspace, raw),)):
+            snapshot, size, snapshot_sha256 = read_segmented_snapshot(connection, canonical_port, json.loads(row[0]))
+            reference = _reference(snapshot, workspace, size=size, digest=snapshot_sha256)
+            if content != ExperienceContent(evidence_references=(reference,)):
                 _reject()
         final = _final(snapshot)
         if final.information_id != expected_information_id or final.final_hash != expected_final_hash:
@@ -132,14 +140,14 @@ def verify_m01_source(connection, canonical_port, workspace, source_evidence, *,
                     or type(policy.get("tool_summary")) is not bool or type(policy.get("filtered_response_errors")) is not list
                     or any(type(index) is not int for index in policy["filtered_response_errors"])):
                 _reject()
-            expected_policy = _policy(snapshot, canonical_bytes(snapshot, canonical_port))
+            expected_policy = _policy(snapshot, snapshot_sha256)
             if policy != expected_policy:
                 _reject()
             original = original.model_copy(update={"envelope": original.envelope.model_copy(update={
                 "content": content, "extensions": {**original.envelope.extensions, _POLICY: expected_policy}})})
         if source.envelope != original.envelope:
             _reject()
-        return snapshot
+        return snapshot, snapshot_sha256
     except (ValueError, TypeError, KeyError) as error:
         raise XingshiIntegrityError("mobile.memory.m01_evidence_integrity_failed") from error
 
@@ -209,8 +217,9 @@ class MobileInformationJournalPort:
             except LogicalMemoryMaterialBudgetError as error:
                 self.host._record_memory_material_failure(error, scope, stage="m01_append")
                 raise
-            content = ExperienceContent(evidence_references=(_reference(snapshot, scope.workspace_id, raw),))
-            policy = _policy(snapshot, raw)
+            reference = _reference(snapshot, scope.workspace_id, size=len(raw), digest=source["snapshot_sha256"])
+            content = ExperienceContent(evidence_references=(reference,))
+            policy = _policy(snapshot, reference.content_sha256)
             external = request.model_copy(update={"envelope": request.envelope.model_copy(update={
                 "content": content, "extensions": {**request.envelope.extensions, _POLICY: policy}})})
             return self.original.append(external)

@@ -45,6 +45,27 @@ class DocumentFileError(RuntimeError):
         super().__init__(message or self.code)
 
 
+def _archive_error(code, stage, reason, *, member_index=None, known_no_effect=False):
+    details = {"archive_stage": stage, "archive_reason": reason}
+    if member_index is not None:
+        details["member_index"] = member_index
+    return DocumentFileError(code, known_no_effect=known_no_effect, details=details)
+
+
+def _archive_exception(error, stage, *, known_no_effect=False):
+    if isinstance(error, NotImplementedError):
+        code, reason = "archive_format_unsupported", "unsupported_zip_feature"
+    elif isinstance(error, UnicodeError):
+        code, reason = "archive_invalid", "invalid_metadata_encoding"
+    elif isinstance(error, (zipfile.BadZipFile, zlib.error, EOFError)):
+        code, reason = "archive_invalid", "invalid_zip_data"
+    elif isinstance(error, OSError):
+        code, reason = "archive_io_failed", "io_unavailable"
+    else:
+        return DocumentFileError("archive_io_failed", known_no_effect=known_no_effect)
+    return _archive_error(code, stage, reason, known_no_effect=known_no_effect)
+
+
 @dataclass(frozen=True)
 class DocumentDeleteCandidate:
     path: str
@@ -54,9 +75,14 @@ class DocumentDeleteCandidate:
     size_bytes: int
 
 
-def relative_parts(value, *, root_allowed=False):
+def relative_parts(value, *, root_allowed=False, _archive_member_index=None):
+    def invalid(reason):
+        if _archive_member_index is not None:
+            return _archive_error("archive_path_invalid", "member_path", reason, member_index=_archive_member_index)
+        return DocumentFileError("path_invalid")
+
     if not isinstance(value, str):
-        raise DocumentFileError("path_invalid")
+        raise invalid("invalid_type")
     if value == "" and root_allowed:
         return ()
     parts = value.split("/")
@@ -64,11 +90,24 @@ def relative_parts(value, *, root_allowed=False):
         valid_encoding = len(value.encode("utf-8")) <= 512 and all(len(part.encode("utf-8")) <= 120 for part in parts)
     except UnicodeError:
         valid_encoding = False
-    if (not value or not valid_encoding or len(parts) > 8
-            or any(not part or part.startswith(".") for part in parts)
-            or any(character in value for character in ("\\", ":", "\x00"))
-            or any(ord(character) < 32 for character in value)):
-        raise DocumentFileError("path_invalid")
+    if not value:
+        raise invalid("empty_segment")
+    if not valid_encoding:
+        raise invalid("path_byte_limit_or_encoding")
+    if len(parts) > 8:
+        raise invalid("path_depth_limit")
+    if value.startswith("/"):
+        raise invalid("absolute_path")
+    if any(not part for part in parts):
+        raise invalid("empty_segment")
+    if any(part.startswith(".") for part in parts):
+        raise invalid("dot_or_parent_segment")
+    if "\\" in value:
+        raise invalid("backslash_separator")
+    if ":" in value:
+        raise invalid("colon_in_path")
+    if any(ord(character) < 32 for character in value):
+        raise invalid("control_character")
     return tuple(parts)
 
 
@@ -186,14 +225,19 @@ class DocumentFiles:
 
     @staticmethod
     def _fingerprint(info):
-        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
 
     def _archive_preflight(self, stream, size, cancelled):
-        if size > MAX_ARCHIVE_BYTES or size < _ZIP_END.size:
-            raise DocumentFileError("archive_budget_exceeded" if size > MAX_ARCHIVE_BYTES else "archive_invalid")
+        if size > MAX_ARCHIVE_BYTES:
+            raise DocumentFileError("archive_budget_exceeded")
         stream.seek(0)
-        if stream.read(4) not in {b"PK\x03\x04", b"PK\x05\x06"}:
-            raise DocumentFileError("archive_format_unsupported")
+        signature = stream.read(4)
+        if len(signature) != 4:
+            raise DocumentFileError("archive_invalid")
+        if signature not in {b"PK\x03\x04", b"PK\x05\x06"}:
+            raise _archive_error("archive_format_unsupported", "central_directory", "not_supported_zip")
+        if size < _ZIP_END.size:
+            raise DocumentFileError("archive_invalid")
         stream.seek(max(0, size - 65535 - _ZIP_END.size))
         tail = stream.read(65535 + _ZIP_END.size)
         offset = tail.rfind(b"PK\x05\x06")
@@ -201,10 +245,12 @@ class DocumentFiles:
             raise DocumentFileError("archive_invalid")
         end = _ZIP_END.unpack_from(tail, offset)
         end_offset = size - len(tail) + offset
-        if offset + _ZIP_END.size + end[7] != len(tail) or end[5] + end[6] != end_offset:
+        if offset + _ZIP_END.size + end[7] != len(tail):
             raise DocumentFileError("archive_invalid")
         if end[1] or end[2] or end[3] != end[4] or end[4] == 65535 or end[5] == 0xffffffff or end[6] == 0xffffffff:
-            raise DocumentFileError("archive_format_unsupported")
+            raise _archive_error("archive_format_unsupported", "central_directory", "unsupported_zip_feature")
+        if end[5] + end[6] != end_offset:
+            raise DocumentFileError("archive_invalid")
         if end[4] > MAX_ARCHIVE_ENTRIES or end[5] > MAX_ARCHIVE_DIRECTORY_BYTES:
             raise DocumentFileError("archive_budget_exceeded")
         # Bound actual central records before ZipFile allocates ZipInfo objects;
@@ -217,8 +263,10 @@ class DocumentFiles:
             if len(header) != _ZIP_CENTRAL.size:
                 raise DocumentFileError("archive_invalid")
             record = _ZIP_CENTRAL.unpack(header)
-            if record[0] != b"PK\x01\x02" or record[13] != 0:
-                raise DocumentFileError("archive_format_unsupported")
+            if record[0] != b"PK\x01\x02":
+                raise _archive_error("archive_invalid", "central_directory", "invalid_zip_data", member_index=count + 1)
+            if record[13] != 0:
+                raise _archive_error("archive_format_unsupported", "central_directory", "unsupported_zip_feature", member_index=count + 1)
             if record[10] > 512 or record[11] > 256 or record[12] > 256:
                 raise DocumentFileError("archive_budget_exceeded")
             position += _ZIP_CENTRAL.size + sum(record[10:13])
@@ -235,12 +283,14 @@ class DocumentFiles:
             raise DocumentFileError("archive_invalid")
         entries, explicit, nodes = [], set(), {}
         total, compressed = 0, 0
-        for info in values:
+        for index, info in enumerate(values, 1):
             self._checkpoint(cancelled)
             if info.flag_bits & (1 | 0x40 | 0x2000):
-                raise DocumentFileError("archive_encrypted")
-            if info.flag_bits & ~0x080e or info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
-                raise DocumentFileError("archive_format_unsupported")
+                raise _archive_error("archive_encrypted", "central_directory", "encrypted_member", member_index=index)
+            if info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+                raise _archive_error("archive_format_unsupported", "central_directory", "unsupported_compression", member_index=index)
+            if info.flag_bits & ~0x080e:
+                raise _archive_error("archive_format_unsupported", "central_directory", "unsupported_zip_feature", member_index=index)
             extra, position = info.extra, 0
             while position < len(extra):
                 if len(extra) - position < 4:
@@ -250,21 +300,18 @@ class DocumentFiles:
                 if position > len(extra):
                     raise DocumentFileError("archive_invalid")
                 if tag not in {0x5455, 0x7875, 0x7075, 0x6375}:
-                    raise DocumentFileError("archive_format_unsupported")
+                    raise _archive_error("archive_format_unsupported", "central_directory", "unsupported_zip_feature", member_index=index)
             name = info.orig_filename
             kind = "directory" if name.endswith("/") else "file"
-            try:
-                parts = relative_parts(name[:-1] if kind == "directory" else name)
-            except DocumentFileError:
-                raise DocumentFileError("archive_path_invalid") from None
+            parts = relative_parts(name[:-1] if kind == "directory" else name, _archive_member_index=index)
             mode = stat.S_IFMT(info.external_attr >> 16)
             if (mode not in {0, stat.S_IFDIR if kind == "directory" else stat.S_IFREG}
                     or info.external_attr & (0x08 | 0x400)):
-                raise DocumentFileError("archive_entry_unsupported")
+                raise _archive_error("archive_entry_unsupported", "central_directory", "unsupported_entry_type", member_index=index)
             path = "/".join(parts)
             key = unicodedata.normalize("NFC", path).casefold()
             if key in explicit:
-                raise DocumentFileError("archive_duplicate_path")
+                raise _archive_error("archive_duplicate_path", "member_path", "duplicate_path", member_index=index)
             explicit.add(key)
             for depth in range(1, len(parts) + 1):
                 node = parts[:depth]
@@ -272,13 +319,14 @@ class DocumentFiles:
                 node_kind = kind if depth == len(parts) else "directory"
                 previous = nodes.get(node_key)
                 if previous is not None and previous != (node, node_kind):
-                    raise DocumentFileError("archive_path_conflict")
+                    raise _archive_error("archive_path_conflict", "member_path", "conflicting_path", member_index=index)
                 nodes[node_key] = (node, node_kind)
             if len(nodes) > MAX_ARCHIVE_NODES:
                 raise DocumentFileError("archive_budget_exceeded")
-            if (info.file_size > MAX_ARCHIVE_ENTRY_BYTES or info.header_offset < 0
-                    or info.header_offset + 30 + info.compress_size > central_offset
+            if (info.header_offset < 0 or info.header_offset + 30 + info.compress_size > central_offset
                     or kind == "directory" and info.file_size != 0):
+                raise _archive_error("archive_invalid", "central_directory", "invalid_member_layout", member_index=index)
+            if info.file_size > MAX_ARCHIVE_ENTRY_BYTES:
                 raise DocumentFileError("archive_budget_exceeded")
             total += info.file_size
             compressed += info.compress_size
@@ -287,6 +335,13 @@ class DocumentFiles:
                 raise DocumentFileError("archive_budget_exceeded")
             entries.append((info, parts, kind))
         return sorted(entries, key=lambda item: item[1]), nodes, total
+
+    @staticmethod
+    def _open_archive_member(archive, info):
+        try:
+            return archive.open(info, "r")
+        except (zipfile.BadZipFile, UnicodeError, NotImplementedError, OSError, EOFError, zlib.error) as error:
+            raise _archive_exception(error, "member_header") from None
 
     def _cleanup_archive_stage(self, parent, staged, descriptor, identity, created):
         info = os.stat(staged, dir_fd=parent, follow_symlinks=False)
@@ -314,7 +369,8 @@ class DocumentFiles:
             try:
                 relative_parts("/".join((*target, *parts)))
             except DocumentFileError:
-                raise DocumentFileError("archive_path_invalid", known_no_effect=True) from None
+                raise _archive_error("archive_path_invalid", "destination_path", "combined_path_rejected",
+                    known_no_effect=True) from None
         with self.directory(target[:-1]) as parent:
             try:
                 os.stat(target[-1], dir_fd=parent, follow_symlinks=False)
@@ -344,7 +400,7 @@ class DocumentFiles:
                 expanded = 0
                 for info, parts, kind in entries:
                     self._checkpoint(cancelled)
-                    with archive.open(info, "r") as source:
+                    with self._open_archive_member(archive, info) as source:
                         if kind == "directory":
                             if source.read(1):
                                 raise DocumentFileError("archive_invalid")
@@ -397,9 +453,10 @@ class DocumentFiles:
                         self._cleanup_archive_stage(parent, staged, descriptor, identity, created)
                     except Exception:
                         raise DocumentFileError("archive_cleanup_unknown") from None
-                    code = error.code.removeprefix("mobile.documents.") if isinstance(error, DocumentFileError) else (
-                        "archive_invalid" if isinstance(error, (zipfile.BadZipFile, zlib.error, EOFError, UnicodeError)) else "archive_io_failed")
-                    raise DocumentFileError(code, known_no_effect=True) from None
+                    if isinstance(error, DocumentFileError):
+                        raise DocumentFileError(error.code.removeprefix("mobile.documents."),
+                            known_no_effect=True, details=error.details) from None
+                    raise _archive_exception(error, "extraction", known_no_effect=True) from None
                 raise DocumentFileError("publication_unknown") from None
             finally:
                 if descriptor is not None:
@@ -412,13 +469,17 @@ class DocumentFiles:
             raise DocumentFileError("arguments_invalid")
         digest, size, window = hashlib.sha256(), 0, bytearray()
         decoder = codecs.getincrementaldecoder("utf-8")("strict")
-        with archive.open(selected, "r") as raw:
+        with self._open_archive_member(archive, selected) as raw:
             while True:
                 self._checkpoint(cancelled)
                 data = raw.read(ARCHIVE_BUFFER_BYTES)
                 self._checkpoint(cancelled)
-                if "\x00" in decoder.decode(data, final=not data):
-                    raise DocumentFileError("file_not_readable_text")
+                try:
+                    decoded = decoder.decode(data, final=not data)
+                except UnicodeDecodeError:
+                    raise _archive_error("file_not_readable_text", "member_text", "invalid_utf8") from None
+                if "\x00" in decoded:
+                    raise _archive_error("file_not_readable_text", "member_text", "nul_in_text")
                 if not data:
                     break
                 begin, size = size, size + len(data)
@@ -454,7 +515,7 @@ class DocumentFiles:
             raise DocumentFileError("arguments_invalid")
         if after is not None:
             relative_parts(after)
-        entered_extract = False
+        entered_extract, stage = False, "source"
         try:
             with self.directory(parts[:-1]) as descriptor:
                 handle = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=descriptor)
@@ -462,12 +523,13 @@ class DocumentFiles:
                     before = os.fstat(stream.fileno())
                     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                         raise DocumentFileError("archive_source_invalid")
+                    stage = "central_directory"
                     count, central = self._archive_preflight(stream, before.st_size, cancelled)
                     with zipfile.ZipFile(stream, "r") as archive:
                         entries, nodes, total = self._archive_plan(archive, count, central, cancelled)
                         unchanged = lambda: self._fingerprint(os.fstat(stream.fileno())) == self._fingerprint(before)
                         if operation == "archive_extract":
-                            entered_extract = True
+                            entered_extract, stage = True, "extraction"
                             result = self._extract_archive(archive, entries, nodes, total, target, unchanged, cancelled)
                             return {"path": arguments["path"], **result}
                         if operation in {"archive_read_text", "archive_read_text_page_v1"}:
@@ -477,7 +539,9 @@ class DocumentFiles:
                                 if "/".join(path) == member and kind == "file"), None)
                             if selected is None:
                                 raise DocumentFileError("archive_member_unavailable")
+                            stage = "member_data"
                             if operation == "archive_read_text_page_v1":
+                                stage = "source"
                                 stream.seek(0)
                                 digest, source_size = hashlib.sha256(), 0
                                 while True:
@@ -491,8 +555,10 @@ class DocumentFiles:
                                     digest.update(data)
                                 if source_size != before.st_size or not unchanged():
                                     raise DocumentFileError("archive_source_changed")
+                                stage = "member_data"
                                 result = self._archive_text_page(archive, selected, arguments,
                                     source_size, digest.hexdigest(), cancelled)
+                                stage = "source"
                                 self._checkpoint(cancelled)
                                 if (not unchanged() or self._fingerprint(os.stat(parts[-1], dir_fd=descriptor,
                                         follow_symlinks=False)) != self._fingerprint(before)):
@@ -502,24 +568,24 @@ class DocumentFiles:
                             if type(start) is not int or start < 1 or type(max_lines) is not int or not 1 <= max_lines <= 10000:
                                 raise DocumentFileError("arguments_invalid")
                             lines, used, next_line = [], 0, None
-                            with archive.open(selected, "r") as raw, io.TextIOWrapper(raw, encoding="utf-8-sig", newline="") as text:
-                                for number, line in enumerate(text, 1):
-                                    self._checkpoint(cancelled)
-                                    if "\x00" in line:
-                                        raise DocumentFileError("file_not_readable_text")
-                                    if len(line.encode("utf-8")) > MAX_TEXT_BYTES:
-                                        raise DocumentFileError("text_requires_page_v1", message=
-                                            "The ZIP member has a long line. Use android_documents_read_zip_text_page_v1 "
-                                            "with the same path/member and byte_offset=0, then copy next_offset "
-                                            "to byte_offset and next_cursor to cursor.")
-                                    if number < start:
-                                        continue
-                                    size = len(line.encode("utf-8"))
-                                    if len(lines) >= max_lines or used + size > MAX_TEXT_BYTES:
-                                        next_line = number
-                                        break
-                                    lines.append(line)
-                                    used += size
+                            try:
+                                with self._open_archive_member(archive, selected) as raw, io.TextIOWrapper(raw, encoding="utf-8-sig", newline="") as text:
+                                    for number, line in enumerate(text, 1):
+                                        self._checkpoint(cancelled)
+                                        if "\x00" in line:
+                                            raise _archive_error("file_not_readable_text", "member_text", "nul_in_text")
+                                        size = len(line.encode("utf-8"))
+                                        if size > MAX_TEXT_BYTES:
+                                            raise DocumentFileError("text_requires_page_v1")
+                                        if number < start:
+                                            continue
+                                        if len(lines) >= max_lines or used + size > MAX_TEXT_BYTES:
+                                            next_line = number
+                                            break
+                                        lines.append(line)
+                                        used += size
+                            except UnicodeDecodeError:
+                                raise _archive_error("file_not_readable_text", "member_text", "invalid_utf8") from None
                             if not unchanged():
                                 raise DocumentFileError("archive_source_changed")
                             return {"path": arguments["path"], "member": member, "content": "".join(lines),
@@ -539,8 +605,8 @@ class DocumentFiles:
             if not entered_extract:
                 error.known_no_effect = True
             raise
-        except (zipfile.BadZipFile, UnicodeError, NotImplementedError, OSError, EOFError, zlib.error):
-            raise DocumentFileError("archive_invalid", known_no_effect=not entered_extract) from None
+        except (zipfile.BadZipFile, UnicodeError, NotImplementedError, OSError, EOFError, zlib.error) as error:
+            raise _archive_exception(error, stage, known_no_effect=not entered_extract) from None
 
     def _deliver_file(self, arguments, parts, cancelled):
         try:

@@ -32,7 +32,7 @@ internal object MobilePetOverlayGeometry {
 }
 
 /** A bounded, non-focusable visual window. No service, microphone, input box or idle poll. */
-internal class MobilePetOverlay(context: Context) {
+internal class MobilePetOverlay(context: Context, private val dismissPet: () -> Unit) {
     private val application = context.applicationContext
     private val context by lazy {
         application.createWindowContext(application.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY),
@@ -75,6 +75,7 @@ internal class MobilePetOverlay(context: Context) {
                 val nextPet = MobilePetView(ui).apply {
                     setDisplayProfile(profile); setSource(value); setPowerMode(power)
                     setOnDoubleTapListener { if (visible()) QuickConversationService.toggle(application) }
+                    setOnHoldListener { if (visible()) dismissPet() }
                 }
                 rememberedPlacement?.let(nextPet::restoreWindowPlacement)
                 pet = nextPet
@@ -210,6 +211,7 @@ internal class MobilePetOverlay(context: Context) {
         finishGeometry()
         attached = false
         pet?.setOnDoubleTapListener(null)
+        pet?.setOnHoldListener(null)
         pet?.setForegroundVisible(false); pet?.setPresentationEnabled(false); pet?.setSource(null)
         previous?.visibility = View.GONE
         if (wasAttached && previous != null) runCatching { manager.removeViewImmediate(previous) }

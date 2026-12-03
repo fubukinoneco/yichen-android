@@ -20,6 +20,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 /** Real native pages/dialogs; only the invoke/settings store is an explicit in-memory fixture. */
 internal object SearchSettingsViewProbe {
+    private data class Settings(var revision: Long = 1L, var provider: String = "so360_html",
+                                var configured: Boolean = false, var saves: Int = 0)
+
     private fun <T> main(instrumentation: Instrumentation, action: () -> T): T {
         val result = AtomicReference<T>()
         val failure = AtomicReference<Throwable>()
@@ -35,57 +38,78 @@ internal object SearchSettingsViewProbe {
         val screenshots = JSONArray()
         result.put("screenshots", screenshots)
         val payloads = mutableListOf<JSONObject>()
-        val pages = mutableListOf<SharedChannelsPage>()
+        val releases = mutableListOf<() -> Unit>()
         val fixtureKey = "synthetic-search-key-never-a-real-secret"
-        var revision = 1L
-        var provider = "so360_html"
-        var configured = false
-        var saves = 0
-        fun state() = JSONObject().put("owner", "workbench").put("revision", revision).put("provider", provider)
-            .put("credential_configured", configured).put("automatic_fallback", false)
+        val settings = MobileChannelOwner.entries.associateWith { Settings() }
+        fun state(owner: MobileChannelOwner) = settings.getValue(owner).let {
+            JSONObject().put("owner", owner.owner).put("revision", it.revision).put("provider", it.provider)
+                .put("credential_configured", it.configured).put("automatic_fallback", false)
+        }
         fun snapshot(owner: MobileChannelOwner) = JSONObject().put("owner", owner.owner).put("catalog_revision", 1)
             .put("channels", JSONArray()).put("bindings", JSONObject().put(owner.owner, JSONObject()))
             .put("model_permissions", JSONObject().put("local_allowed", false).put("nonlocal_allowed", true))
             .put("configuration_owner", owner.owner).put("publication_pending", false)
             .put("published_catalog_revision", JSONObject.NULL).put("publication_error", JSONObject.NULL)
-            .put("search_settings", state())
-        fun newPage(owner: MobileChannelOwner) = SharedChannelsPage(activity, UiDisplayProfile.resolve(100),
-            invoke = { operation, payload, reply ->
+            .put("search_settings", state(owner))
+        fun invoke(owner: MobileChannelOwner): (String, JSONObject, (JSONObject?, String?) -> Unit) -> Unit =
+            { operation, payload, reply ->
                 when (operation) {
-                    "catalog.snapshot" -> reply(snapshot(owner), null)
+                    "catalog.snapshot" -> {
+                        check(owner == MobileChannelOwner.BEICHEN)
+                        reply(snapshot(owner), null)
+                    }
+                    "model.options" -> {
+                        check(owner == MobileChannelOwner.WORKBENCH)
+                        reply(JSONObject().put("catalog_revision", 1).put("selection_revision", 0)
+                            .put("model_option_ref", JSONObject.NULL).put("selection_state", "unselected")
+                            .put("model_options", JSONArray()), null)
+                    }
+                    "search.snapshot" -> reply(state(owner), null)
                     "search.apply" -> {
-                        check(payload.getLong("expected_revision") == revision)
+                        val current = settings.getValue(owner)
+                        check(payload.getLong("expected_revision") == current.revision)
                         val selected = payload.getString("provider")
                         check(selected in setOf("so360_html", "deepseek_search"))
                         when (payload.getString("credential_action")) {
-                            "set" -> { check(payload.getString("api_key") == fixtureKey); configured = true }
-                            "clear" -> configured = false
+                            "set" -> { check(payload.getString("api_key") == fixtureKey); current.configured = true }
+                            "clear" -> current.configured = false
                             "keep" -> Unit
                             else -> error("fixture_credential_action_invalid")
                         }
-                        check(selected != "deepseek_search" || configured)
-                        provider = selected; revision++; saves++; payloads.add(payload)
-                        reply(state().put("saved", true), null)
+                        check(selected != "deepseek_search" || current.configured)
+                        current.provider = selected; current.revision++; current.saves++; payloads.add(payload)
+                        reply(state(owner).put("saved", true), null)
                     }
                     else -> error("unexpected_fixture_operation:$operation")
                 }
-            }, connected = { true }, onSaved = {}, channelOwner = owner, embedded = true)
+            }
         val viewport = main(instrumentation) { ScrollView(activity) }
         val host = main(instrumentation) { Dialog(activity).apply {
             setContentView(viewport); show()
             checkNotNull(window).setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         } }
-        fun mount(owner: MobileChannelOwner): SharedChannelsPage = main(instrumentation) {
-            pages.forEach { it.setForeground(false) }
+        fun mount(owner: MobileChannelOwner): View = main(instrumentation) {
+            releases.forEach { it() }; releases.clear()
             viewport.removeAllViews()
-            newPage(owner).also { page -> pages.add(page); viewport.addView(page); page.setForeground(true) }
+            if (owner == MobileChannelOwner.BEICHEN) {
+                SharedChannelsPage(activity, UiDisplayProfile.resolve(100), invoke(owner), { true }, embedded = true).also {
+                    releases.add(it::release); viewport.addView(it); it.setForeground(true)
+                }
+            } else {
+                val scope = "TEST_ONLY_WORKBENCH_SEARCH"
+                WorkbenchPage(activity, UiDisplayProfile.resolve(100), invoke(owner), { scope }, { true }, {}, {},
+                    WorkbenchMutationHold()).also {
+                    releases.add(it::release); it.selectModels(); viewport.addView(it)
+                    it.project(scope, true, false, null, null, false, null)
+                }
+            }
         }
-        fun dialog(page: SharedChannelsPage): AlertDialog = main(instrumentation) {
+        fun dialog(page: View): AlertDialog = main(instrumentation) {
             checkNotNull(page.javaClass.getDeclaredField("activeDialog").apply { isAccessible = true }.get(page) as? AlertDialog)
         }
-        fun open(page: SharedChannelsPage, owner: MobileChannelOwner): AlertDialog {
+        fun open(page: View, owner: MobileChannelOwner): AlertDialog {
             main(instrumentation) {
-                val key = if (owner == MobileChannelOwner.BEICHEN) "channels:search" else "workbench_channels:search"
+                val key = if (owner == MobileChannelOwner.BEICHEN) "channels:search" else "workbench:search"
                 check(checkNotNull(page.findViewWithTag<View>(key)).performClick())
             }
             val value = dialog(page)
@@ -127,7 +151,9 @@ internal object SearchSettingsViewProbe {
             }
         }
         try {
-            val beichen = mount(MobileChannelOwner.BEICHEN)
+            val beichen = mount(MobileChannelOwner.BEICHEN) as SharedChannelsPage
+            val beichenSettings = settings.getValue(MobileChannelOwner.BEICHEN)
+            val workbenchSettings = settings.getValue(MobileChannelOwner.WORKBENCH)
             var current = open(beichen, MobileChannelOwner.BEICHEN)
             main(instrumentation) {
                 check(current.listView.checkedItemPosition == 0 && key(current).text.isNullOrEmpty())
@@ -137,34 +163,47 @@ internal object SearchSettingsViewProbe {
             result.put("default_360_visible", true)
             selectDeepSeek(current)
             main(instrumentation) { check(current.getButton(AlertDialog.BUTTON_POSITIVE).performClick()) }
-            main(instrumentation) { check(current.isShowing && !key(current).error.isNullOrEmpty() && saves == 0) }
+            main(instrumentation) { check(current.isShowing && !key(current).error.isNullOrEmpty() && beichenSettings.saves == 0) }
             result.put("deepseek_without_key_refused", true)
             main(instrumentation) {
                 key(current).setText(fixtureKey)
                 check(current.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
-                check(provider == "deepseek_search" && configured && saves == 1)
+                check(beichenSettings.provider == "deepseek_search" && beichenSettings.configured && beichenSettings.saves == 1)
                 check(payloads.none { it.has("api_key") })
                 check(beichen.captureDraft()?.toString()?.contains(fixtureKey) != true)
             }
             result.put("test_key_save_visible", true).put("submitted_payload_key_cleared", true).put("draft_has_no_key", true)
-            val workbench = mount(MobileChannelOwner.WORKBENCH)
+            val workbench = mount(MobileChannelOwner.WORKBENCH) as WorkbenchPage
+            current = open(workbench, MobileChannelOwner.WORKBENCH)
+            main(instrumentation) {
+                check(current.listView.checkedItemPosition == 0 && key(current).text.isNullOrEmpty())
+                check(workbenchSettings.saves == 0)
+            }
+            selectDeepSeek(current)
+            main(instrumentation) {
+                key(current).setText(fixtureKey)
+                check(current.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
+                check(workbenchSettings.configured && workbenchSettings.saves == 1)
+                check(payloads.none { it.has("api_key") })
+            }
             current = open(workbench, MobileChannelOwner.WORKBENCH)
             main(instrumentation) {
                 check(current.listView.checkedItemPosition == 1 && key(current).text.isNullOrEmpty())
-                check(key(current).hint.toString().contains("已配置") && workbench.captureDraft()?.toString()?.contains(fixtureKey) != true)
+                check(key(current).hint.toString().contains("已配置") && !workbench.captureDraft().toString().contains(fixtureKey))
             }
             capture(current, "configured-workbench")
-            result.put("both_entries_share_setting", true).put("key_not_redisplayed", true).put("native_dialog_no_button_overlap", true)
+            result.put("independent_owner_settings", true).put("key_not_redisplayed", true).put("native_dialog_no_button_overlap", true)
             main(instrumentation) {
                 check(current.getButton(AlertDialog.BUTTON_NEUTRAL).performClick())
-                check(provider == "so360_html" && !configured && saves == 2 && payloads.none { it.has("api_key") })
+                check(workbenchSettings.provider == "so360_html" && !workbenchSettings.configured && workbenchSettings.saves == 2)
+                check(payloads.none { it.has("api_key") })
             }
             val reopened = mount(MobileChannelOwner.BEICHEN)
             current = open(reopened, MobileChannelOwner.BEICHEN)
-            main(instrumentation) { check(current.listView.checkedItemPosition == 0 && key(current).text.isNullOrEmpty()) }
-            result.put("clear_key_returns_360", true).put("both_entries_observe_clear", true).put("passed", true)
+            main(instrumentation) { check(current.listView.checkedItemPosition == 1 && key(current).text.isNullOrEmpty()) }
+            result.put("clear_key_returns_360", true).put("beichen_unchanged_by_workbench_clear", true).put("passed", true)
         } finally {
-            main(instrumentation) { pages.forEach { it.release() }; if (host.isShowing) host.dismiss() }
+            main(instrumentation) { releases.forEach { it() }; if (host.isShowing) host.dismiss() }
             payloads.forEach { it.remove("api_key") }
         }
     }

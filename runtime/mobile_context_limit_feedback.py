@@ -16,21 +16,28 @@ from mobile_formal_scheduling import (
 
 
 CONTEXT_LIMIT_PUBLIC_MESSAGE = (
-    "这次请求超出当前配置的模型上下文容量。必要提示、工具定义和最近完整工具轮次"
-    "不能删减或拆开来绕过限制。请核对模型与软件的上下文配置，增大模型实际支持的"
-    "上下文设置，或减少本次请求/历史内容后再提交。此次在本地请求预算检查阶段终止，"
-    "不表示 API 失效；不会自动重试。"
+    "这次对话的内容超过了当前的上下文上限，请精简内容后再发。"
+    "如果模型支持更长的上下文，也可以调大上下文设置。"
 )
 SERVICE_REQUEST_REJECTED_PUBLIC_MESSAGE = (
-    "模型服务拒绝了这次请求。请核对服务端模型名称、上下文窗口与请求设置，并查看"
-    "服务端日志。软件的上下文预算不会自动扩展服务端窗口。当前诊断未确认具体拒绝"
-    "原因；不会自动重试。"
+    "模型服务拒绝了这次请求，具体原因还不清楚。请核对模型名称、服务端的上下文上限"
+    "和请求设置；具体的报错可以在服务端日志里查看。"
+)
+ACCESSIBILITY_UNAVAILABLE_PUBLIC_MESSAGE = (
+    "手机无障碍服务没连上，我现在看不到屏幕，也没法继续操作。请到系统设置的“无障碍”里"
+    "打开“易辰受控手机操作”；如果已经开着，请关掉再打开。回到易辰后，告诉我从哪一步继续，"
+    "已经做过的步骤不用重来。"
 )
 _ORIGINAL_PUBLIC_ERROR = coordinator_module._public_error_message
 _SERVICE_REQUEST_REJECTED = ContextVar("android_service_request_rejected", default=False)
 
 
 def _public_error_message(code, fallback):
+    if code == "mobile.device_read.phone_progress_stalled":
+        return ("我没能确认手机页面有新进展，已经停下了，没有继续盲目点击。"
+                "你可以告诉我手机现在停在哪个界面，或者帮我点一下再继续。")
+    if code == "mobile.device_read.accessibility_not_enabled":
+        return ACCESSIBILITY_UNAVAILABLE_PUBLIC_MESSAGE
     if code == HUB_AGENT_CONTEXT_LIMIT_EXCEEDED:
         return CONTEXT_LIMIT_PUBLIC_MESSAGE
     if code == HUB_AGENT_MODEL_FAILED and _SERVICE_REQUEST_REJECTED.get():

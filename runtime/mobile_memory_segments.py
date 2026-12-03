@@ -237,6 +237,20 @@ def store_field(connection, port, *, workspace, object_id, version, field,
 
 
 def read_segments(connection, port, manifest):
+    return _read_verified_segments(connection, port, manifest)[0]
+
+
+def read_segmented_snapshot(connection, port, manifest):
+    text, snapshot, size, digest = _read_verified_segments(connection, port, manifest)
+    if snapshot is None:
+        # Preserve the original canonicalization of manifests stored as text.
+        snapshot = json.loads(text)
+        raw = canonical_bytes(snapshot, port)
+        size, digest = len(raw), hashlib.sha256(raw).hexdigest()
+    return snapshot, size, digest
+
+
+def _read_verified_segments(connection, port, manifest):
     fields = {"schema_version", "workspace_id", "object_id", "version_id", "field_name",
         "representation", "byte_size", "chunk_count", "sha256"}
     if (not isinstance(manifest, dict) or set(manifest) != fields
@@ -271,9 +285,11 @@ def read_segments(connection, port, manifest):
         digest.update(raw)
         offset += len(raw)
         texts.append(chunk["content"])
-    if offset != manifest["byte_size"] or digest.hexdigest() != manifest["sha256"]:
+    sha256 = digest.hexdigest()
+    if offset != manifest["byte_size"] or sha256 != manifest["sha256"]:
         _reject()
     text = "".join(texts)
+    value = None
     if manifest["representation"] != "text":
         try:
             value = json.loads(text)
@@ -282,7 +298,7 @@ def read_segments(connection, port, manifest):
         expected = dict if manifest["representation"] == "object" else list
         if not isinstance(value, expected) or canonical_bytes(value, port).decode("utf-8") != text:
             _reject()
-    return text
+    return text, value, offset, sha256
 
 
 def restore_field(connection, port, *, workspace, object_id, version, field, text, literal=False):
@@ -365,7 +381,7 @@ def segment_origin_range(connection, workspace):
 
 
 def validate_diagnostic_origins(connection, canonical_port, workspace):
-    from mobile_information_journal import diagnostic_only, verify_m01_source
+    from mobile_information_journal import diagnostic_only, verify_m01_source_proof
     from xingshi_projection import timestamp_millis
     for row in connection.execute("SELECT * FROM formal_memory_diagnostic_origins WHERE workspace_id=?", (workspace,)):
         source = connection.execute("SELECT * FROM formal_memory_m01_segment_sources WHERE workspace_id=? AND origin_m01_seq=?", (workspace, row["origin_m01_seq"])).fetchone()
@@ -373,10 +389,14 @@ def validate_diagnostic_origins(connection, canonical_port, workspace):
                 or source["journal_content_hash"] != row["journal_content_hash"] or source["evidence_json"] != row["source_evidence_json"]
                 or row["reason"] != "typed_user_response_error"):
             _reject()
-        snapshot = verify_m01_source(connection, canonical_port, workspace, json.loads(row["source_evidence_json"]),
+        snapshot, snapshot_sha256 = verify_m01_source_proof(connection, canonical_port, workspace, json.loads(row["source_evidence_json"]),
             expected_sequence=row["origin_m01_seq"], expected_information_id=row["information_id"],
             expected_final_hash=row["final_hash"], expected_journal_hash=row["journal_content_hash"])
-        if (not diagnostic_only(snapshot) or hashlib.sha256(canonical_bytes(snapshot, canonical_port)).hexdigest() != row["snapshot_sha256"]
+        if not diagnostic_only(snapshot):
+            _reject()
+        if snapshot_sha256 is None:
+            snapshot_sha256 = hashlib.sha256(canonical_bytes(snapshot, canonical_port)).hexdigest()
+        if (snapshot_sha256 != row["snapshot_sha256"]
                 or timestamp_millis(snapshot.get("sent_at") or snapshot.get("observed_at")) != row["experienced_at_unix_ms"]):
             _reject()
 

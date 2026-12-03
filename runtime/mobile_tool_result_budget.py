@@ -6,15 +6,13 @@ import json
 
 from core.beichen_hub.agent.messages import TOOL_RESULT_INLINE_MAX_BYTES
 from core.beichen_hub.contracts import CapabilityTargetKind, ToolExecutionStatus
+from mobile_skill_contract import DESCRIBE_ID, GUIDANCE_READER_ID, HISTORICAL_DESCRIBE_IDS, HISTORICAL_GUIDANCE_READER_ID
 
 
 MODEL_TOOL_RESULT_MAX_BYTES = 64 * 1024
 COMPLETE_DEFINITION_MAX_BYTES = 128 * 1024
 GUIDANCE_RESULT_MAX_BYTES = 24 * 1024
-GUIDANCE_READER_ID = "beichen.sequence.read_guide"
-DESCRIBE_PROTOCOL_IDS = frozenset({
-    "beichen.sequence.describe_protocol", "beichen.protocol_registry.describe",
-})
+DESCRIBE_PROTOCOL_IDS = HISTORICAL_DESCRIBE_IDS | {DESCRIBE_ID}
 _VENDOR_SUMMARY_KEYS = {"summary", "beginning", "ending", "truncated"}
 
 
@@ -24,14 +22,14 @@ def serialized_output_bytes(value):
 
 
 def model_output_limit(result):
-    if result.capability_id == GUIDANCE_READER_ID:
+    if result.capability_id in (GUIDANCE_READER_ID, HISTORICAL_GUIDANCE_READER_ID):
         return GUIDANCE_RESULT_MAX_BYTES
     output = result.output
     if result.status == ToolExecutionStatus.SUCCEEDED and isinstance(output, dict):
         if result.capability_id in DESCRIBE_PROTOCOL_IDS or (
                 result.capability_id == "beichen.describe_capability"
                 and output.get("target_kind") in (CapabilityTargetKind.TOOL.value,
-                    CapabilityTargetKind.ABILITY_PROTOCOL.value)
+                    CapabilityTargetKind.ABILITY_PROTOCOL.value, "skill", "mcp")
                 and isinstance(output.get("definition"), dict)):
             return COMPLETE_DEFINITION_MAX_BYTES
     return MODEL_TOOL_RESULT_MAX_BYTES

@@ -225,16 +225,17 @@ class MaintainedXingshiMemoryStore(XingshiMemoryStore):
             self._read_verified(db, scope.workspace_id, memory_id)
             return result
 
-    def _read_verified(self, db, workspace, memory_id):
+    def _read_verified(self, db, workspace, memory_id, *, verified_heads=None):
         current = db.execute("SELECT * FROM formal_memory_records WHERE workspace_id=? AND canonical_memory_id=?", (workspace, memory_id)).fetchone()
         if current is None or current["revision"] == current["created_at_unix_ms"]:
-            return super()._read_verified(db, workspace, memory_id)
+            return super()._read_verified(db, workspace, memory_id, verified_heads=verified_heads)
         rows = db.execute("SELECT revision,proof_json FROM xingshi_memory_maintenance_proofs WHERE workspace_id=? AND canonical_memory_id=? ORDER BY revision", (workspace, memory_id)).fetchall()
         if not rows:
             raise XingshiIntegrityError("xingshi.formal.maintenance_proof_missing")
         try:
             baseline = json.loads(self._storage_proof(db, workspace, memory_id, rows[0]["revision"], rows[0]["proof_json"]))["baseline_record"]
-            initial = super()._read_verified(_InitialAncestryView(db, workspace, memory_id, baseline), workspace, memory_id)
+            initial = super()._read_verified(_InitialAncestryView(db, workspace, memory_id, baseline), workspace, memory_id,
+                verified_heads=verified_heads)
             if set(baseline) != set(current.keys()) or any(current[key] != baseline[key] for key in set(baseline) - _MUTABLE):
                 raise XingshiIntegrityError("xingshi.formal.maintenance_origin_changed")
             previous = baseline["revision"]

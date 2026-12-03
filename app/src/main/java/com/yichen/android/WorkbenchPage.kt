@@ -3,8 +3,10 @@ package com.yichen.android
 import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -30,7 +32,6 @@ internal class WorkbenchPage(
     private val refreshHost: () -> Unit,
     private val resumeFeedback: () -> Unit,
     private val mutationHold: WorkbenchMutationHold = WorkbenchMutationHold.process,
-    private val channelsPage: SharedChannelsPage? = null,
 ) : LinearLayout(context), SettingsPageHeaderProvider {
     private val fence = WorkbenchReadFence()
     private val runtimeFence = WorkbenchReadFence()
@@ -41,7 +42,7 @@ internal class WorkbenchPage(
     private var initialRuntimeReadAttempted = false
     private var runtimeStatus: TextView? = null
     private var runtimeTone: UiSemantics.Tone? = null
-    private var runtimeRefresh: Button? = null
+    private var runtimeNote: TextView? = null
     private var pendingMutation: WorkbenchMutationHold.Command? = null
     private var windowActive = false
     private var foreground = true
@@ -52,6 +53,7 @@ internal class WorkbenchPage(
     private var pending = false
     private var initialReadAttempted = false
     private var section = WorkbenchSection.TASKS
+    private var modelOptions: WorkbenchModelOptions? = null
     private var filter = WorkbenchTaskFilter.ALL
     private val listCursors = mutableListOf<String?>(null)
     private var nextListCursor: String? = null
@@ -84,12 +86,10 @@ internal class WorkbenchPage(
     private val controls = mutableListOf<Pair<View, () -> Boolean>>()
     private var statusView: TextView? = null
     private var statusRow: View? = null
-    private var modelView: TextView? = null
-    private var channelView: TextView? = null
     private var noticeView: TextView? = null
     private var unknownView: TextView? = null
+    private var conflictView: View? = null
     private var activeDialog: AlertDialog? = null
-    private var connectionDetailsExpanded = false
     private val expandedGroups = mutableSetOf<String>()
     private var navigationInHeader = false
     private var refreshInHeader = false
@@ -115,22 +115,13 @@ internal class WorkbenchPage(
             } }
         }
     }
-    private val channelsRefresh by lazy { channelsPage?.takeHeaderRefresh() }
-    private val headerRefresh by lazy {
-        FrameLayout(context).apply {
-            tag = "workbench:header-refresh"
-            addView(pageRefresh, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            channelsRefresh?.let { addView(it, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
-        }
-    }
 
     init {
         orientation = VERTICAL; tag = "workbench:page"
         inlineHeader.addView(navigationScroll, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        inlineHeader.addView(headerRefresh, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        inlineHeader.addView(pageRefresh, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(inlineHeader)
         addView(body, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        channelsPage?.let { addView(it, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
         render()
     }
 
@@ -144,26 +135,23 @@ internal class WorkbenchPage(
     override fun takeHeaderRefresh(): View {
         refreshInHeader = true
         updateInlineHeader()
-        return headerRefresh.also { (it.parent as? ViewGroup)?.removeView(it) }
+        return pageRefresh.also { (it.parent as? ViewGroup)?.removeView(it) }
     }
 
     private fun updateInlineHeader() { inlineHeader.visibility = if (navigationInHeader && refreshInHeader) GONE else VISIBLE }
 
-    val channelsSelected: Boolean get() = section == WorkbenchSection.CHANNELS
-
-    fun selectChannels() { if (!released) selectSection(WorkbenchSection.CHANNELS) }
+    fun selectModels() { if (!released) selectSection(WorkbenchSection.MODELS) }
 
     fun setForeground(value: Boolean) {
         if (released) return
         val changed = foreground != value
         foreground = value
-        channelsPage?.setForeground(value && windowActive && channelsSelected)
         if (!value) {
             activeDialog?.dismiss(); activeDialog = null
             if (changed) {
                 fence.invalidate(); runtimeFence.invalidate()
                 mutationHold.markUnknown(pendingMutation); pendingMutation = null
-                if (pending) initialReadAttempted = false
+                if (pending || section == WorkbenchSection.MODELS) initialReadAttempted = false
                 if (runtimePending) initialRuntimeReadAttempted = false
                 pending = false; runtimePending = false
             }
@@ -185,8 +173,9 @@ internal class WorkbenchPage(
 
     private fun createNavigation() = RadioGroup(context).apply {
         tag = "workbench:tabs"; orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        background = surface(UiSemantics.Tone.NEUTRAL.surface)
         listOf(WorkbenchSection.TASKS to R.string.ui_workbench_tasks,
-            WorkbenchSection.CHANNELS to R.string.ui_workbench_channels_tab,
+            WorkbenchSection.MODELS to R.string.ui_workbench_models_tab,
             WorkbenchSection.SETTINGS to R.string.ui_workbench_settings).forEach { (value, title) ->
             addView(RadioButton(context).apply {
                 id = View.generateViewId(); text = context.getString(title); SettingsLayout.text(this, profile, 14)
@@ -202,11 +191,7 @@ internal class WorkbenchPage(
         WorkbenchSection.entries.forEachIndexed { index, value ->
             val tab = pageTabs.getChildAt(index) as RadioButton
             val selected = section == value
-            tab.isChecked = selected; tab.setTextColor(if (selected) Palette.accent else Palette.ink)
-            tab.setTypeface(tab.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
-            tab.background = if (selected) GradientDrawable().apply {
-                setColor(Palette.accentSoft); cornerRadius = px(profile.corner).toFloat()
-            } else null
+            segmentState(tab, selected)
             controls.add(tab to { true })
         }
     }
@@ -215,7 +200,7 @@ internal class WorkbenchPage(
         .put("section", section.name).put("filter", filter.name).put("diagnostic", diagnosticSection.name)
         .put("capture_window", captureWindow).put("baseline", baseline?.checkpoint() ?: JSONObject.NULL)
         .put("draft", draft?.checkpoint() ?: JSONObject.NULL)
-        .put("settings_groups", JSONArray(expandedGroups.filter { it.startsWith("settings-") }))
+        .put("settings_groups", JSONArray(expandedGroups.filter { it == "settings-diagnostics" || it == "settings-retention" }))
 
     fun restoreDraft(value: JSONObject) {
         if (released) return
@@ -248,6 +233,7 @@ internal class WorkbenchPage(
         baseline = saved.optJSONObject("baseline")?.let(::readCheckpoint)
         draft = saved.optJSONObject("draft")?.let(::readCheckpoint)
         saved.optJSONArray("settings_groups")?.let { groups ->
+            if (groups.length() > 0) expandedGroups.add("settings-advanced")
             for (index in 0 until groups.length()) expandedGroups.add(groups.getString(index))
         }
         retainedDraft = null
@@ -300,7 +286,6 @@ internal class WorkbenchPage(
 
     fun release() {
         released = true
-        channelsPage?.release()
         retainedDraft = null
         fence.invalidate()
         runtimeFence.invalidate()
@@ -314,19 +299,17 @@ internal class WorkbenchPage(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         windowActive = windowVisibility == View.VISIBLE
-        channelsPage?.setForeground(foreground && windowActive && channelsSelected)
         readInitialSection()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         windowActive = visibility == View.VISIBLE
-        channelsPage?.setForeground(foreground && windowActive && channelsSelected)
         if (!windowActive) {
             fence.invalidate()
             runtimeFence.invalidate()
             mutationHold.markUnknown(pendingMutation); pendingMutation = null
-            if (pending) initialReadAttempted = false
+            if (pending || section == WorkbenchSection.MODELS) initialReadAttempted = false
             pending = false
             if (runtimePending) initialRuntimeReadAttempted = false
             runtimePending = false
@@ -352,7 +335,7 @@ internal class WorkbenchPage(
         initialRuntimeReadAttempted = false
         health = null; commandCatalog = null; errorSummary = null; taskDiagnostics = null; taskErrors = null
         captureWindow = "30000"; noticeText = null; noticeError = false
-        connectionDetailsExpanded = false; expandedGroups.clear()
+        modelOptions = null; expandedGroups.clear()
     }
 
     private fun canRequest() = !released && foreground && windowActive && isAttachedToWindow && localReady && !hostBusy && !pending &&
@@ -360,7 +343,7 @@ internal class WorkbenchPage(
 
     private fun canMutate() = canRequest() && mutationHold.canBegin(scope)
 
-    private fun request(operation: String, payload: JSONObject, done: (JSONObject) -> Unit) {
+    private fun request(operation: String, payload: JSONObject, onFailure: () -> Unit = {}, done: (JSONObject) -> Unit) {
         if (!canRequest()) return
         val commandOperation = if (operation == "control.invoke") payload.getString("operation") else operation
         val mutating = WorkbenchManagementContract.mutates(commandOperation)
@@ -380,13 +363,19 @@ internal class WorkbenchPage(
             }
             pending = false
             pendingMutation = null
-            val error = failure ?: result?.optJSONObject("_host_error")?.optString("code")
+            val hostFailure = result?.optJSONObject("_host_error")
+            val error = failure ?: hostFailure?.optString("code")
             if (error != null || result == null) {
-                mutationHold.markUnknown(command)
-                showError(error ?: "workbench.ui.no_response")
+                val rejected = WorkbenchUiContract.definitelyRejected(hostFailure, failure)
+                if (rejected) mutationHold.complete(command)
+                else mutationHold.markUnknown(command)
+                showError(error ?: "workbench.ui.no_response", rejected)
+                onFailure()
             } else {
                 try { done(result); mutationHold.complete(command) }
-                catch (_: Exception) { mutationHold.markUnknown(command); showError("workbench.ui.invalid_response") }
+                catch (_: Exception) {
+                    mutationHold.markUnknown(command); showError("workbench.ui.invalid_response"); onFailure()
+                }
             }
             updateChrome(); updateControls()
         } } catch (_: Exception) {
@@ -395,6 +384,7 @@ internal class WorkbenchPage(
             pending = false; pendingMutation = null
             mutationHold.markUnknown(command)
             showError("workbench.ui.no_response")
+            onFailure()
             updateControls()
         }
     }
@@ -439,73 +429,171 @@ internal class WorkbenchPage(
     }
 
     private fun renderRuntime() {
-        val row = SettingsActionRow(context, profile)
-        val identity = LinearLayout(context).apply { orientation = VERTICAL }
-        modelView = text("", 16, true).also {
-            it.tag = "workbench:model"; it.minimumHeight = px(profile.touchTarget)
-            it.gravity = Gravity.CENTER_VERTICAL; it.isFocusable = true
-            it.setOnClickListener {
-                connectionDetailsExpanded = !connectionDetailsExpanded
-                updateChrome()
-            }
-            identity.addView(it)
+        runtimeStatus = text("", 13).also {
+            it.tag = "workbench:runtime-status"
+            body.addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
-        runtimeStatus = text("", 13).also { it.tag = "workbench:runtime-status"; identity.addView(it) }
         runtimeTone = null
-        row.addView(identity, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        runtimeRefresh = Button(context).apply {
-            tag = "workbench:runtime-refresh"; setText(R.string.ui_persona_refresh)
-            contentDescription = context.getString(R.string.ui_workbench_runtime_refresh); tooltipText = contentDescription
-            setTextColor(Palette.accent); background = null
-            setOnClickListener { runAction { requestRuntime() } }
-            SettingsLayout.command(this, profile)
-        }.also { row.addView(it, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)) }
-        body.addView(row)
-        channelView = text("", 13).also {
-            it.tag = "workbench:channel"; it.setTextIsSelectable(true)
-            it.setPadding(0, space(4), 0, space(8)); body.addView(it)
+        runtimeNote = text("", 13).also {
+            it.setPadding(0, space(6), 0, 0); body.addView(it)
         }
-        updateRuntimeChrome()
+        settings?.getJSONObject("settings")?.let { actual ->
+            body.addView(text(context.getString(R.string.ui_workbench_slots_summary,
+                actual.getInt("active_main_slots"), actual.getInt("child_slots_per_main")), 13).apply {
+                setPadding(0, space(8), 0, 0); fontFeatureSettings = "tnum"
+            })
+        }
     }
 
     private fun updateRuntimeChrome() {
-        val state = runtimeState
-        runtimeRefresh?.isEnabled = canRequestRuntime()
-        runtimeStatus?.text = runtimeError ?: context.getString(when {
+        val badge = runtimeStatus ?: return
+        val state = runtimeState ?: host?.optJSONObject("runtime")
+        val label = when {
             runtimePending -> R.string.ui_b_processing
             runtimeUnknown || state == null -> R.string.ui_workbench_runtime_unknown
-            state.optBoolean("cleanup_unknown") -> R.string.ui_workbench_cleanup_unknown
-            state.optBoolean("cancellation_pending") -> R.string.ui_workbench_cancellation_pending
+            state.optBoolean("cleanup_unknown") || state.optBoolean("cancellation_pending") -> R.string.ui_workbench_runtime_stopped
             WorkbenchRuntimeUiContract.acceptsNew(state) -> R.string.ui_workbench_runtime_enabled
-            state.optString("phase") == "configuration_error" -> R.string.ui_workbench_configuration_required
-            else -> R.string.ui_workbench_runtime_not_accepting
-        })
+            state.optString("phase") == "running" -> R.string.ui_workbench_runtime_running
+            state.optString("phase") == "starting" -> R.string.ui_workbench_runtime_starting
+            state.optString("reason_code") == "mobile.channels.workbench_parent_binding_required" -> R.string.ui_workbench_runtime_no_model
+            else -> R.string.ui_workbench_runtime_stopped
+        }
         val tone = when {
-            runtimePending -> UiSemantics.Tone.INFO
+            runtimePending || label == R.string.ui_workbench_runtime_running || label == R.string.ui_workbench_runtime_starting -> UiSemantics.Tone.INFO
             runtimeError != null -> UiSemantics.Tone.ERROR
-            runtimeUnknown || state == null || state.optBoolean("cleanup_unknown") -> UiSemantics.Tone.ATTENTION
-            runtimePending || state.optBoolean("cancellation_pending") -> UiSemantics.Tone.INFO
-            WorkbenchRuntimeUiContract.acceptsNew(state) -> UiSemantics.Tone.SUCCESS
+            runtimeUnknown || state == null || state.optBoolean("cleanup_unknown") ||
+                label == R.string.ui_workbench_runtime_no_model -> UiSemantics.Tone.ATTENTION
+            label == R.string.ui_workbench_runtime_enabled -> UiSemantics.Tone.SUCCESS
             else -> UiSemantics.Tone.NEUTRAL
         }
-        runtimeStatus?.let {
-            if (runtimeTone != tone) {
-                UiSemantics.status(it, profile, it.text, tone)
-                it.background = null; it.setPadding(0, 0, 0, space(4))
-                runtimeTone = tone
-            }
+        val status = context.getString(label)
+        if (runtimeTone != tone) {
+            UiSemantics.status(badge, profile, status, tone)
+            runtimeTone = tone
+        } else if (!TextUtils.equals(badge.text, status)) badge.text = status
+
+        val note = if (runtimePending) null else runtimeError ?: when {
+            runtimeUnknown || state == null -> null
+            state.optBoolean("cleanup_unknown") -> R.string.ui_workbench_cleanup_unknown
+            state.optBoolean("cancellation_pending") -> R.string.ui_workbench_cancellation_pending
+            label == R.string.ui_workbench_runtime_running -> R.string.ui_workbench_runtime_not_accepting
+            label == R.string.ui_workbench_runtime_stopped -> WorkbenchModelOptions.errorResource(state.optString("reason_code"))
+            else -> null
+        }?.let { context.getString(it) }
+        runtimeNote?.let {
+            it.text = note.orEmpty(); it.visibility = if (note == null) GONE else VISIBLE
+            it.setTextColor(if (runtimeError != null) Palette.error else Palette.muted)
         }
     }
 
     private fun refreshSection() {
         when (section) {
             WorkbenchSection.TASKS -> if (selectedRef == null) loadTasks() else loadDetail(selectedRef!!, true)
-            WorkbenchSection.CHANNELS -> Unit // The embedded page owns its refresh and pending state.
+            WorkbenchSection.MODELS -> loadModelOptions()
             WorkbenchSection.SETTINGS -> loadSettings { refreshSettingsDetails() }
         }
     }
 
+    private fun clearModelOptions() { modelOptions = null; render() }
+
+    private fun loadModelOptions() = request("model.options", JSONObject(), onFailure = ::clearModelOptions) { result ->
+        modelOptions = WorkbenchModelOptions.read(result)
+        render()
+    }
+
+    private fun renderModelSelection() {
+        val state = modelOptions
+        val label = when (state?.selectionState) {
+            "unselected" -> context.getString(R.string.ui_workbench_model_unselected)
+            "invalid" -> context.getString(R.string.ui_workbench_model_invalid)
+            "available" -> state.options.first { it.ref == state.selectedRef && it.available }.label
+            else -> context.getString(R.string.ui_workbench_not_loaded)
+        }
+        card("model") {
+            heading(R.string.ui_workbench_current_model, top = 0)
+            body.addView(text(label, 18, state?.selectionState == "available").apply {
+                tag = "workbench:model"
+                setTextColor(when (state?.selectionState) {
+                    "available" -> Palette.ink; "invalid" -> Palette.error; else -> Palette.muted
+                })
+            })
+            if (state != null && state.options.none { it.available }) {
+                body.addView(text(context.getString(R.string.ui_workbench_model_empty), 13).apply {
+                    setPadding(0, space(6), 0, 0)
+                })
+            }
+            command(R.string.ui_workbench_model_choose, R.drawable.ic_ui_chevron_down, "workbench:model-choose",
+                { state != null && (state.selectedRef != null || state.options.any { it.available }) },
+                role = UiSemantics.CommandRole.PRIMARY) { state?.let(::showModelOptions) }
+            body.addView(text(context.getString(R.string.ui_workbench_model_ownership), 13).apply {
+                setPadding(0, space(8), 0, 0)
+            })
+        }
+        card("search") {
+            heading(R.string.ui_workbench_independent_search, top = 0)
+            command(R.string.ui_search_settings_title, R.drawable.ic_ui_search, "workbench:search") {
+                request("search.snapshot", JSONObject()) { result -> showSearchSettings(result) }
+            }
+        }
+    }
+
+    private fun showModelOptions(state: WorkbenchModelOptions) {
+        val options = listOf(null) + state.options.filter { it.available }
+        val labels = options.map { it?.label ?: context.getString(R.string.ui_workbench_model_unselected) }
+        var selected = if (state.selectionState == "invalid") -1 else options.indexOfFirst { it?.ref == state.selectedRef }
+        val dialog = AlertDialog.Builder(context).setTitle(R.string.ui_workbench_model_choose)
+            .setSingleChoiceItems(labels.toTypedArray(), selected) { choiceDialog, which ->
+                selected = which
+                (choiceDialog as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).isEnabled =
+                    state.canSave(options[which]?.ref)
+            }
+            .setPositiveButton(R.string.ui_workbench_save_choice, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        activeDialog?.dismiss(); activeDialog = dialog
+        dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+            isEnabled = false
+            setOnClickListener {
+                if (!canRequest() || modelOptions !== state || selected !in options.indices) return@setOnClickListener
+                dialog.dismiss()
+                runAction { saveModelOption(state, options[selected]?.ref) }
+            }
+        }
+    }
+
+    private fun saveModelOption(state: WorkbenchModelOptions, reference: String?) {
+        if (!state.canSave(reference)) return
+        val payload = JSONObject().put("model_option_ref", reference ?: JSONObject.NULL)
+            .put("expected_catalog_revision", state.catalogRevision)
+        request("model.select", payload, onFailure = ::clearModelOptions) { result ->
+            require(result.opt("saved") == true)
+            modelOptions = WorkbenchModelOptions.read(result).also { require(it.selectedRef == reference) }
+            settings = null
+            noticeText = null
+            render()
+            initialRuntimeReadAttempted = false
+            refreshHost()
+        }
+    }
+
+    private fun showSearchSettings(state: JSONObject) {
+        require(state.getString("owner") == "workbench")
+        val form = SearchSettingsDialog(context, profile, state, canSave = ::canRequest,
+            dismissed = { dialog -> if (activeDialog === dialog) activeDialog = null }) { payload ->
+            request("search.apply", payload) { result ->
+                require(result.getString("owner") == "workbench" && result.opt("saved") == true)
+                noticeText = context.getString(R.string.ui_search_settings_saved)
+                noticeError = false
+            }
+        }
+        activeDialog?.dismiss(); activeDialog = form.dialog
+        form.dialog.show()
+    }
+
     private fun refreshSettingsDetails() {
+        if ("settings-advanced" !in expandedGroups) return
         val diagnostics = "settings-diagnostics" in expandedGroups
         val retention = "settings-retention" in expandedGroups
         if (retention || diagnostics && diagnosticSection == WorkbenchDiagnosticSection.HEALTH) {
@@ -532,7 +620,6 @@ internal class WorkbenchPage(
     }
 
     fun handleBack(): Boolean {
-        if (channelsSelected) return channelsPage?.goBack() == true
         if (section != WorkbenchSection.TASKS) return false
         if (selectedRef == null || released) return false
         fence.invalidate()
@@ -582,10 +669,14 @@ internal class WorkbenchPage(
         else {
             val latest = WorkbenchUiContract.draft(result)
             settings = result
-            if (draft == null) { baseline = latest; draft = latest }
+            if (!WorkbenchUiContract.settingsDirty(draft, baseline)) adoptSettings(latest)
             render()
             after()
         }
+    }
+
+    private fun adoptSettings(latest: WorkbenchExecutionDraft) {
+        baseline = latest; draft = latest; pendingApply = null
     }
 
     private fun loadHealth(after: () -> Unit = {}) = control(WorkbenchUiContract.health()) { result ->
@@ -624,15 +715,15 @@ internal class WorkbenchPage(
 
     private fun render() {
         controls.clear(); body.removeAllViews()
-        modelView = null; channelView = null; runtimeStatus = null; runtimeRefresh = null; runtimeTone = null
-        body.visibility = if (channelsSelected) GONE else VISIBLE
-        channelsPage?.visibility = if (channelsSelected) VISIBLE else GONE
-        pageRefresh.visibility = if (channelsSelected) GONE else VISIBLE
-        channelsRefresh?.visibility = if (channelsSelected) VISIBLE else GONE
-        channelsPage?.setForeground(foreground && windowActive && channelsSelected)
-        noticeView = text("", 14).also { it.tag = "workbench:notice"; body.addView(it) }
-        unknownView = text("", 14).also { it.tag = "workbench:unknown-command"; it.setTextColor(Palette.error); body.addView(it) }
-        val toolbar = SettingsActionRow(context, profile).apply { gravity = Gravity.END; setPadding(0, space(8), 0, space(8)) }
+        runtimeStatus = null; runtimeNote = null; runtimeTone = null; conflictView = null
+        noticeView = text("", 14).also {
+            it.tag = "workbench:notice"; it.setPadding(0, space(8), 0, space(8)); body.addView(it)
+        }
+        unknownView = text("", 14).also {
+            it.tag = "workbench:unknown-command"; it.setTextColor(Palette.error)
+            it.setPadding(0, space(8), 0, space(8)); body.addView(it)
+        }
+        val toolbar = SettingsActionRow(context, profile).apply { setPadding(0, space(8), 0, space(8)) }
         statusRow = toolbar
         statusView = text("", 13).also {
             it.tag = "workbench:status"; toolbar.addView(it, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -643,12 +734,12 @@ internal class WorkbenchPage(
         updateNavigation()
         try { if (localReady) when (section) {
             WorkbenchSection.TASKS -> if (selectedRef == null) renderTasks() else renderDetail()
-            WorkbenchSection.CHANNELS -> Unit
+            WorkbenchSection.MODELS -> renderModelSelection()
             WorkbenchSection.SETTINGS -> renderSettings()
         } } catch (_: Exception) {
             when (section) {
                 WorkbenchSection.TASKS -> { tasks = null; detail = null; transcript = null; taskDiagnostics = null; taskErrors = null }
-                WorkbenchSection.CHANNELS -> Unit
+                WorkbenchSection.MODELS -> modelOptions = null
                 WorkbenchSection.SETTINGS -> { settings = null; health = null; errorSummary = null; commandCatalog = null }
             }
             noticeText = readableError("workbench.ui.invalid_response"); noticeError = true
@@ -658,38 +749,31 @@ internal class WorkbenchPage(
 
     private fun updateChrome() {
         updateRuntimeChrome()
-        statusView?.text = feedbackError ?: hostError ?: if (!localReady) context.getString(R.string.status_disconnected)
-            else if (pending) context.getString(R.string.ui_workbench_reading)
-            else WorkbenchUiContract.optionalString(host, "state") ?: context.getString(R.string.ui_workbench_local_view_status)
+        val status = when {
+            feedbackError != null || feedbackPaused -> context.getString(R.string.ui_workbench_paused)
+            hostError != null -> context.getString(R.string.ui_workbench_status_unavailable)
+            !localReady -> context.getString(R.string.status_disconnected)
+            pending -> context.getString(R.string.ui_workbench_reading)
+            else -> null
+        }
+        statusView?.text = status.orEmpty()
         statusView?.setTextColor(if (feedbackError != null || hostError != null) Palette.error else Palette.muted)
-        statusRow?.visibility = if (section == WorkbenchSection.SETTINGS || !localReady || pending ||
-            feedbackError != null || hostError != null || feedbackPaused) VISIBLE else GONE
-        modelView?.text = context.getString(R.string.ui_workbench_model, WorkbenchUiContract.optionalString(host, "selected_model") ?: "-")
-        modelView?.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0,
-            if (connectionDetailsExpanded) R.drawable.ic_ui_chevron_down else R.drawable.ic_ui_chevron_right, 0)
-        modelView?.contentDescription = modelView?.text.toString() + if (connectionDetailsExpanded) "，收起渠道信息" else "，展开渠道信息"
-        channelView?.text = context.getString(R.string.ui_workbench_channel, WorkbenchUiContract.optionalString(host, "channel_id") ?: "-")
-        channelView?.visibility = if (connectionDetailsExpanded) View.VISIBLE else View.GONE
+        statusRow?.visibility = if (status == null) GONE else VISIBLE
         noticeView?.text = noticeText.orEmpty()
         noticeView?.visibility = if (noticeText == null) View.GONE else View.VISIBLE
         noticeView?.setTextColor(if (noticeError) Palette.error else Palette.muted)
         val unresolved = mutationHold.unresolved(scope)
-        unknownView?.text = unresolved?.let {
-            context.getString(R.string.ui_workbench_command_unknown, it.operation,
-                it.executionRef ?: "-", it.idempotencyKey ?: "-")
-        }.orEmpty()
+        unknownView?.setText(R.string.ui_workbench_mutation_unconfirmed)
         unknownView?.visibility = if (unresolved == null) View.GONE else View.VISIBLE
     }
 
-    private fun updateControls() { controls.forEach { (view, condition) -> view.isEnabled = canRequest() && condition() } }
+    private fun updateControls() {
+        conflictView?.visibility = if (settingsConflict()) VISIBLE else GONE
+        controls.forEach { (view, condition) -> view.isEnabled = canRequest() && condition() }
+    }
 
     private fun renderTasks() {
-        choice(R.string.ui_workbench_filter, listOf(R.string.ui_workbench_filter_all, R.string.ui_workbench_filter_live,
-            R.string.ui_workbench_filter_terminal), filter.ordinal, "workbench:filter") { index ->
-            filter = WorkbenchTaskFilter.entries[index]
-            listCursors.clear(); listCursors.add(null); tasks = null; nextListCursor = null
-            noticeText = null; render(); loadTasks()
-        }
+        renderTaskFilters()
         val rows = tasks
         if (rows == null) body.addView(text(context.getString(R.string.ui_workbench_not_loaded), 14))
         else if (rows.isEmpty()) body.addView(text(context.getString(R.string.ui_workbench_no_tasks), 14))
@@ -698,8 +782,9 @@ internal class WorkbenchPage(
             val display = row.getJSONObject("display")
             val item = LinearLayout(context).apply {
                 orientation = VERTICAL; minimumHeight = px(profile.settingsRowMin); tag = "workbench:task:$ref"
-                setPadding(space(12), space(8), space(12), space(8))
-                setBackgroundColor(Palette.surface)
+                val padding = space(16)
+                setPadding(padding, space(12), padding, space(12))
+                background = RippleDrawable(ColorStateList.valueOf(Palette.ripple), surface(Palette.surface, Palette.divider), null)
                 val headline = LinearLayout(context).apply { orientation = HORIZONTAL; gravity = Gravity.TOP; setBaselineAligned(false) }
                 headline.addView(text(display.getString("display_name"), 16, true).apply {
                     tag = "workbench:task-name:$ref"; maxLines = 2; ellipsize = TextUtils.TruncateAt.END
@@ -712,7 +797,8 @@ internal class WorkbenchPage(
                         setTextColor(Palette.muted)
                         maxLines = 3; ellipsize = TextUtils.TruncateAt.END
                     })
-                addView(text(origin(row.getString("origin_kind")) + " · " + date(row.getLong("updated_at_unix_ms")), 12).apply {
+                addView(text(context.getString(R.string.ui_workbench_task_metadata,
+                    origin(row.getString("origin_kind")), date(row.getLong("updated_at_unix_ms"))), 13).apply {
                     setPadding(0, space(4), 0, 0)
                 })
                 contentDescription = display.getString("display_name") + ", " + display.getString("display_title") + ", " + taskState(row)
@@ -724,6 +810,33 @@ internal class WorkbenchPage(
         pagination(listCursors.size, listCursors.size > 1, nextListCursor != null, "tasks", previous = {
             listCursors.removeAt(listCursors.lastIndex); loadTasks()
         }, next = { listCursors.add(nextListCursor); loadTasks() })
+    }
+
+    private fun renderTaskFilters() {
+        val group = SettingsChoiceGroup(context, profile).apply { tag = "workbench:filter" }
+        listOf(WorkbenchTaskFilter.ALL to R.string.ui_workbench_filter_all,
+            WorkbenchTaskFilter.LIVE to R.string.ui_workbench_filter_live,
+            WorkbenchTaskFilter.TERMINAL to R.string.ui_workbench_filter_terminal).forEach { (value, title) ->
+            val button = RadioButton(context).apply {
+                id = View.generateViewId(); setText(title); SettingsLayout.text(this, profile, 14)
+                minimumHeight = px(profile.touchTarget); gravity = Gravity.CENTER
+                setPadding(space(8), space(6), space(8), space(6)); buttonDrawable = null
+                tag = "workbench:filter:${value.name.lowercase()}"
+                segmentState(this, filter == value, pill = true)
+                setOnClickListener {
+                    if (value != filter && canRequest()) runAction {
+                        filter = value
+                        listCursors.clear(); listCursors.add(null); tasks = null; nextListCursor = null
+                        noticeText = null; render(); loadTasks()
+                    }
+                }
+            }
+            group.addView(button, RadioGroup.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = space(4); bottomMargin = space(4)
+            })
+            controls.add(button to { true })
+        }
+        body.addView(group, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = space(8) })
     }
 
     private fun renderDetail() {
@@ -905,47 +1018,84 @@ internal class WorkbenchPage(
     }
 
     private fun renderSettings() {
-        heading(R.string.ui_workbench_runtime, R.drawable.ic_ui_settings, Palette.accent)
-        renderRuntime()
-        renderExecution()
-        detailsGroup(R.string.ui_workbench_diagnostics, "settings-diagnostics", R.drawable.ic_ui_info,
-            UiSemantics.Tone.INFO.ink, onExpand = { loadDiagnosticSection() }) { renderDiagnostics() }
-        detailsGroup(R.string.ui_workbench_retention_settings, "settings-retention", R.drawable.ic_ui_clock,
-            UiSemantics.Tone.ATTENTION.ink, onExpand = { loadHealth() }) { renderRetention() }
+        card("runtime") {
+            heading(R.string.ui_workbench_runtime, top = 0)
+            renderRuntime()
+        }
+        card("execution") {
+            heading(R.string.ui_workbench_execution, top = 0)
+            renderExecution()
+        }
+        card("advanced") {
+            detailsGroup(R.string.ui_workbench_advanced, "settings-advanced", R.drawable.ic_ui_sliders,
+                onExpand = ::refreshSettingsDetails) {
+                detailsGroup(R.string.ui_workbench_capacity, "execution-contract", R.drawable.ic_ui_layers) { renderCapacity() }
+                detailsGroup(R.string.ui_workbench_runtime_diagnostics, "settings-diagnostics", R.drawable.ic_ui_info,
+                    UiSemantics.Tone.INFO.ink, onExpand = { loadDiagnosticSection() }) { renderDiagnostics() }
+                detailsGroup(R.string.ui_workbench_retention_settings, "settings-retention", R.drawable.ic_ui_clock,
+                    UiSemantics.Tone.ATTENTION.ink, onExpand = { loadHealth() }) { renderRetention() }
+            }
+        }
     }
 
     private fun renderExecution() {
-        heading(R.string.ui_workbench_execution, R.drawable.ic_ui_sliders, Palette.accent)
         val state = settings
         if (state == null) { body.addView(text(context.getString(R.string.ui_workbench_not_loaded), 14)); return }
-        val actual = state.getJSONObject("settings")
         val base = baseline ?: return
         val editing = draft ?: return
-        if (actual.getLong("settings_revision") != base.revision) body.addView(text(context.getString(R.string.ui_workbench_stale_draft), 14).apply { setTextColor(Palette.error) })
+        renderSettingsConflict(state)
         field(R.string.ui_workbench_compression, editing.compression, "workbench:compression", InputType.TYPE_CLASS_NUMBER, 6) { value ->
-            draft = draft?.copy(compression = value)
+            draft = draft?.copy(compression = value.toIntOrNull()?.toString() ?: value)
+            updateControls()
         }
-        field(R.string.ui_workbench_reasoning, editing.reasoning, "workbench:reasoning", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 192) { value ->
-            draft = draft?.copy(reasoning = value)
+        val reasoning = WorkbenchUiContract.reasoningOptions(editing.reasoning, base.reasoning)
+        choice(R.string.ui_workbench_reasoning, reasoning.map { ref ->
+            WorkbenchUiContract.reasoningLabel(ref)?.let { context.getString(it) }
+                ?: if (ref.isBlank()) context.getString(R.string.ui_workbench_reasoning_unspecified)
+                else context.getString(R.string.ui_workbench_reasoning_custom, ref)
+        }, reasoning.indexOf(editing.reasoning), "workbench:reasoning") { index ->
+            draft = draft?.copy(reasoning = reasoning[index]); updateControls()
         }
-        choice(R.string.ui_workbench_name_locale, listOf(R.string.ui_workbench_locale_zh, R.string.ui_workbench_locale_en),
-            if (editing.locale == "en") 1 else 0, "workbench:locale") { index -> draft = draft?.copy(locale = if (index == 1) "en" else "zh-CN") }
-        val actionStart = body.childCount
-        command(R.string.ui_workbench_save_settings, R.drawable.ic_ui_check, "workbench:settings-save", { canMutate() },
+        choice(R.string.ui_workbench_name_locale, listOf(context.getString(R.string.ui_workbench_locale_zh), context.getString(R.string.ui_workbench_locale_en)),
+            if (editing.locale == "en") 1 else 0, "workbench:locale") { index ->
+            draft = draft?.copy(locale = if (index == 1) "en" else "zh-CN"); updateControls()
+        }
+        command(R.string.ui_workbench_save_settings, R.drawable.ic_ui_check, "workbench:settings-save", ::canSaveSettings,
             role = UiSemantics.CommandRole.PRIMARY) { saveSettings() }
-        command(R.string.ui_workbench_reload_settings, null, "workbench:settings-reload", displayTitle = R.string.ui_persona_refresh) {
-            confirm(R.string.ui_workbench_reload_confirmation) { baseline = null; draft = null; pendingApply = null; noticeText = null; loadSettings() }
+    }
+
+    private fun settingsConflict() = WorkbenchUiContract.settingsConflict(draft, baseline,
+        settings?.getJSONObject("settings")?.getLong("settings_revision"))
+
+    private fun canSaveSettings() = canMutate() && WorkbenchUiContract.settingsDirty(draft, baseline) && !settingsConflict()
+
+    private fun renderSettingsConflict(state: JSONObject) {
+        val start = body.childCount
+        body.addView(text(context.getString(R.string.ui_workbench_stale_draft), 14).apply {
+            setTextColor(UiSemantics.Tone.ATTENTION.ink)
+        })
+        command(R.string.ui_workbench_adopt_latest, null, "workbench:settings-reload", ::settingsConflict) {
+            adoptSettings(WorkbenchUiContract.draft(state)); noticeText = null; render()
         }
-        combineActions(actionStart)
-        detailsGroup(R.string.ui_workbench_capacity, "execution-contract") {
-            metricRow(listOf(R.string.ui_workbench_parent_slots to actual.getInt("active_main_slots").toString(),
-                R.string.ui_workbench_child_slots to actual.getInt("child_slots_per_main").toString()))
-            fact(R.string.ui_workbench_settings_revision, actual.getLong("settings_revision").toString())
-            fact(R.string.ui_workbench_draft_revision, base.revision.toString())
+        conflictView = groupSince(start).apply {
+            tag = "workbench:settings-conflict"
+            background = surface(UiSemantics.Tone.ATTENTION.surface)
+            val inset = space(12); setPadding(inset, inset, inset, inset)
+            body.addView(this)
         }
     }
 
+    private fun renderCapacity() {
+        val actual = settings?.getJSONObject("settings")
+        if (actual == null) { body.addView(text(context.getString(R.string.ui_workbench_not_loaded), 14)); return }
+        metricRow(listOf(R.string.ui_workbench_parent_slots to actual.getInt("active_main_slots").toString(),
+            R.string.ui_workbench_child_slots to actual.getInt("child_slots_per_main").toString()))
+        fact(R.string.ui_workbench_settings_revision, actual.getLong("settings_revision").toString())
+        baseline?.let { fact(R.string.ui_workbench_draft_revision, it.revision.toString()) }
+    }
+
     private fun saveSettings() {
+        if (!canSaveSettings()) return
         val editing = draft ?: return
         val base = baseline ?: return
         val command = try {
@@ -958,10 +1108,11 @@ internal class WorkbenchPage(
             val error = WorkbenchUiContract.errorCode(result)
             if (error != null) showError(error)
             else {
-                val boundaries = result.getJSONArray("changes")
-                val labels = (0 until boundaries.length()).map { boundaries.getJSONObject(it).getString("effect_boundary") }.distinct()
-                noticeText = context.getString(R.string.ui_workbench_settings_receipt, result.getString("disposition"),
-                    result.getLong("settings_revision"), labels.joinToString(", "))
+                val savedRevision = result.getLong("settings_revision")
+                require(savedRevision >= editing.revision)
+                result.getJSONArray("changes")
+                noticeText = context.getString(if (result.getString("disposition") == "no-change")
+                    R.string.ui_workbench_no_changes else R.string.ui_workbench_settings_saved)
                 noticeError = false; baseline = null; draft = null; pendingApply = null
             }
             loadSettings()
@@ -970,7 +1121,7 @@ internal class WorkbenchPage(
 
     private fun renderDiagnostics() {
         choice(R.string.ui_workbench_diagnostic_view, listOf(R.string.ui_workbench_health, R.string.ui_workbench_errors,
-            R.string.ui_workbench_command_catalog), diagnosticSection.ordinal, "workbench:diagnostic-view") { index ->
+            R.string.ui_workbench_command_catalog).map { context.getString(it) }, diagnosticSection.ordinal, "workbench:diagnostic-view") { index ->
             diagnosticSection = WorkbenchDiagnosticSection.entries[index]; noticeText = null; render(); loadDiagnosticSection()
         }
         when (diagnosticSection) {
@@ -1071,13 +1222,9 @@ internal class WorkbenchPage(
         }
     }
 
-    private fun heading(title: Int, glyph: Int? = null, color: Int = Palette.ink) {
+    private fun heading(title: Int, top: Int = 16) {
         body.addView(text(context.getString(title), 16, true).apply {
-            setPadding(0, space(16), 0, space(6)); setAccessibilityHeading(true); setTextColor(color)
-            if (glyph != null) {
-                setCompoundDrawablesRelativeWithIntrinsicBounds(glyph, 0, 0, 0)
-                compoundDrawableTintList = ColorStateList.valueOf(color); compoundDrawablePadding = space(8)
-            }
+            setPadding(0, space(top), 0, space(6)); setAccessibilityHeading(true)
         })
     }
     private fun fact(title: Int, value: String) {
@@ -1124,16 +1271,45 @@ internal class WorkbenchPage(
         body.addView(row)
     }
 
+    private fun surface(fill: Int, stroke: Int? = null, radius: Int = profile.corner) = GradientDrawable().apply {
+        setColor(fill); cornerRadius = px(radius).toFloat()
+        stroke?.let { setStroke(px(1).coerceAtLeast(1), it) }
+    }
+
+    private fun segmentState(tab: RadioButton, selected: Boolean, pill: Boolean = false) {
+        tab.isChecked = selected
+        tab.setTextColor(if (selected) Palette.accent else Palette.ink)
+        tab.setTypeface(tab.typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        val fill = if (selected) Palette.accentSoft else if (pill) UiSemantics.Tone.NEUTRAL.surface else Color.TRANSPARENT
+        tab.background = RippleDrawable(ColorStateList.valueOf(Palette.ripple),
+            surface(fill, radius = if (pill) profile.touchTarget else profile.corner), null)
+    }
+
+    private fun groupSince(start: Int) = LinearLayout(context).apply {
+        orientation = VERTICAL
+        while (body.childCount > start) {
+            val child = body.getChildAt(start); body.removeViewAt(start); addView(child)
+        }
+    }
+
+    private fun card(key: String, renderContents: () -> Unit) {
+        val start = body.childCount
+        renderContents()
+        val group = groupSince(start).apply {
+            tag = "workbench:card:$key"
+            val inset = space(16); setPadding(inset, inset, inset, inset)
+            background = surface(Palette.surface, Palette.divider)
+        }
+        body.addView(group, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = space(12) })
+    }
+
     private fun detailsGroup(title: Int, key: String, glyph: Int? = null, color: Int = Palette.ink,
                              onExpand: (() -> Unit)? = null, renderContents: () -> Unit) {
         val start = body.childCount
         renderContents()
-        val content = LinearLayout(context).apply {
-            orientation = VERTICAL; visibility = if (key in expandedGroups) VISIBLE else GONE
+        val content = groupSince(start).apply {
+            visibility = if (key in expandedGroups) VISIBLE else GONE
             tag = "workbench:details:$key"
-        }
-        while (body.childCount > start) {
-            val child = body.getChildAt(start); body.removeViewAt(start); content.addView(child)
         }
         val trigger = text(context.getString(title), 16, true).apply {
             tag = "workbench:details-toggle:$key"; minimumHeight = px(profile.touchTarget)
@@ -1145,7 +1321,7 @@ internal class WorkbenchPage(
             val expanded = key in expandedGroups
             trigger.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph ?: 0, 0,
                 if (expanded) R.drawable.ic_ui_chevron_down else R.drawable.ic_ui_chevron_right, 0)
-            trigger.contentDescription = context.getString(title) + if (expanded) "，已展开" else "，已收起"
+            trigger.stateDescription = context.getString(if (expanded) R.string.ui_detail_expanded else R.string.ui_detail_collapsed)
         }
         trigger.setOnClickListener {
             if (key in expandedGroups) expandedGroups.remove(key) else expandedGroups.add(key)
@@ -1177,14 +1353,14 @@ internal class WorkbenchPage(
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO; setTextColor(Palette.ink)
     }
 
-    private fun choice(title: Int, values: List<Int>, selected: Int, key: String, changed: (Int) -> Unit) {
+    private fun choice(title: Int, values: List<String>, selected: Int, key: String, changed: (Int) -> Unit) {
         val fieldLabel = text(context.getString(title), 13).apply { setPadding(0, space(12), 0, space(6)) }
         body.addView(fieldLabel)
         val select = Spinner(context).apply {
             id = View.generateViewId(); fieldLabel.labelFor = id
             tag = key; minimumHeight = px(profile.touchTarget)
             isSaveEnabled = false
-            adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_dropdown_item, values.map { context.getString(it) }) {
+            adapter = object : ArrayAdapter<String>(context, android.R.layout.simple_spinner_dropdown_item, values) {
                 private fun styled(view: View): View = view.apply {
                     (this as? TextView)?.let { label ->
                         SettingsLayout.choiceItem(label, profile)
@@ -1211,14 +1387,18 @@ internal class WorkbenchPage(
     }
 
     private fun command(title: Int, glyph: Int?, key: String, enabled: () -> Boolean = { true },
-                        localNavigation: Boolean = false, displayTitle: Int = title,
+                        localNavigation: Boolean = false,
                         role: UiSemantics.CommandRole = UiSemantics.CommandRole.SECONDARY, action: () -> Unit) {
         val button = Button(context).apply {
-            text = context.getString(displayTitle); tag = key; textSize = profile.font(14); isAllCaps = false
+            setText(title); tag = key
             contentDescription = context.getString(title); tooltipText = contentDescription
-            minimumHeight = px(profile.touchTarget); setTextColor(Palette.accent)
-            backgroundTintList = ColorStateList.valueOf(Palette.accentSoft)
             SettingsLayout.command(this, profile, glyph, role)
+            if (role == UiSemantics.CommandRole.PRIMARY) {
+                val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
+                backgroundTintList = ColorStateList(states, intArrayOf(UiSemantics.Tone.NEUTRAL.surface, Palette.accent))
+                val ink = ColorStateList(states, intArrayOf(Palette.muted, Color.WHITE))
+                setTextColor(ink); compoundDrawableTintList = ink
+            }
             setOnClickListener { if (!released && (localNavigation || canRequest()) && enabled()) runAction(action) }
         }
         if (!localNavigation) controls.add(button to enabled)
@@ -1255,19 +1435,26 @@ internal class WorkbenchPage(
         dialog.show()
     }
 
-    private fun showError(code: String) { noticeText = readableError(code); noticeError = true; updateChrome() }
+    private fun showError(code: String, rejected: Boolean = false) {
+        noticeText = readableError(code, rejected); noticeError = true; updateChrome()
+    }
     private fun runAction(action: () -> Unit) {
         try { action() } catch (_: Exception) { showError("workbench.ui.invalid_response"); updateControls() }
     }
-    private fun readableError(code: String): String = context.getString(when {
+    private fun readableError(code: String, rejected: Boolean = false): String = context.getString(WorkbenchModelOptions.errorResource(code)
+        ?: SearchSettingsDialog.errorResource(code) ?: when {
+        code == "mobile.channels.revision_conflict" -> R.string.ui_workbench_model_catalog_changed
         code.contains("revision_conflict") -> R.string.ui_workbench_revision_conflict
+        rejected && code == "mobile.workbench.local_view_read_only" -> R.string.ui_workbench_read_only_write
         code == "mobile.workbench.settings_uninitialized" -> R.string.ui_workbench_settings_uninitialized
         code == "workbench.ui.invalid_compression" -> R.string.ui_workbench_invalid_compression
         code == "workbench.ui.invalid_reasoning" -> R.string.ui_workbench_invalid_reasoning
         code == "workbench.ui.no_changes" -> R.string.ui_workbench_no_changes
-        code == "workbench.ui.invalid_capture_window" -> R.string.ui_workbench_invalid_capture_window
+        code == "workbench.ui.invalid_capture_window" -> R.string.ui_workbench_capture_invalid_window
+        code == "control_task_not_found" || code == "task_not_found" -> R.string.ui_workbench_task_not_found
+        rejected -> R.string.ui_workbench_request_rejected
         else -> R.string.ui_workbench_operation_error
-    }, code)
+    })
 
     private fun taskState(task: JSONObject): String {
         val value = if (task.getString("lifecycle_state") == "terminal") task.getString("terminal_disposition") else task.getString("lifecycle_state")
@@ -1291,16 +1478,14 @@ internal class WorkbenchPage(
             "active", "queued", "cancelling", "finalizing" -> UiSemantics.Tone.INFO
             else -> UiSemantics.Tone.NEUTRAL
         }
-        return UiSemantics.status(text("", 13), profile, taskState(task), tone).apply {
-            background = null; setPadding(0, space(4), 0, space(4))
-        }
+        return UiSemantics.status(text("", 13), profile, taskState(task), tone)
     }
 
     private fun origin(value: String) = when (value) {
         "beichen" -> context.getString(R.string.ui_workbench_origin_beichen)
         "component" -> context.getString(R.string.ui_workbench_origin_component)
         "workbench_user" -> context.getString(R.string.ui_workbench_origin_user)
-        else -> value
+        else -> context.getString(R.string.ui_workbench_origin_unknown)
     }
 
     private fun deliveryState(value: String) = context.getString(when (value) {

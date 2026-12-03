@@ -20,11 +20,11 @@ internal object DevicePermissionStartupGuideProbe {
         val granted = DevicePermissionGuidePolicy.plan(true, true, DeviceControlGrantState.CONNECTED)
         check(!granted.needed)
         val unbound = DevicePermissionGuidePolicy.plan(true, true, DeviceControlGrantState.GRANTED_NOT_CONNECTED)
-        check(!unbound.needed)
+        check(unbound.needed && unbound.control && !unbound.images && !unbound.directory)
         val unknown = DevicePermissionGuidePolicy.plan(null, null, DeviceControlGrantState.UNKNOWN)
         check(!unknown.needed)
         check(!DevicePermissionGuidePolicy.plan(true, true, DeviceControlGrantState.UNKNOWN).needed)
-        val directoryOnly = DevicePermissionGuidePolicy.plan(true, false, DeviceControlGrantState.GRANTED_NOT_CONNECTED)
+        val directoryOnly = DevicePermissionGuidePolicy.plan(true, false, DeviceControlGrantState.CONNECTED)
         check(!directoryOnly.images && directoryOnly.directory && !directoryOnly.control)
         val imageOnly = DevicePermissionGuidePolicy.plan(false, true, DeviceControlGrantState.CONNECTED)
         check(imageOnly.images && !imageOnly.directory && !imageOnly.control)
@@ -78,13 +78,18 @@ internal object DevicePermissionStartupGuideProbe {
                 check(popup.isShowing && calls.contentEquals(intArrayOf(1, 1, 1)))
                 helper.refresh(popup, "允许读取全部图片", true, "只读目录 1 个", true,
                     DeviceControlGrantState.GRANTED_NOT_CONNECTED, false, false)
+                check(!images.isEnabled && !directory.isEnabled && control.isEnabled && popup.isShowing)
+                control.performClick()
+                check(calls.contentEquals(intArrayOf(1, 1, 2)))
+                helper.refresh(popup, "允许读取全部图片", true, "只读目录 1 个", true,
+                    DeviceControlGrantState.CONNECTED, false, false)
                 check(!images.isEnabled && !directory.isEnabled && !control.isEnabled && popup.isShowing)
                 popup.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
                 check(!popup.isShowing)
                 calls.fill(0)
             } finally { popup.dismiss() }
         }
-        helper.create(directoryOnly, DeviceControlGrantState.GRANTED_NOT_CONNECTED, { current },
+        helper.create(directoryOnly, DeviceControlGrantState.CONNECTED, { current },
             images = { calls[0]++ }, directory = { calls[1]++ }, control = { calls[2]++ }).let { popup ->
             try {
                 popup.show()
@@ -112,15 +117,22 @@ internal object DevicePermissionStartupGuideProbe {
             } finally { popup.dismiss() }
         }
         current = true
-        create(controlOnly).let { popup ->
+        helper.create(unbound, DeviceControlGrantState.GRANTED_NOT_CONNECTED, { current },
+            images = { calls[0]++ }, directory = { calls[1]++ }, control = { calls[2]++ }).let { popup ->
             try {
                 popup.show()
+                val decor = popup.window!!.decorView
+                check(decor.findViewWithTag<Button>("device:guide-images") == null)
+                check(decor.findViewWithTag<Button>("device:guide-directory") == null)
+                check(decor.findViewWithTag<TextView>("device:guide-control-state").text ==
+                    activity.getString(R.string.ui_device_control_state_unbound))
+                check(calls.all { it == 0 })
                 popup.window!!.decorView.findViewWithTag<Button>("device:guide-control").performClick()
                 check(calls.contentEquals(intArrayOf(0, 0, 1)))
             } finally { popup.dismiss() }
         }
         return JSONObject().put("passed", true).put("scope", "device_guide_policy_and_mocked_callbacks")
-            .put("startup_policy", "missing_only_once_per_process").put("granted_unbound_prompts", 0)
+            .put("startup_policy", "missing_or_unbound_once_per_process").put("granted_unbound_recovery_row", true)
             .put("platform_navigation_tested", false).put("system_grants_changed", false)
             .put("paid_calls", 0)
     }

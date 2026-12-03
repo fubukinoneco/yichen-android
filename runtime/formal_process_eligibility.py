@@ -113,14 +113,20 @@ Model lifecycle visibility remains a separate, unchanged projection rule.
             self._proven.clear()
             self._jobs.clear()
             self._tables = None
+            self._page_heads = None
             self._epoch = epoch
+
+    def verify_page_heads(self):
+        """Pin the workspace proof for this read-only recall page."""
+        self._page_heads = self.memory_store._verified_heads(self.connection, self.scope.workspace_id)
 
     def read_verified(self, memory_id):
         self._refresh()
         validate_canonical_memory_id(memory_id)
         if memory_id not in self._records:
             self._records[memory_id] = self.memory_store._read_verified(
-                self.connection, self.scope.workspace_id, memory_id)
+                self.connection, self.scope.workspace_id, memory_id,
+                **({"verified_heads": self._page_heads} if self._page_heads is not None else {}))
         return copy.deepcopy(self._records[memory_id])
 
     def _source(self, memory_id, supplied=None):
