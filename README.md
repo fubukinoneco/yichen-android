@@ -1,6 +1,6 @@
 <p align="center"><img src="./app/src/main/res/drawable-nodpi/yichen_brand.png" width="80" height="80" alt="易辰安卓版标志"></p>
 
-<h1 align="center">易辰 Harness 安卓版（临时版）</h1>
+<h1 align="center">易辰 Harness 安卓版（氖猫代写临时首页）</h1>
 
 > **临时首页（开源测试阶段）**
 > 本页面目前作为 **易辰安卓版** 开源准备与测试阶段的**临时首页**使用。当前版本（`0.2.3` / `versionCode 86`）的核心目标是**功能实测、真机升级验证、问题反馈与稳定性修复**；部分页面交互与视觉细节仍在持续迭代打磨中，正式开源首页与完整文档将在后续版本补齐。
