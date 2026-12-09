@@ -36,6 +36,7 @@ class _SequenceTaskObservation:
 
 
 _SEQUENCE_TASK_OBSERVATION = ContextVar("mobile_sequence_task_observation", default=None)
+_CORE_REQUEST_CANCELLATION = ContextVar("mobile_core_request_cancellation", default=None)
 
 
 class QueuedHttpTransport:
@@ -55,38 +56,51 @@ class QueuedHttpTransport:
             raise ProviderError(ErrorInfo(code="AUTH-001", module="AUTH",
                 message="Shared mobile channel authority is unavailable")) from exc
 
+    @staticmethod
+    def _queued_cancelled_error():
+        return ProviderError(ErrorInfo(code="TASK-CANCELLED", module="TASK",
+                                       message="Queued provider call cancelled"))
+
     @contextmanager
     def _slot(self, diagnostic_call=None):
         budget = _REQUEST_BUDGET.get()
-        lease = None
-        try:
+        core_cancellation = _CORE_REQUEST_CANCELLATION.get()
+        budget_cancelled = None if budget is None else budget.cancellation_check
+
+        def cancelled():
+            return ((budget_cancelled is not None and budget_cancelled())
+                    or (core_cancellation is not None and core_cancellation.is_set()))
+
+        def check_admission():
             self._check_credential()
             if budget is not None:
                 self.transport._check_budget(budget)
+            if core_cancellation is not None and core_cancellation.is_set():
+                raise self._queued_cancelled_error()
+
+        try:
+            check_admission()
             ticket = self.queue.enqueue(
                 self.channel_id, deadline=None if budget is None else budget.deadline,
             )
             wire_event(diagnostic_call, "wire.queue.wait")
             lease = self.queue.acquire(
-                ticket, cancellation_check=None if budget is None else budget.cancellation_check,
+                ticket, cancellation_check=cancelled
+                if core_cancellation is not None or budget_cancelled is not None else None,
             )
-            wire_event(diagnostic_call, "wire.queue.acquired")
         except ChannelCallCancelled as exc:
-            raise ProviderError(ErrorInfo(code="TASK-CANCELLED", module="TASK",
-                                          message="Queued provider call cancelled")) from exc
+            raise self._queued_cancelled_error() from exc
         except ChannelCallTimeout as exc:
             raise self.transport._total_budget_error() from exc
         except (ChannelQueueClosed, ChannelQueueFull) as exc:
             raise ProviderError(ErrorInfo(code="QUEUE-001", module="QUEUE",
                                           message="Mobile channel admission unavailable", retryable=True)) from exc
         try:
-            self._check_credential()
-            if budget is not None:
-                self.transport._check_budget(budget)
+            wire_event(diagnostic_call, "wire.queue.acquired")
+            check_admission()
             yield
         finally:
-            if lease is not None:
-                lease.release()
+            lease.release()
 
     def request_json(self, *args, **kwargs):
         call = new_wire_call("json", kwargs.get("json_body"))
@@ -324,12 +338,21 @@ class MobileCoreRuntime(LLMCoreRuntime):
 
     def _run_task(self, record):
         key = (record.generation, record.task_id)
+        with self._worker_lock, self._task_cancellations_lock:
+            ownership = self._task_ownership.get(record.task_id)
+            cancellation = (self._task_cancellations.get(record.task_id)
+                            if ownership is not None and ownership.generation == key[0] else None)
         with self._physical_tasks_lock:
             self._physical_tasks.add(key)
         try:
             self._publish_physical_activity()
-            with formal_worker_request(record.request, record=record):
-                return super()._run_task(record)
+            # Core's provider budget omits cancellation when no deadline is configured.
+            token = _CORE_REQUEST_CANCELLATION.set(cancellation)
+            try:
+                with formal_worker_request(record.request, record=record):
+                    return super()._run_task(record)
+            finally:
+                _CORE_REQUEST_CANCELLATION.reset(token)
         finally:
             with self._physical_tasks_lock:
                 self._physical_tasks.discard(key)

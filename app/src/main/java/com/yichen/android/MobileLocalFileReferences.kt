@@ -14,6 +14,82 @@ import java.io.File
 import java.nio.file.Files
 import java.util.UUID
 
+/** Shared exact-file read leases. Never release a provider grant acquired outside this ledger. */
+internal object MobilePersistedFileReads {
+    private val grantLock = Any()
+
+    private fun grantLedger(context: Context): AtomicFile {
+        val dataRoot = context.dataDir.canonicalFile
+        val root = context.noBackupFilesDir.canonicalFile
+        check(root != dataRoot && root.toPath().startsWith(dataRoot.toPath())) { "mobile.attachments.reference_invalid" }
+        val file = File(root, "local_file_reference_grants.json")
+        check(!Files.isSymbolicLink(file.toPath()) && file.canonicalFile == file.absoluteFile) { "mobile.attachments.reference_invalid" }
+        return AtomicFile(file)
+    }
+
+    private fun readGrants(context: Context): JSONObject {
+        val ledger = grantLedger(context)
+        if (!ledger.baseFile.exists()) return JSONObject()
+        check(ledger.baseFile.length() in 1..1_048_576) { "mobile.attachments.reference_invalid" }
+        return JSONObject(ledger.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
+    }
+
+    fun writeJson(atomic: AtomicFile, value: JSONObject) {
+        val output = atomic.startWrite()
+        try { output.write(value.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(output) }
+        catch (error: Exception) { atomic.failWrite(output); throw error }
+    }
+
+    fun hasRead(context: Context, uri: Uri): Boolean =
+        context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+
+    fun acquire(context: Context, uri: Uri, token: String, flags: Int): Boolean = synchronized(grantLock) {
+        require(uri.scheme == "content" && !DocumentsContract.isTreeUri(uri))
+        val before = hasRead(context, uri)
+        val grants = readGrants(context)
+        var acquired = false
+        try {
+            if (!before && flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0 &&
+                flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) {
+                acquired = runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); true
+                }.getOrDefault(false)
+            }
+            if ((before || acquired) && (acquired || grants.has(uri.toString()))) {
+                val tokens = grants.optJSONArray(uri.toString()) ?: JSONArray()
+                if ((0 until tokens.length()).none { tokens.optString(it) == token }) tokens.put(token)
+                grants.put(uri.toString(), tokens)
+                writeJson(grantLedger(context), grants)
+                val confirmed = readGrants(context).optJSONArray(uri.toString())
+                check(confirmed != null && (0 until confirmed.length()).any { confirmed.optString(it) == token }) {
+                    "mobile.attachments.reference_unavailable"
+                }
+            }
+            before || acquired
+        } catch (error: Exception) {
+            if (acquired) runCatching {
+                context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            throw error
+        }
+    }
+
+    fun release(context: Context, uri: Uri, token: String) = synchronized(grantLock) {
+        require(uri.scheme == "content" && !DocumentsContract.isTreeUri(uri))
+        val grants = readGrants(context)
+        val tokens = grants.optJSONArray(uri.toString()) ?: return@synchronized
+        val retained = (0 until tokens.length()).map { tokens.getString(it) }.filter { it != token }
+        if (retained.size == tokens.length()) return@synchronized
+        if (retained.isEmpty()) {
+            // Only an exact single-file READ grant originally acquired by this ingress is owned here.
+            if (hasRead(context, uri))
+                context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            grants.remove(uri.toString())
+        } else grants.put(uri.toString(), JSONArray(retained))
+        writeJson(grantLedger(context), grants)
+    }
+}
+
 /** Identity-owned URI metadata, never a payload cache, directory grant or model-supplied path. */
 internal class MobileLocalFileReferences(context: Context, private val authenticated: () -> Boolean,
     private val identitySession: () -> String) {
@@ -30,68 +106,6 @@ internal class MobileLocalFileReferences(context: Context, private val authentic
     private val lock = Any()
     private val handoffs = linkedMapOf<String, Handoff>()
     private val runs = linkedMapOf<String, Bound>()
-    private val grantLock = Any()
-
-    private fun grantLedger(): AtomicFile {
-        val dataRoot = context.dataDir.canonicalFile
-        val root = context.noBackupFilesDir.canonicalFile
-        check(root != dataRoot && root.toPath().startsWith(dataRoot.toPath())) { "mobile.attachments.reference_invalid" }
-        val file = File(root, "local_file_reference_grants.json")
-        check(!Files.isSymbolicLink(file.toPath()) && file.canonicalFile == file.absoluteFile) { "mobile.attachments.reference_invalid" }
-        return AtomicFile(file)
-    }
-
-    private fun readGrants(): JSONObject {
-        val ledger = grantLedger()
-        if (!ledger.baseFile.exists()) return JSONObject()
-        check(ledger.baseFile.length() in 1..1_048_576) { "mobile.attachments.reference_invalid" }
-        return JSONObject(ledger.openRead().use { it.readBytes().toString(Charsets.UTF_8) })
-    }
-
-    private fun writeJson(atomic: AtomicFile, value: JSONObject) {
-        val output = atomic.startWrite()
-        try { output.write(value.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(output) }
-        catch (error: Exception) { atomic.failWrite(output); throw error }
-    }
-
-    private fun acquireRead(uri: Uri, token: String, flags: Int): Boolean = synchronized(grantLock) {
-        val before = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
-        val grants = readGrants()
-        var acquired = false
-        try {
-            if (!before && flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0 &&
-                flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0) {
-                acquired = runCatching {
-                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); true
-                }.getOrDefault(false)
-            }
-            if (acquired || grants.has(uri.toString())) {
-                val tokens = grants.optJSONArray(uri.toString()) ?: JSONArray()
-                tokens.put(token); grants.put(uri.toString(), tokens)
-                writeJson(grantLedger(), grants)
-            }
-            before || acquired
-        } catch (error: Exception) {
-            if (acquired) runCatching {
-                context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            throw error
-        }
-    }
-
-    private fun releaseRead(uri: Uri, token: String) = synchronized(grantLock) {
-        val grants = readGrants()
-        val tokens = grants.optJSONArray(uri.toString()) ?: return@synchronized
-        val retained = (0 until tokens.length()).map { tokens.getString(it) }.filter { it != token }
-        if (retained.size == tokens.length()) return@synchronized
-        if (retained.isEmpty()) {
-            // Only an exact single-file READ grant originally acquired by this ingress is owned here.
-            if (context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission })
-                context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            grants.remove(uri.toString())
-        } else grants.put(uri.toString(), JSONArray(retained))
-        writeJson(grantLedger(), grants)
-    }
 
     fun bind(root: File?, auth: String, generation: Long) {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -135,17 +149,17 @@ internal class MobileLocalFileReferences(context: Context, private val authentic
         val token = UUID.randomUUID().toString().replace("-", "")
         val file = metadata(current, token)
         // The sender may advertise WRITE. This entry deliberately takes READ for this file only.
-        val persisted = acquireRead(uri, token, flags)
+        val persisted = MobilePersistedFileReads.acquire(context, uri, token, flags)
         val source = Source(token, uri, conversation, name, mime, size?.takeIf { it >= 0 }, persisted, auth, generation)
         val value = JSONObject().put("version", 1).put("uri", uri.toString()).put("conversation", conversation)
             .put("filename", name).put("mime_type", mime).put("size_bytes", source.size ?: JSONObject.NULL)
             .put("persisted", persisted).put("auth", auth).put("generation", generation).put("phase", "draft")
         try {
             check(file.parentFile.isDirectory || file.parentFile.mkdirs()) { "mobile.attachments.reference_unavailable" }
-            writeJson(AtomicFile(file), value)
+            MobilePersistedFileReads.writeJson(AtomicFile(file), value)
             check(this.current(auth, generation) == current) { "mobile.attachments.scope_changed" }
         } catch (error: Exception) {
-            AtomicFile(file).delete(); runCatching { releaseRead(uri, token) }; throw error
+            AtomicFile(file).delete(); runCatching { MobilePersistedFileReads.release(context, uri, token) }; throw error
         }
         return source
     }
@@ -196,7 +210,7 @@ internal class MobileLocalFileReferences(context: Context, private val authentic
         if (!file.isFile || file.length() !in 1..16_384) return
         val value = JSONObject(AtomicFile(file).openRead().use { it.readBytes().toString(Charsets.UTF_8) })
         if (value.optString("phase") != "draft" || value.optString("auth") != auth || value.optLong("generation") != generation) return
-        releaseRead(Uri.parse(value.getString("uri")), token)
+        MobilePersistedFileReads.release(context, Uri.parse(value.getString("uri")), token)
         AtomicFile(file).delete()
     }
 
@@ -208,7 +222,7 @@ internal class MobileLocalFileReferences(context: Context, private val authentic
         }
         val file = metadata(current, source.token)
         val value = JSONObject(AtomicFile(file).openRead().use { it.readBytes().toString(Charsets.UTF_8) })
-        writeJson(AtomicFile(file), value.put("phase", "history"))
+        MobilePersistedFileReads.writeJson(AtomicFile(file), value.put("phase", "history"))
         handoffs[source.resourceRef] = Handoff(source, current)
     }
 

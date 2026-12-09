@@ -45,12 +45,15 @@ def authenticated_operation(method):
 
 
 class AuthenticatedContextProvider:
-    def __init__(self, identity, provider):
+    def __init__(self, identity, provider, *, omit=None):
         self.identity, self.provider = identity, provider
         self.provider_id = provider.provider_id
+        self._omit = omit
 
     def query(self, query):
         with self.identity.authenticated_operation():
+            if self._omit is not None and self._omit(query):
+                return []
             return self.provider.query(query)
 
     def health(self):

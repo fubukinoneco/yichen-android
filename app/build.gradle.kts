@@ -1,3 +1,6 @@
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -9,6 +12,8 @@ require(yichenAbi in setOf("arm64-v8a", "x86_64")) { "Unsupported Android build 
 val wheelAbi = yichenAbi.replace('-', '_')
 val yichenTestRunner = providers.gradleProperty("yichenTestRunner").orElse("harness").get()
 require(yichenTestRunner in setOf("harness", "ui", "live", "business", "registered", "components", "channels", "maintenance", "maintenance_registered")) { "Unsupported test runner" }
+val journalDistribution = rootProject.file(".cache/journal-sdocx/package")
+val journalNotices = journalDistribution.resolve("assets/third_party/journal_sdocx")
 
 android {
     namespace = "com.yichen.android"
@@ -18,8 +23,8 @@ android {
         applicationId = "com.yichen.android"
         minSdk = 34
         targetSdk = 35
-        versionCode = 86
-        versionName = "0.2.3"
+        versionCode = 87
+        versionName = "0.2.4"
         testInstrumentationRunner = when (yichenTestRunner) {
             "maintenance_registered" -> "com.yichen.android.MaintenanceRegisteredInstrumentation"
             "maintenance" -> "com.yichen.android.MaintenanceInstrumentation"
@@ -41,8 +46,35 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    packaging { jniLibs.useLegacyPackaging = true }
+    packaging {
+        jniLibs.useLegacyPackaging = true
+        // This verified PIE is executed from nativeLibraryDir, not loaded as a JNI library.
+        jniLibs.keepDebugSymbols += "**/libyichen_journal_sdocx.so"
+    }
+    sourceSets.getByName("main") {
+        jniLibs.srcDir(journalDistribution.resolve("jniLibs"))
+        assets.srcDir(journalDistribution.resolve("assets"))
+    }
     androidResources { noCompress += listOf("onnx", "fst", "py", "pyc", "wav") }
+}
+
+val verifyJournalSdocxDistribution = tasks.register("verifyJournalSdocxDistribution") {
+    doLast {
+        val stagingRequired = "Stage the GPL Samsung renderer and source: docs-public/journal-renderer.md"
+        require(listOf("LICENSE", "BUILD.md", "source.zip", "distribution.json").all {
+            journalNotices.resolve(it).isFile
+        } && journalDistribution.resolve("jniLibs/$yichenAbi/libyichen_journal_sdocx.so").isFile) { stagingRequired }
+        val receipt = JsonSlurper().parse(journalNotices.resolve("distribution.json")) as Map<*, *>
+        val sources = receipt["adapter_sources"] as? Map<*, *> ?: error(stagingRequired)
+        val adapter = rootProject.file("native/journal-sdocx")
+        val sourceNames = setOf("Cargo.toml") + adapter.resolve("src").walkTopDown().filter { it.isFile }
+            .map { it.relativeTo(adapter).invariantSeparatorsPath }.toSet()
+        require(sources.keys == sourceNames && sourceNames.all { name ->
+            val file = adapter.resolve(name)
+            file.isFile && MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+                .joinToString("") { "%02x".format(it) } == sources[name]
+        }) { "Samsung adapter inputs changed. $stagingRequired" }
+    }
 }
 
 // Signed runtime resources are read directly from the APK by isolated processes.
@@ -97,8 +129,8 @@ for (variant in listOf("debug", "release")) {
         assets.srcDir(files(layout.buildDirectory.dir("$generated/assets")).builtBy(isolatedAssets))
         jniLibs.srcDir(files(layout.buildDirectory.dir("$generated/jniLibs")).builtBy(isolatedNatives))
     }
-    tasks.matching { it.name == "merge${title}Assets" }.configureEach { dependsOn(isolatedAssets) }
-    tasks.matching { it.name == "merge${title}JniLibFolders" }.configureEach { dependsOn(isolatedNatives) }
+    tasks.matching { it.name == "merge${title}Assets" }.configureEach { dependsOn(isolatedAssets, verifyJournalSdocxDistribution) }
+    tasks.matching { it.name == "merge${title}JniLibFolders" }.configureEach { dependsOn(isolatedNatives, verifyJournalSdocxDistribution) }
     // AGP's lint source model resolves source directories without their builtBy metadata.
     tasks.matching { it.name in setOf("generate${title}LintVitalReportModel", "generate${title}LintReportModel",
         "lintVitalAnalyze$title", "lintAnalyze$title") }.configureEach {

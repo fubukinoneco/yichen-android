@@ -109,7 +109,7 @@ class MobileTaskExecutionService : Service() {
         val recovering = request?.signal != null
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle(getString(if (recovering) R.string.automatic_power_preparing else R.string.background_task_title))
+            .setContentTitle(getString(if (recovering) R.string.automatic_power_preparing else R.string.background_service_title))
             .apply {
                 if (recovering) setContentText(getString(R.string.automatic_power_preparing_detail))
                 else if (executionExpired) setContentText(getString(R.string.automatic_power_expired))

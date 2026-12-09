@@ -76,7 +76,7 @@ export function invokeHost(operation: string, payload: HostPayload = {}): Promis
       reject(Object.assign(new Error("component.host.outcome_unknown"), {
         code: "component.host.outcome_unknown", outcome_unknown: true, retryable: false,
       }));
-    }, operation.startsWith("file_") || operation === "presentation.pick_color" ? 300_000 : 60_000);
+    }, operation.startsWith("file_") || operation === "presentation.pick_color" || operation === "journal.sources.pick" ? 300_000 : 60_000);
     pending.set(id, { resolve, reject, timer });
     try { bridge.postMessage(message); }
     catch {

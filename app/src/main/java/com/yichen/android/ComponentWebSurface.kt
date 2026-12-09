@@ -50,6 +50,7 @@ internal class ComponentWebSurface(
     private val applicationContext = context.applicationContext
     private val pageOrigin = authoredPage?.origin ?: ORIGIN
     private val pending = mutableSetOf<String>()
+    private val journalImages = JournalImageTickets()
     private var activity: Activity? = null
     private var closed = false
     private var destroyed = false
@@ -128,6 +129,8 @@ internal class ComponentWebSurface(
                 if (authoredPage != null) {
                     if (currentScope() != authoredPage.scopeKey || request.method != "GET" ||
                         !isLocal(uri) || uri.query != null || uri.fragment != null) return denied()
+                    if (authoredPage.journalReader && !request.isForMainFrame && uri.encodedPath.orEmpty().startsWith("/journal-image/"))
+                        return journalImages.take(uri.encodedPath.orEmpty()) ?: denied()
                     if (uri.encodedPath == "/host/bridge.js") return runCatching {
                         WebResourceResponse("text/javascript", "UTF-8", 200, "OK",
                             mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"),
@@ -246,6 +249,7 @@ internal class ComponentWebSurface(
     }
 
     fun detach() {
+        journalImages.clear()
         cancelBack()
         colorDialog?.dismiss(); colorDialog = null
         sidebarHeightListener = null
@@ -256,6 +260,12 @@ internal class ComponentWebSurface(
         if (!closed) view.onPause()
     }
 
+    fun publishJournalImage(bytes: ByteArray, mime: String): String? {
+        if (authoredPage?.journalReader != true || currentScope() != authoredPage.scopeKey ||
+            closed || !appForeground || activity?.isFinishing != false || !view.isShown || !view.isAttachedToWindow) return null
+        return journalImages.put(bytes, mime)
+    }
+
     fun setDisplayPercent(value: Int) {
         require(value in DISPLAY_LEVELS)
         percent = value
@@ -264,7 +274,7 @@ internal class ComponentWebSurface(
     }
 
     fun handleBack(onResult: (Boolean) -> Unit): Boolean {
-        if (closed || module != "planning" || mode != "page") return false
+        if (closed || (module != "planning" && authoredPage?.journalReader != true) || mode != "page") return false
         if (backRequest != null) return true
         val request = BackRequest(epoch, currentScope(), activity, onResult)
         backRequest = request
@@ -338,6 +348,14 @@ internal class ComponentWebSurface(
             if (operation.startsWith("journal.") && (authoredPage.componentId != "user.journal" ||
                 !appForeground || activity?.isFinishing != false || !view.isAttachedToWindow || !view.isShown)) {
                 reply(null, "component.page.journal_foreground_required"); return
+            }
+            if (operation == "journal.reader.fullscreen" && authoredPage.journalReader) {
+                if (payload.keys().asSequence().toSet() != setOf("active") || payload.opt("active") !is Boolean) {
+                    reply(null, "component.invalid_payload"); return
+                }
+                val host = activity as? MainActivity
+                if (host?.journalVisible() != true) { reply(null, "component.scope_changed"); return }
+                host.expandJournalReader(payload.getBoolean("active")); reply(JSONObject(), null); return
             }
             invoke(operation, payload, reply)
             return
@@ -447,6 +465,7 @@ internal class ComponentWebSurface(
     }
 
     fun setForeground(value: Boolean) {
+        if (!value) journalImages.clear()
         if (!value) cancelBack()
         appForeground = value
         syncPlanningPresentation()
@@ -494,7 +513,10 @@ internal class ComponentWebSurface(
             view.evaluateJavascript("window.yichenComponent?.createPlanningItem?.()", null)
     }
 
-    fun visibilityChanged() { syncPlanningPresentation(); syncPlanningWeather(); syncComponentPresentation() }
+    fun visibilityChanged() {
+        if (!view.isShown) journalImages.clear()
+        syncPlanningPresentation(); syncPlanningWeather(); syncComponentPresentation()
+    }
 
     fun openInspirationStage(stage: String) {
         require(authoredPage == null && module == "inspiration" && mode == "page" && stage in setOf("setup", "results", "combine"))
@@ -536,6 +558,7 @@ internal class ComponentWebSurface(
     }
 
     fun dispose() {
+        journalImages.clear()
         if (destroyed) return
         cancelBack()
         colorDialog?.dismiss(); colorDialog = null
@@ -591,6 +614,7 @@ internal class ComponentPageSource private constructor(
     val entry: String,
     val apis: Set<String>,
     val origin: String,
+    val journalReader: Boolean,
     private val files: Map<String, ByteArray>,
 ) {
     fun resource(encodedPath: String): WebResourceResponse? {
@@ -607,7 +631,8 @@ internal class ComponentPageSource private constructor(
         return WebResourceResponse(mime, "UTF-8", 200, "OK", mapOf(
             "Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff",
             "Content-Security-Policy" to "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-                "connect-src 'none'; img-src 'none'; font-src 'none'; worker-src 'none'; frame-src 'none'; " +
+                "connect-src 'none'; img-src " + (if (journalReader) "'self'" else "'none'") +
+                "; font-src 'none'; worker-src 'none'; frame-src 'none'; " +
                 "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ), ByteArrayInputStream(bytes))
     }
@@ -618,11 +643,15 @@ internal class ComponentPageSource private constructor(
         private val APIS = setOf("workbench.task.submit", "workbench.task.get", "workbench.task.cancel",
             "workbench.terminal_report.pull", "workbench.terminal_report.ack")
         private val JOURNAL_APIS = setOf("journal.storage.status", "journal.storage.choose", "journal.entries.list",
-            "journal.entries.open", "journal.entries.save", "journal.entries.delete", "journal.entries.recover")
+            "journal.entries.open", "journal.entries.save", "journal.entries.delete", "journal.entries.recover",
+            "journal.entries.read_page", "journal.sources.pick", "journal.sources.discard", "journal.sources.order",
+            "journal.sources.image", "journal.entries.organize", "journal.reader.fullscreen")
 
         fun fromJson(value: JSONObject, scopeKey: String): ComponentPageSource {
             require(scopeKey.isNotBlank())
-            require(value.keys().asSequence().toSet() == setOf("component_id", "publication_ref", "manifest", "files"))
+            val requiredKeys = setOf("component_id", "publication_ref", "manifest", "files")
+            require(value.keys().asSequence().toSet() in setOf(requiredKeys, requiredKeys + "journal_reader"))
+            val journalReader = value.opt("journal_reader") == true && value.optString("component_id") == "user.journal"
             val id = value.getString("component_id")
             val publication = value.getString("publication_ref")
             require(ID.matches(id) && Regex("page:[0-9a-f]{64}").matches(publication))
@@ -659,7 +688,7 @@ internal class ComponentPageSource private constructor(
             val key = "$scopeKey\u0000$id\u0000$publication".toByteArray(Charsets.UTF_8)
             val digest = MessageDigest.getInstance("SHA-256").digest(key).joinToString("") { "%02x".format(it) }
             val origin = "https://page-${digest.take(32)}.${digest.drop(32)}.components.yichen.invalid"
-            return ComponentPageSource(id, scopeKey, publication, entry, apis.toSet(), origin, files)
+            return ComponentPageSource(id, scopeKey, publication, entry, apis.toSet(), origin, journalReader, files)
         }
     }
 }

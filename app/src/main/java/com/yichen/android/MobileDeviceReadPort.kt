@@ -91,6 +91,18 @@ class MobileDeviceReadPort internal constructor(context: Context,
     fun journalCallJson(session: String, generation: Long, operation: String, arguments: String): String =
         workspaceStorage.callJson(session, generation, operation, arguments)
 
+    internal fun prepareJournalImport(session: String, generation: Long, bindingId: String, uris: List<android.net.Uri>,
+        flags: Int, samsungOrder: String, reply: (String) -> Unit) =
+        workspaceStorage.prepareJournalImport(session, generation, bindingId, uris, flags, samsungOrder, reply)
+
+    internal fun readJournalPage(session: String, generation: Long, bindingId: String, id: String, revision: String,
+        pageId: String, region: JournalPageRenderer.Region? = null, maxEdge: Int = 1536, copy: String? = null): JournalPageRead =
+        workspaceStorage.readJournalPage(session, generation, bindingId, id, revision, pageId, region, maxEdge, copy)
+
+    internal fun readJournalImportPage(session: String, generation: Long, bindingId: String, importToken: String,
+        pageId: String, region: JournalPageRenderer.Region? = null, maxEdge: Int = 1536): JournalPageRead =
+        workspaceStorage.readJournalImportPage(session, generation, bindingId, importToken, pageId, region, maxEdge)
+
     /** Fixed meme-library storage only; not an arbitrary file or device-tool capability. */
     fun memeCallJson(session: String, generation: Long, operation: String, arguments: String): String =
         workspaceStorage.memeCallJson(session, generation, operation, arguments)
@@ -105,6 +117,46 @@ class MobileDeviceReadPort internal constructor(context: Context,
     fun documentCallJson(session: String, generation: Long, operation: String, arguments: String,
         cancellation: CancellationSignal? = null): String =
         workspaceStorage.documentCallJson(session, generation, operation, arguments, cancellation)
+
+    internal fun prepareJournalOrganize(session: String, generation: Long, bindingId: String, id: String,
+        revision: String, pageIds: List<String>): String =
+        workspaceStorage.prepareJournalOrganize(session, generation, bindingId, id, revision, pageIds)
+
+    fun bindJournalOrganize(session: String, generation: Long, sourceRef: String, conversation: String, run: String): Boolean =
+        workspaceStorage.bindJournalOrganize(session, generation, sourceRef, conversation, run)
+
+    fun journalOrganizeManifest(session: String, generation: Long, sourceRef: String, run: String): String =
+        workspaceStorage.journalOrganizeManifest(session, generation, sourceRef, run)
+
+    fun journalOrganizeStillCurrent(session: String, generation: Long, sourceRef: String, run: String, pageId: String?): Boolean =
+        workspaceStorage.journalOrganizeStillCurrent(session, generation, sourceRef, run, pageId)
+
+    @JvmOverloads
+    fun releaseJournalOrganize(session: String, generation: Long, sourceRef: String, run: String? = null) {
+        workspaceStorage.releaseJournalOrganize(session, generation, sourceRef, run)
+    }
+
+    fun readJournalOrganizePageJson(session: String, generation: Long, sourceRef: String, run: String, pageId: String,
+        regionJson: String, maxEdge: Int): String = try {
+        val region = if (regionJson.isEmpty()) null else JSONObject(regionJson).let {
+            JournalPageRenderer.Region(it.getDouble("left"), it.getDouble("top"), it.getDouble("right"), it.getDouble("bottom"))
+        }
+        val result = workspaceStorage.readJournalRunPage(session, generation, sourceRef, run, pageId, region, maxEdge)
+        val reply = JSONObject().put("ok", true).put("data", result.data)
+        result.image?.let { image ->
+            reply.put("image", JSONObject().put("width", image.width).put("height", image.height).put("mime", image.mime)
+                .put("base64", android.util.Base64.encodeToString(image.bytes, android.util.Base64.NO_WRAP)))
+        }
+        reply.toString()
+    } catch (error: JournalDocumentFailure) {
+        JSONObject().put("ok", false).put("error_code", error.code).toString()
+    } catch (_: Exception) {
+        JSONObject().put("ok", false).put("error_code", "journal.page_unavailable").toString()
+    }
+
+    fun publishJournalOrganizedDocument(session: String, generation: Long, sourceRef: String, run: String,
+        name: String, mime: String, base64Payload: String): String =
+        workspaceStorage.publishJournalOrganizedDocument(session, generation, sourceRef, run, name, mime, base64Payload)
 
     @JvmOverloads
     fun openWorkspaceDocument(session: String, generation: Long, bindingId: String, path: String,

@@ -5,9 +5,17 @@
   <div class="folder-tools"><p id="folder-state" class="cache-note">正在检查 AI 文件夹…</p><button id="choose-folder" class="icon" title="选择或补权 AI 文件夹" aria-label="选择或补权 AI 文件夹">{{FolderOpen}}</button><button id="refresh" class="icon" title="刷新文件夹" aria-label="刷新文件夹">{{RefreshCw}}</button></div>
   <p id="feedback" role="status" aria-live="polite" hidden></p>
   <section id="library" aria-label="历史日志">
-    <div class="toolbar"><h1>记录 <span id="count"></span></h1><button id="create" class="primary" disabled>{{Plus}}<span>新日志</span></button></div>
+    <div class="toolbar"><h1>日志目录 <span id="count"></span></h1><button id="import" class="icon" aria-label="导入原件" title="导入原件">{{FileInput}}</button><button id="create" class="primary" disabled>{{Plus}}<span>新日志</span></button></div>
+    <div class="find"><label for="search">{{Search}}</label><input id="search" type="search" placeholder="搜索当前目录" aria-label="按名称或日期筛选已加载的日志"></div>
     <p id="empty" class="empty">正在读取日志目录…</p><p id="other-files" class="cache-note" hidden></p><div id="entries"></div><button id="more" class="more" hidden>加载更多</button>
   </section>
+  <section id="reader" aria-label="阅读日志" hidden>
+    <div class="toolbar"><button id="read-back" class="icon" title="返回目录" aria-label="返回目录">{{ArrowLeft}}</button><div class="reader-heading"><small id="read-meta"></small><h1 id="read-title"></h1></div><button id="edit-book" class="icon" title="编辑日志" aria-label="编辑日志">{{Pencil}}</button></div>
+    <div id="read-stage" aria-live="polite"></div>
+    <details id="draft-options"><summary>整理设置</summary><label for="draft-format">新稿格式</label><select id="draft-format"><option value="docx">Word 文档 (.docx)</option><option value="ycnote">易辰笔记 (.ycnote)</option></select></details>
+    <div class="read-bar"><button id="read-prev" class="icon" title="上一页" aria-label="上一页">{{ChevronLeft}}</button><select id="read-page" aria-label="跳到指定页"></select><button id="read-next" class="icon" title="下一页" aria-label="下一页">{{ChevronRight}}</button><button id="expand" class="icon" title="全屏阅读" aria-label="全屏阅读">{{Maximize}}</button><button id="organize" class="primary">{{Sparkles}}<span>AI 整理</span></button></div>
+  </section>
+  <section id="importer" aria-label="编订日志" hidden><div class="toolbar"><button id="import-back" class="icon" title="取消编订" aria-label="取消编订">{{ArrowLeft}}</button><h1>编订日志</h1></div><label for="import-title">日志名称</label><input id="import-title" maxlength="120"><div id="layer" hidden><label for="order">三星笔迹层序</label><select id="order"><option value="ink-top">原貌优先 · 墨迹置顶（默认）</option><option value="source">原始图层顺序</option></select></div><p id="import-note"></p><div id="picked"></div><div class="read-bar"><button id="import-commit" class="primary">{{BookCheck}}<span>保存日志</span></button></div></section>
   <section id="editor" aria-label="编辑日志" hidden><form id="entry-form">
     <div class="toolbar editor-tools">
       <button id="back" type="button" class="icon" aria-label="返回记录" title="返回记录">{{ArrowLeft}}</button><span id="edit-state">新日志</span>
@@ -16,11 +24,14 @@
     </div>
     <label for="date">日期</label><input id="date" type="date" required>
     <label for="title">标题 <span class="optional">可不填</span></label><input id="title" type="text" maxlength="120" autocomplete="off">
-    <label for="body">正文</label><textarea id="body" rows="14" maxlength="20000" required></textarea>
+    <div id="editing-pages" class="read-bar"><select id="edit-page" aria-label="选择编辑页"><option>第 1 页</option></select><button id="add-page" class="icon" type="button" aria-label="添加文本页" title="添加文本页">{{FilePlus2}}</button><button id="move-left" class="icon" type="button" aria-label="前移此页" title="前移此页">{{ArrowLeft}}</button><button id="move-right" class="icon" type="button" aria-label="后移此页" title="后移此页">{{ArrowRight}}</button><button id="drop-page" class="icon" type="button" aria-label="移除此页" title="移除此页">{{Minus}}</button></div>
+    <label id="body-label" for="body">正文</label><textarea id="body" rows="14" maxlength="20000"></textarea>
     <p class="editor-meta"><span id="length">0 / 20000</span><span id="saved-at"></span></p>
     <button id="inspect" type="button" hidden>检查保存与恢复状态</button>
+    <div class="read-bar"><button id="current-read" type="button" hidden>阅读当前文件</button><button id="recovery-read" type="button" hidden>阅读恢复副本</button></div>
     <section id="recovery" aria-label="处理上次保存" hidden><h2>上次保存未完成或未确认</h2><p id="recovery-note"></p><label for="current-preview">当前文件</label><textarea id="current-preview" rows="5" readonly></textarea><label for="recovery-preview">恢复副本</label><textarea id="recovery-preview" rows="5" readonly></textarea><div class="recovery-actions"><button id="keep-current" type="button">保留当前稿</button><button id="restore-backup" type="button">恢复旧稿</button><button id="use-pending" type="button">采用此草稿</button><button id="discard-pending" type="button" class="danger">删除未完成草稿</button></div></section>
   </form></section>
 </main>
+<dialog id="full" aria-label="全屏阅读"><header><strong id="full-title"></strong><button id="collapse" class="icon" title="退出全屏" aria-label="退出全屏">{{Minimize}}</button></header><div id="zoom-stage" tabindex="0"></div><footer><button id="full-prev" class="icon" aria-label="上一页" title="上一页">{{ChevronLeft}}</button><output id="full-page"></output><button id="full-next" class="icon" aria-label="下一页" title="下一页">{{ChevronRight}}</button><span class="spacer"></span><button id="smaller" class="icon" title="缩小" aria-label="缩小">{{Minus}}</button><button id="fit" class="icon" title="适合页面" aria-label="适合页面">{{Scan}}</button><button id="larger" class="icon" title="放大" aria-label="放大">{{Plus}}</button></footer></dialog>
 <dialog id="decision" aria-labelledby="decision-title"><h2 id="decision-title"></h2><p id="decision-text"></p><div class="dialog-actions"><button id="cancel-decision">取消</button><button id="confirm-decision" class="primary"></button></div></dialog>
 </body></html>

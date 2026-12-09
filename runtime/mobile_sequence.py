@@ -122,8 +122,9 @@ def _interface_cards(bindings):
 
 def bundled_executable_protocols():
     from mobile_data_chart import data_chart_protocol
+    from mobile_journal_skill import note_organizing_protocol
     from mobile_multimedia import multimedia_protocol
-    return (data_chart_protocol(), multimedia_protocol())
+    return (data_chart_protocol(), multimedia_protocol(), note_organizing_protocol())
 
 
 def historical_executable_protocols():

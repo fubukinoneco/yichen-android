@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.AtomicFile
 import android.util.Base64
@@ -79,6 +80,17 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
     @Volatile private var bindingReady = false
     private var prepared: Pair<Scope, String>? = null
     private val documentCancellation = ThreadLocal<CancellationSignal?>()
+    private val journalSources = MobileJournalSources(this.context)
+    private val journalRunLock = Any()
+    private val journalRuns = LinkedHashMap<String, JournalRun>()
+
+    private class JournalRun(val scope: Scope, val bindingId: String, val id: String, val revision: String,
+        val pageIds: Set<String>, var expires: Long) {
+        var conversation: String? = null
+        var run: String? = null
+        var exportUnconfirmed: JournalExportFailure? = null
+        val exports = LinkedHashMap<String, Pair<String, JSONObject>>()
+    }
 
     fun bind(access: DeviceAccess) { this.access = WeakReference(access); access.bindWorkspaceStorage(this) }
     fun unbind(access: DeviceAccess) {
@@ -93,6 +105,7 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         if (canonical != null) require(canonical.toPath().startsWith(context.filesDir.canonicalFile.toPath()))
         if (prior?.root == canonical && prior?.session == session && prior?.generation == generation) return
         epoch += 1
+        synchronized(journalRunLock) { journalRuns.clear() }
         currentBinding = null; bindingReady = false
         scope = if (canonical != null && session.isNotBlank() && generation > 0 && authenticated() && identitySession() == session)
             Scope(canonical, session, generation, epoch) else null
@@ -102,9 +115,14 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
     fun invalidate() {
         epoch += 1
         scope = scope?.copy(epoch = epoch)
+        synchronized(journalRunLock) { journalRuns.clear() }
     }
 
-    fun close() { closed = true; scope = null; currentBinding = null; bindingReady = false; access = WeakReference(null); worker.shutdown() }
+    fun close() {
+        closed = true; scope = null; currentBinding = null; bindingReady = false; access = WeakReference(null)
+        synchronized(journalRunLock) { journalRuns.clear() }
+        worker.shutdown()
+    }
 
     fun workFolderGranted(): Boolean? {
         if (!bindingReady || scope == null) return null
@@ -241,6 +259,7 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
 
     fun callJson(session: String, generation: Long, operation: String, arguments: String): String {
         val expected = scope
+        val writing = operation in setOf("journal.entries.save", "journal.entries.delete", "journal.entries.recover")
         if (expected == null || expected.session != session || expected.generation != generation ||
             !foreground() || Looper.myLooper() == Looper.getMainLooper()) return failure("scope_changed")
         return try {
@@ -248,17 +267,21 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
                 var completed = false
                 try {
                     check(expected)
-                    val request = JSONObject(arguments)
+                    if (arguments.length > MobileJournalDocuments.MAX_BYTES * 3 ||
+                        arguments.toByteArray(Charsets.UTF_8).size > MobileJournalDocuments.MAX_BYTES * 3)
+                        throw JournalDocumentFailure("arguments_invalid")
+                    val request = try { JSONObject(arguments) }
+                    catch (_: org.json.JSONException) { throw JournalDocumentFailure("arguments_invalid") }
+                    catch (_: StackOverflowError) { throw JournalDocumentFailure("arguments_invalid") }
                     val result = call(expected, operation, request)
                     completed = true
                     check(expected)
                     JSONObject().put("ok", true).put("data", result).toString()
-                } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain || completed &&
-                    operation in setOf("journal.entries.save", "journal.entries.delete", "journal.entries.recover")) }
-                catch (_: Exception) { failure("operation_unconfirmed", operation in setOf("journal.entries.save", "journal.entries.delete", "journal.entries.recover")) }
+                } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain || completed && writing) }
+                catch (_: Exception) { failure("operation_unconfirmed", writing) }
             }.get()
         } catch (_: java.util.concurrent.RejectedExecutionException) { failure("busy") }
-        catch (_: Exception) { failure("operation_unconfirmed", true) }
+        catch (_: Exception) { failure("operation_unconfirmed", writing) }
     }
 
     private enum class ImageLibrary(val prefix: String, val errorPrefix: String, val namespace: String, val folders: List<String>) {
@@ -674,6 +697,266 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
     private fun failure(code: String, uncertain: Boolean = false) = JSONObject().put("ok", false)
         .put("error_code", "mobile.journal.$code").put("outcome_unknown", uncertain).toString()
 
+    private fun journalScope(session: String, generation: Long): Scope {
+        val expected = scope ?: throw JournalDocumentFailure("scope_changed")
+        if (expected.session != session || expected.generation != generation) throw JournalDocumentFailure("scope_changed")
+        check(expected)
+        return expected
+    }
+
+    private fun <T> journalIo(expected: Scope, task: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) throw JournalDocumentFailure("io_thread_required")
+        return try {
+            worker.submit<T> { check(expected); task().also { check(expected) } }.get()
+        } catch (_: java.util.concurrent.RejectedExecutionException) { throw JournalDocumentFailure("busy") }
+        catch (error: java.util.concurrent.ExecutionException) {
+            val cause = error.cause
+            if (cause is JournalDocumentFailure) throw cause
+            if (cause is JournalExportFailure) throw cause
+            throw JournalDocumentFailure("operation_unconfirmed")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw JournalDocumentFailure("operation_unconfirmed", true)
+        }
+    }
+
+    private fun journalOwner(expected: Scope, value: Binding, fence: () -> Unit = {}) =
+        MobileJournalSources.Owner(expected.root, value.id, expected.epoch) {
+            check(expected)
+            MobileSafDocuments.requireTree(context, value.tree)
+            fence()
+        }
+
+    private fun journalStore(expected: Scope, value: Binding): MobileJournalDocuments {
+        val folder = directory(expected, value, listOf("beichendata", "日志"), create = false)
+            ?: throw JournalDocumentFailure("entry_not_found")
+        return MobileJournalDocuments(SafJournalProvider(expected, value, folder))
+    }
+
+    private fun okJournal(data: JSONObject): String = JSONObject().put("ok", true).put("data", data).toString()
+
+    /** The Activity owns the single-use foreground picker; only its returned URI grants come here. */
+    fun prepareJournalImport(session: String, generation: Long, bindingId: String, uris: List<Uri>,
+        flags: Int, samsungOrder: String, reply: (String) -> Unit) {
+        val expected = try { journalScope(session, generation) }
+        catch (failure: JournalDocumentFailure) { reply(this.failure(failure.code)); return }
+        val checkedUris = uris.toList()
+        if (!enqueue {
+            val result = try {
+                val owner = journalOwner(expected, documentBinding(expected, bindingId))
+                okJournal(journalSources.prepare(owner, checkedUris, flags, samsungOrder).projection())
+            } catch (error: JournalDocumentFailure) { failure(error.code) }
+            catch (_: Exception) { failure("source_unavailable") }
+            main.post {
+                reply(if (runCatching { check(expected) }.isSuccess) result else failure("scope_changed"))
+            }
+        }) reply(failure("busy"))
+    }
+
+    private fun journalPage(book: MobileJournalDocuments.Book, pageId: String): Pair<Int, MobileJournalDocuments.Page> {
+        val index = book.pages.indexOfFirst { it.id == pageId }
+        if (index == -1) throw JournalDocumentFailure("page_not_found")
+        return index + 1 to book.pages[index]
+    }
+
+    fun readJournalPage(session: String, generation: Long, bindingId: String, id: String, revision: String,
+        pageId: String, region: JournalPageRenderer.Region? = null, maxEdge: Int = 1536, copy: String? = null): JournalPageRead {
+        val expected = journalScope(session, generation)
+        if (!foreground()) throw JournalDocumentFailure("scope_changed")
+        return journalIo(expected) {
+            val value = documentBinding(expected, bindingId)
+            val owner = journalOwner(expected, value) { if (!foreground()) throw JournalDocumentFailure("scope_changed") }
+            val store = journalStore(expected, value)
+            val book = store.readBook(id, revision, copy)
+            val (number, page) = journalPage(book, pageId)
+            journalSources.read(owner, book, page, number, region, maxEdge).also {
+                store.readBook(id, revision, copy)
+                owner.check()
+            }
+        }
+    }
+
+    fun readJournalImportPage(session: String, generation: Long, bindingId: String, importToken: String,
+        pageId: String, region: JournalPageRenderer.Region? = null, maxEdge: Int = 1536): JournalPageRead {
+        val expected = journalScope(session, generation)
+        if (!foreground()) throw JournalDocumentFailure("scope_changed")
+        return journalIo(expected) {
+            val owner = journalOwner(expected, documentBinding(expected, bindingId)) {
+                if (!foreground()) throw JournalDocumentFailure("scope_changed")
+            }
+            journalSources.readPrepared(owner, importToken, pageId, region, maxEdge).also { owner.check() }
+        }
+    }
+
+    private fun organizeData(ref: String, run: JournalRun, book: MobileJournalDocuments.Book): JSONObject =
+        JSONObject().put("source_ref", ref).put("id", book.id).put("revision", run.revision).put("kind", book.kind)
+            .put("title", book.title.ifBlank { "无标题日志" }).put("date", book.date)
+            .put("pages", JSONArray(book.pages.mapIndexedNotNull { index, page ->
+                if (page.id in run.pageIds) page.summary(index + 1) else null
+            }))
+
+    fun prepareJournalOrganize(session: String, generation: Long, bindingId: String, id: String, revision: String,
+        pageIds: List<String>): String = try {
+        val expected = journalScope(session, generation)
+        if (!foreground() || pageIds.size !in 1..MobileJournalDocuments.MAX_PAGES || pageIds.distinct().size != pageIds.size)
+            throw JournalDocumentFailure("arguments_invalid")
+        journalIo(expected) {
+            if (!foreground()) throw JournalDocumentFailure("scope_changed")
+            val value = documentBinding(expected, bindingId)
+            val book = journalStore(expected, value).readBook(id, revision)
+            val selected = pageIds.toSet()
+            if (!book.pages.map { it.id }.containsAll(selected)) throw JournalDocumentFailure("page_not_found")
+            val ref = "journal-" + MobileJournalSources.token()
+            val now = SystemClock.elapsedRealtime()
+            val context = JournalRun(expected, bindingId, id, revision, selected, now + 5 * 60 * 1000L)
+            synchronized(journalRunLock) {
+                check(expected)
+                journalRuns.entries.removeAll { it.value.expires <= now }
+                if (journalRuns.size >= 16) throw JournalDocumentFailure("busy")
+                journalRuns[ref] = context
+            }
+            okJournal(organizeData(ref, context, book))
+        }
+    } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain) }
+    catch (_: Exception) { failure("operation_unconfirmed") }
+
+    fun bindJournalOrganize(session: String, generation: Long, sourceRef: String, conversation: String, run: String): Boolean =
+        synchronized(journalRunLock) {
+            val expected = runCatching { journalScope(session, generation) }.getOrNull() ?: return@synchronized false
+            val value = journalRuns[sourceRef] ?: return@synchronized false
+            val now = SystemClock.elapsedRealtime()
+            if (value.scope != expected || value.expires <= now || conversation.isBlank() || conversation.length > 128 ||
+                run.isBlank() || run.length > 256) return@synchronized false
+            if (value.run != null) return@synchronized value.run == run && value.conversation == conversation
+            value.conversation = conversation
+            value.run = run
+            value.expires = now + 30 * 60 * 1000L
+            true
+        }
+
+    fun releaseJournalOrganize(session: String, generation: Long, sourceRef: String, run: String?) {
+        synchronized(journalRunLock) {
+            val value = journalRuns[sourceRef] ?: return
+            if (value.scope.session == session && value.scope.generation == generation && value.run == run)
+                journalRuns.remove(sourceRef)
+        }
+    }
+
+    private fun journalGrant(expected: Scope, sourceRef: String, run: String): JournalRun = synchronized(journalRunLock) {
+        check(expected)
+        val value = journalRuns[sourceRef]
+        if (value == null || value.scope != expected || value.run != run || value.expires <= SystemClock.elapsedRealtime())
+            throw JournalDocumentFailure("run_binding_invalid")
+        value
+    }
+
+    private fun journalRunBook(expected: Scope, sourceRef: String, run: String,
+        action: (JournalRun, Binding, MobileJournalDocuments, MobileJournalDocuments.Book, () -> Unit) -> JSONObject): JSONObject {
+        val grant = journalGrant(expected, sourceRef, run)
+        val fence: () -> Unit = { journalGrant(expected, sourceRef, run); Unit }
+        val value = documentBinding(expected, grant.bindingId)
+        val store = journalStore(expected, value)
+        val book = store.readBook(grant.id, grant.revision)
+        fence()
+        return action(grant, value, store, book, fence)
+    }
+
+    fun journalOrganizeManifest(session: String, generation: Long, sourceRef: String, run: String): String = try {
+        val expected = journalScope(session, generation)
+        journalIo(expected) {
+            okJournal(journalRunBook(expected, sourceRef, run) { grant, _, _, book, fence ->
+                organizeData(sourceRef, grant, book).also { fence() }
+            })
+        }
+    } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain) }
+
+    fun readJournalRunPage(session: String, generation: Long, sourceRef: String, run: String, pageId: String,
+        region: JournalPageRenderer.Region?, maxEdge: Int): JournalPageRead {
+        val expected = journalScope(session, generation)
+        return journalIo(expected) {
+            val grant = journalGrant(expected, sourceRef, run)
+            if (pageId !in grant.pageIds) throw JournalDocumentFailure("page_not_authorized")
+            val value = documentBinding(expected, grant.bindingId)
+            val owner = journalOwner(expected, value) { journalGrant(expected, sourceRef, run) }
+            val store = journalStore(expected, value)
+            val book = store.readBook(grant.id, grant.revision)
+            val (number, page) = journalPage(book, pageId)
+            journalSources.read(owner, book, page, number, region, maxEdge).also {
+                store.readBook(grant.id, grant.revision)
+                owner.check()
+            }
+        }
+    }
+
+    fun journalOrganizeStillCurrent(session: String, generation: Long, sourceRef: String, run: String, pageId: String?): Boolean =
+        runCatching {
+            val expected = journalScope(session, generation)
+            journalIo(expected) {
+                journalRunBook(expected, sourceRef, run) { grant, value, store, book, fence ->
+                    if (pageId != null) {
+                        if (pageId !in grant.pageIds) throw JournalDocumentFailure("page_not_authorized")
+                        journalSources.verify(journalOwner(expected, value, fence), book, listOf(journalPage(book, pageId).second))
+                        store.readBook(grant.id, grant.revision)
+                    }
+                    fence()
+                    JSONObject()
+                }
+                true
+            }
+        }.getOrDefault(false)
+
+    fun publishJournalOrganizedDocument(session: String, generation: Long, sourceRef: String, run: String, name: String,
+        mime: String, base64Payload: String): String {
+        var published = false
+        return try {
+        val expected = journalScope(session, generation)
+        journalIo(expected) {
+            okJournal(journalRunBook(expected, sourceRef, run) { grant, value, store, book, fence ->
+                grant.exportUnconfirmed?.let { throw it }
+                val file = MobileJournalExports.validate(name, mime, base64Payload)
+                val digest = MobileJournalDocuments.digest(file.bytes)
+                grant.exports[name]?.let { (before, result) ->
+                    if (before != digest) throw JournalDocumentFailure("export_name_conflict")
+                    return@journalRunBook result
+                }
+                if (grant.exports.size >= 2) throw JournalDocumentFailure("export_limit")
+                val owner = journalOwner(expected, value, fence)
+                journalSources.verify(owner, book, book.pages.filter { it.id in grant.pageIds })
+                store.readBook(grant.id, grant.revision)
+                owner.check()
+                MobileSafDocuments.requireTree(context, value.tree, write = true)
+                val parent = documentFolder(expected, value, emptyList()) ?: throw JournalDocumentFailure("directory_unavailable")
+                val provider = SafJournalProvider(expected, value, parent, MobileJournalExports.MAX_BYTES,
+                    operationCheck = fence) { mime }
+                try {
+                    val result = MobileJournalExports.publish(provider, file)
+                    published = true
+                    try {
+                        store.readBook(grant.id, grant.revision)
+                        owner.check()
+                    } catch (error: JournalDocumentFailure) {
+                        throw JournalExportFailure(error.code, true, target = result.getString("filename"))
+                    }
+                    grant.exports[name] = digest to result
+                    result
+                } catch (error: JournalExportFailure) {
+                    if (error.uncertain) grant.exportUnconfirmed = error
+                    throw error
+                }
+            })
+        }
+    } catch (error: JournalExportFailure) {
+        JSONObject(failure(error.code, error.uncertain)).also {
+            if (error.uncertain && runCatching { journalScope(session, generation) }.isSuccess)
+                it.put("recovery_presence", "inspect_before_recovery")
+                .put("recovery_paths", JSONArray(listOfNotNull(error.pending, error.target).map { filename ->
+                    "beichendata/documents/$filename"
+                }))
+        }.toString()
+    } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain || published) }
+    catch (_: Exception) { failure("operation_unconfirmed", published) }
+    }
+
     private fun call(expected: Scope, operation: String, request: JSONObject): JSONObject {
         fun keys(required: Set<String>, optional: Set<String> = emptySet()) {
             val actual = request.keys().asSequence().toSet()
@@ -698,6 +981,16 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         }
         val value = binding(expected) ?: throw JournalDocumentFailure("authorization_required")
         if (string("binding_id") != value.id) throw JournalDocumentFailure("binding_changed")
+        val owner = journalOwner(expected, value)
+        if (operation == "journal.sources.order") {
+            keys(setOf("binding_id", "import_token", "samsung_order"))
+            return journalSources.order(owner, string("import_token"), string("samsung_order")).projection()
+        }
+        if (operation == "journal.sources.discard") {
+            keys(setOf("binding_id", "import_token"))
+            journalSources.discard(owner, string("import_token"))
+            return JSONObject().put("state", "discarded")
+        }
         val writing = operation in setOf("journal.entries.save", "journal.entries.delete", "journal.entries.recover")
         val folder = directory(expected, value, listOf("beichendata", "日志"), create = writing)
         if (folder == null && operation == "journal.entries.list") {
@@ -716,20 +1009,109 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
                 journal.list(offset)
             }
             "journal.entries.open" -> { keys(setOf("binding_id", "id")); journal.open(string("id")) }
+            "journal.entries.read_page" -> {
+                keys(setOf("binding_id", "id", "revision", "page_id"), setOf("copy"))
+                val book = journal.readBook(string("id"), string("revision"),
+                    if (request.has("copy")) string("copy") else null)
+                val (number, page) = journalPage(book, string("page_id"))
+                if (page.body == null) throw JournalDocumentFailure("page_requires_image")
+                journalSources.read(owner, book, page, number, null, 1536).data
+            }
             "journal.entries.save" -> {
-                keys(setOf("binding_id", "id", "date", "title", "body", "original_text"))
-                val original = if (request.isNull("original_text")) null else string("original_text")
-                journal.save(string("id"), string("date"), string("title"), string("body"), original)
+                if (request.has("original_text")) {
+                    keys(setOf("binding_id", "id", "date", "title", "body", "original_text"))
+                    val original = if (request.isNull("original_text")) null else string("original_text")
+                    journal.save(string("id"), string("date"), string("title"), string("body"), original)
+                } else {
+                    val base = setOf("binding_id", "id", "date", "title", "revision")
+                    if (request.has("replace_page_id") || request.has("import_page_id"))
+                        keys(base + setOf("import_token", "replace_page_id", "import_page_id"))
+                    else keys(base + "pages", setOf("import_token"))
+                    saveJournalBook(journal, owner, request)
+                }
             }
             "journal.entries.delete" -> {
-                keys(setOf("binding_id", "id", "original_text")); journal.delete(string("id"), string("original_text"))
+                val field = if (request.has("revision")) "revision" else "original_text"
+                keys(setOf("binding_id", "id", field))
+                val id = string("id")
+                journal.delete(id, string(field), compareRevision = field == "revision").also {
+                    runCatching { journalSources.pruneBook(owner, id, emptySet()) }
+                }
             }
             "journal.entries.recover" -> {
-                keys(setOf("binding_id", "id", "action", "current_text", "recovery_text"))
-                journal.recover(string("id"), string("action"), if (request.isNull("current_text")) null else string("current_text"), string("recovery_text"))
+                val byRevision = request.has("recovery_revision")
+                val current = if (byRevision) "current_revision" else "current_text"
+                val recovery = if (byRevision) "recovery_revision" else "recovery_text"
+                keys(setOf("binding_id", "id", "action", current, recovery))
+                val id = string("id")
+                journal.recover(id, string("action"), if (request.isNull(current)) null else string(current),
+                    string(recovery), compareRevision = byRevision).also {
+                    runCatching { journalSources.pruneBook(owner, id, journal.sourceReferences(id)) }
+                }
             }
             else -> throw JournalDocumentFailure("operation_not_allowed")
         }
+    }
+
+    private fun saveJournalBook(journal: MobileJournalDocuments, owner: MobileJournalSources.Owner,
+        request: JSONObject): JSONObject {
+        fun invalid(): Nothing = throw JournalDocumentFailure("arguments_invalid")
+        fun string(name: String): String = request.opt(name) as? String ?: invalid()
+        val id = string("id")
+        val date = string("date")
+        val title = string("title")
+        val revision = if (request.isNull("revision")) null else string("revision")
+        val previous = revision?.let { journal.readBook(id, it) }
+        val importId = if (request.has("import_token")) string("import_token") else null
+        val picks = ArrayList<MobileJournalSources.Pick>()
+        val book = if (request.has("replace_page_id")) {
+            if (previous == null || previous.kind == "text" || importId == null) invalid()
+            val prepared = journalSources.prepared(owner, importId)
+            if (prepared.kind != previous.kind) throw JournalDocumentFailure("source_kind_mismatch")
+            val target = journalPage(previous, string("replace_page_id")).second
+            val selected = prepared.picks.singleOrNull { it.page.id == string("import_page_id") }
+                ?: throw JournalDocumentFailure("page_not_found")
+            val replacement = selected.page.copy(id = target.id)
+            picks.add(selected.copy(page = replacement))
+            previous.copy(date = date, title = title, pages = previous.pages.map { if (it.id == target.id) replacement else it })
+        } else {
+            val submitted = request.opt("pages") as? JSONArray ?: invalid()
+            if (submitted.length() !in 1..MobileJournalDocuments.MAX_PAGES) invalid()
+            val prepared = importId?.let {
+                if (previous != null) invalid()
+                journalSources.prepared(owner, it)
+            }
+            val kind = prepared?.kind ?: previous?.kind ?: "text"
+            val previousPages = previous?.pages?.associateBy { it.id }.orEmpty()
+            val selected = prepared?.picks?.associateBy { it.page.id }.orEmpty()
+            val pages = (0 until submitted.length()).map { index ->
+                val row = submitted.optJSONObject(index) ?: invalid()
+                val pageId = row.opt("page_id") as? String ?: invalid()
+                val fields = row.keys().asSequence().toSet()
+                if (!MobileJournalDocuments.validId(pageId)) invalid()
+                if (fields == setOf("page_id", "body") && kind == "text") {
+                    MobileJournalDocuments.Page(pageId, body = row.opt("body") as? String ?: invalid())
+                } else {
+                    if (fields != setOf("page_id")) invalid()
+                    if (prepared == null) previousPages[pageId] ?: throw JournalDocumentFailure("page_not_found")
+                    else {
+                        val pick = selected[pageId] ?: throw JournalDocumentFailure("page_not_found")
+                        picks.add(pick); pick.page
+                    }
+                }
+            }
+            val version = if (kind == "text" && pages.size == 1 && previous?.version != 2) 1 else 2
+            MobileJournalDocuments.Book(id, date, title, kind, version,
+                if (version == 1) listOf(pages.single().copy(id = id)) else pages)
+        }
+        // Validate the complete manifest before taking a new persistent source lease.
+        if (importId != null) MobileJournalDocuments.encodeBook(book)
+        val result = if (importId == null) journal.saveBook(book, revision)
+        else journalSources.commit(owner, importId, id, picks) { journal.saveBook(book, revision) }
+        if (book.kind != "text" && result.optString("state") == "saved") runCatching {
+            journalSources.pruneBook(owner, id, book.pages.mapNotNull { it.source?.reference }.toSet())
+        }
+        return result
     }
 
     private fun queryDocument(expected: Scope, tree: Uri, uri: Uri): JournalDocumentProvider.Document {
@@ -820,11 +1202,13 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
 
     private inner class SafJournalProvider(private val expected: Scope, private val binding: Binding,
         private val directory: Uri, private val maxBytes: Int = MobileJournalDocuments.MAX_BYTES,
+        private val operationCheck: () -> Unit = {},
         private val mimeType: (String) -> String = { "text/plain" }) : JournalDocumentProvider {
         override fun checkCurrent() {
             check(expected)
             // All binding changes use this queue and first advance the volatile scope epoch.
             MobileSafDocuments.requireTree(context, binding.tree)
+            operationCheck()
         }
         private fun writable() { checkCurrent(); MobileSafDocuments.requireTree(context, binding.tree, write = true) }
         private fun direct(document: JournalDocumentProvider.Document): Uri {

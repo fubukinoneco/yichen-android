@@ -18,6 +18,7 @@ _OFFICIAL_NAMES = {
     "beichen.hub.operating_guide": "beichen-operating",
     "beichen.data_chart.design": "data-chart-design",
     "beichen.multimedia.read": "media-reading",
+    "beichen.notes.organize": "note-organizing",
 }
 
 
