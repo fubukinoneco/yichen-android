@@ -12,6 +12,8 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.os.Environment
 import android.os.storage.StorageManager
+import android.system.ErrnoException
+import android.system.OsConstants
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.graphics.Bitmap
@@ -75,7 +77,8 @@ internal class MobileDeviceReadBackend(context: Context,
     private var agentGrants: AgentGrantScope? = null
     private data class PrivateUploadScope(val root: File, val session: String, val generation: Long)
     @Volatile private var privateUploadScope: PrivateUploadScope? = null
-    private data class AgentUpload(val binding: PrivateUploadScope, val source: MobileUploadImageDecoder.Source)
+    private data class AgentUpload(val binding: PrivateUploadScope, val source: MobileUploadImageDecoder.Source,
+        val attachmentId: String, val conversation: Boolean)
     private data class SharedResource(val root: MobileSharedFiles.Root, val file: File)
     private data class AgentResource(val session: String, val run: String, val uri: Uri,
         val tree: Uri?, val name: String, val mime: String, val directory: Boolean,
@@ -433,12 +436,17 @@ internal class MobileDeviceReadBackend(context: Context,
 
     private fun agentUploadedImages(session: String, run: String, generation: Long?, uploads: String?,
         arguments: JSONObject, signal: CancellationSignal): JSONObject {
-        agentArguments(arguments, emptySet(), setOf("limit", "cursor", "name_contains"))
+        agentArguments(arguments, emptySet(), setOf("limit", "cursor", "name_contains", "conversation_uploads"))
+        val conversation = arguments.opt("conversation_uploads") ?: false
+        if (conversation !is Boolean || conversation && (arguments.has("cursor") || arguments.has("name_contains")))
+            throw AgentReadFailure("arguments_invalid")
         if (generation == null || uploads == null || uploads.toByteArray(Charsets.UTF_8).size > 64 * 1024)
             throw AgentReadFailure("private_upload_binding_invalid")
         val binding = privateBinding(session, generation)
         val values = JSONArray(uploads)
-        if (values.length() > 64) throw AgentReadFailure("private_upload_budget_exceeded")
+        val limit = agentLimit(arguments)
+        if (values.length() > 64 || conversation && values.length() > limit)
+            throw AgentReadFailure("private_upload_budget_exceeded")
         val seen = HashSet<String>()
         val resources = (0 until values.length()).map { index ->
             agentActive(session, signal)
@@ -450,16 +458,21 @@ internal class MobileDeviceReadBackend(context: Context,
             val mime = value.opt("mime_type") as? String ?: throw AgentReadFailure("private_upload_binding_invalid")
             val sha = value.opt("sha256") as? String ?: throw AgentReadFailure("private_upload_binding_invalid")
             val size = value.opt("size_bytes")
+            val basename = path.removePrefix("uploads/")
+            val previewMime = if (conversation) ChatMediaMime.preview(mime, name).let {
+                if (ChatMediaMime.generic(it)) ChatMediaMime.preview(mime, basename) else it
+            } else mime
             if (!id.matches(Regex("att_[0-9a-f]{32}")) || !seen.add(id) ||
                 !path.matches(Regex("uploads/${id.removePrefix("att_")}\\.[a-z0-9]{1,10}")) ||
                 name.toByteArray(Charsets.UTF_8).size > 96 || name.any { it.code < 32 } ||
-                mime.toByteArray(Charsets.UTF_8).size > 64 || !mime.startsWith("image/") ||
+                mime.toByteArray(Charsets.UTF_8).size > 64 || !previewMime.startsWith("image/") ||
                 size !is Int && size !is Long || !sha.matches(Regex("[0-9a-f]{64}")))
                 throw AgentReadFailure("private_upload_binding_invalid")
             val bytes = (size as Number).toLong()
-            if (bytes !in 0..MobileUploadImageDecoder.MAX_SOURCE_BYTES) throw AgentReadFailure("private_upload_budget_exceeded")
-            AgentResource(session, run, Uri.EMPTY, null, name.ifBlank { "image" }, mime, false, bytes,
-                upload = AgentUpload(binding, MobileUploadImageDecoder.Source(path.removePrefix("uploads/"), bytes, sha)))
+            val maxBytes = if (conversation) UserAttachmentProjection.MAX_BYTES else MobileUploadImageDecoder.MAX_SOURCE_BYTES
+            if (bytes !in 0..maxBytes) throw AgentReadFailure("private_upload_budget_exceeded")
+            AgentResource(session, run, Uri.EMPTY, null, name.ifBlank { "image" }, previewMime, false, bytes,
+                upload = AgentUpload(binding, MobileUploadImageDecoder.Source(basename, bytes, sha), id, conversation))
         }
         val nameContains = if (arguments.has("name_contains")) arguments.opt("name_contains") as? String
             ?: throw AgentReadFailure("arguments_invalid") else ""
@@ -468,13 +481,18 @@ internal class MobileDeviceReadBackend(context: Context,
         val key = agentHash(uploads.toByteArray(Charsets.UTF_8)) + ":" + nameContains
         val offset = (agentPosition(session, run, "uploaded_images_list", key, arguments) ?: 0).toInt()
         if (offset !in 0..rows.size) throw AgentReadFailure("cursor_binding_invalid")
-        val limit = agentLimit(arguments)
         val selected = rows.drop(offset).take(limit)
         privateBinding(session, generation, binding)
         val more = offset + selected.size < rows.size
-        return JSONObject().put("entries", JSONArray().also { array -> selected.forEach { array.put(agentEntry(it, signal)) } })
+        return JSONObject().put("entries", JSONArray().also { array ->
+            selected.forEach { resource ->
+                val entry = agentEntry(resource, signal)
+                if (conversation) entry.put("attachment_id", requireNotNull(resource.upload).attachmentId)
+                array.put(entry)
+            }
+        })
             .put("next_cursor", if (more) agentNext(session, run, "uploaded_images_list", key, (offset + limit).toLong(), signal) else JSONObject.NULL)
-            .put("truncated", more).put("system_scope", "task_uploads")
+            .put("truncated", more).put("system_scope", if (conversation) "conversation_uploads" else "task_uploads")
     }
 
     private fun agentMediaScope(): String = when {
@@ -865,9 +883,19 @@ internal class MobileDeviceReadBackend(context: Context,
         agentReadable(resource, signal)
         val upload = resource.upload
         if (upload != null) {
-            return MobileUploadImageDecoder.read(upload.binding.root, upload.source,
-                checkpoint = { agentReadable(resource, signal) },
-                render = { bitmap -> agentImageOutput(resource, token, bitmap, signal) })
+            if (upload.conversation && upload.source.size !in 1..MobileUploadImageDecoder.MAX_SOURCE_BYTES)
+                throw AgentReadFailure("private_image_budget_exceeded")
+            return try {
+                MobileUploadImageDecoder.read(upload.binding.root, upload.source,
+                    checkpoint = { agentReadable(resource, signal) },
+                    render = { bitmap -> agentImageOutput(resource, token, bitmap, signal).also {
+                        if (upload.conversation) it.put("attachment_id", upload.attachmentId)
+                    } })
+            } catch (error: ErrnoException) {
+                if (upload.conversation && error.errno == OsConstants.ENOENT)
+                    throw AgentReadFailure("private_upload_source_missing")
+                throw error
+            }
         }
         if (resource.shared != null) return agentSharedImage(resource, token, signal)
         var bitmap: Bitmap? = null

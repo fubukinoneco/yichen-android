@@ -7,7 +7,7 @@ import re
 from core.beichen_hub.contracts import CapabilityPolicyDecision, CapabilityPolicyOutcome, MemoryPolicy, PayloadPart, PayloadPartType
 from core.beichen_hub.xingshi_graph.context_provider import HostNotebookActiveStatusProvider
 from core.beichen_hub.xingshi_graph.notebook_v3 import ActiveStatusSnapshot
-from mobile_journal_notes import reject, source_is_journal
+from mobile_journal_notes import reject, source_is_journal, source_is_native_chat
 from mobile_journal_skill import CONTENT_TYPE, DEFINITIONS, PACKAGE_ID, SKILL_ID, SOURCE_LABEL, SOURCE_MODULE
 from mobile_note_drafts import DRAFT_MIMES
 from mobile_skill_contract import DESCRIBE_ID, INVOKE_ID
@@ -90,12 +90,14 @@ class JournalNotebookActiveStatus(HostNotebookActiveStatusProvider):
 class MobileJournalAuthorizationPolicy:
     """Deny unrequested tools for this origin; all other policy stays original."""
 
-    def __init__(self, delegate):
+    def __init__(self, delegate, *, notes=None):
         self.delegate = delegate
+        self.notes = notes
 
     def evaluate(self, request, definition, context):
         identifier = definition.capability_id
-        if source_is_journal(getattr(context, "root_event", None)):
+        root = getattr(context, "root_event", None)
+        if source_is_journal(root):
             args = request.arguments
             if (identifier not in _ALLOWED or (identifier in {DESCRIBE_ID, INVOKE_ID} and args.get("skill_id") != SKILL_ID)
                     or (identifier == INVOKE_ID and (args.get("input", {}) != {} or set(args) - {"skill_id", "input"}))
@@ -103,8 +105,8 @@ class MobileJournalAuthorizationPolicy:
                         (args.get("target_kind", "tool") != "tool" or args.get("name") not in _NOTE_TOOL_NAMES))
                     or (identifier == _EXPLORE_ID and args.get("package_id") != PACKAGE_ID)):
                 return self._deny("outside_journal_task", "此整理只用 beichen.notes.organize 和 beichen.tools.notes；请按该包中具体工具的 ID 或调用名精读。")
-        elif identifier in DEFINITIONS:
-            return self._deny("journal_run_required", "请从日志阅读页明确发起 AI 整理；对话和 Skill 本身不授予读取或写入权。")
+        elif identifier in DEFINITIONS and (self.notes is None or not self.notes.supports_chat or not source_is_native_chat(root)):
+            return self._deny("source_scope_invalid", "笔记整理只接受本机聊天已接纳图或日志阅读页已选页，不读取其他来源。")
         return self.delegate.evaluate(request, definition, context)
 
     @staticmethod

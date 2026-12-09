@@ -1396,9 +1396,10 @@ def _ensure_component_pages():
     if _component_pages is None:
         _component_pages = MobileComponentPages(host.database.path.parent / "component_pages.sqlite3", host.scope)
         try:
-            from mobile_component_assets import bundled_pages
+            from mobile_component_assets import JOURNAL_PREDECESSORS, bundled_pages
             for materials in bundled_pages():
-                _component_pages.install_bundled(materials, authorize=_authorize_component_page_read)
+                _component_pages.install_bundled(materials, authorize=_authorize_component_page_read,
+                    journal_predecessors=JOURNAL_PREDECESSORS)
         except BaseException:
             _component_pages.close()
             _component_pages = None
@@ -1446,8 +1447,9 @@ def _component_page_operation(operation, payload):
         page = pages.load_page(payload["component_id"], authorize=_authorize_component_page_read)
         if payload["component_id"] == "user.journal":
             approved = _bundled_journal_materials()
-            if all(page.get(key) == approved[key] for key in ("manifest", "files")):
-                page["journal_reader"] = True
+            if not all(page[key] == approved[key] for key in ("manifest", "files")):
+                raise ComponentPageError("journal_publication_not_approved")
+            page["journal_reader"] = True
         return page
     if operation == "authorize_journal_surface" and set(payload) == {"component_id", "publication_ref", "operation"}:
         if payload["operation"] not in {"journal.sources.pick", "journal.sources.image", "journal.entries.organize"}:

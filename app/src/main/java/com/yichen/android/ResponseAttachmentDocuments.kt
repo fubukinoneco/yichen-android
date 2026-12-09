@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
+import java.io.File
 
 internal object ResponseAttachmentDocuments {
     fun create(attachment: ResponseAttachmentProjection): Intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -21,23 +22,18 @@ internal object ResponseAttachmentDocuments {
     }
 }
 
-/** URI authority comes only from the outstanding CREATE_DOCUMENT result, never a model. */
+/** A user-selected empty document or a private, temporary viewer staging file. */
 @Keep
-internal class ResponseAttachmentSink(context: Context, internal val destination: Uri,
-    maximumBytes: Long = NewDocumentAttachmentStream.MAX_BYTES, private val current: () -> Boolean) {
-    private val resolver = context.applicationContext.contentResolver
-    private val stream = NewDocumentAttachmentStream(open = {
+internal class ResponseAttachmentSink private constructor(internal val destination: Uri?,
+    maximumBytes: Long, private val current: () -> Boolean, open: () -> NewDocumentAttachmentStream.Target) {
+    constructor(context: Context, destination: Uri, maximumBytes: Long = NewDocumentAttachmentStream.MAX_BYTES,
+        current: () -> Boolean) : this(destination, maximumBytes, current, {
         require(destination.scheme == "content") { "mobile.response_attachment.destination_invalid" }
-        val descriptor = resolver.openFileDescriptor(destination, "rw")
+        val descriptor = context.applicationContext.contentResolver.openFileDescriptor(destination, "rw")
             ?: error("mobile.response_attachment.destination_unavailable")
-        try {
-            val output = ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
-            NewDocumentAttachmentStream.Target(descriptor.statSize, output) { output.fd.sync() }
-        } catch (error: Exception) {
-            descriptor.close()
-            throw error
-        }
-    }, current = current, maximumBytes = maximumBytes)
+        target(descriptor)
+    })
+    private val stream = NewDocumentAttachmentStream(open, maximumBytes, current)
 
     fun isCurrent(): Boolean = current()
     fun begin(sizeBytes: Long) = stream.begin(sizeBytes)
@@ -47,4 +43,19 @@ internal class ResponseAttachmentSink(context: Context, internal val destination
     fun mayHavePartialContent(): Boolean = stream.mayHavePartialContent()
     fun completed(): Boolean = stream.completed()
     fun completedSize(): Long? = stream.completedSize()
+
+    companion object {
+        fun forTemporaryFile(file: File, maximumBytes: Long, current: () -> Boolean): ResponseAttachmentSink =
+            ResponseAttachmentSink(null, maximumBytes, current) {
+                target(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_WRITE))
+            }
+
+        private fun target(descriptor: ParcelFileDescriptor): NewDocumentAttachmentStream.Target = try {
+            val output = ParcelFileDescriptor.AutoCloseOutputStream(descriptor)
+            NewDocumentAttachmentStream.Target(descriptor.statSize, output) { output.fd.sync() }
+        } catch (error: Exception) {
+            descriptor.close()
+            throw error
+        }
+    }
 }

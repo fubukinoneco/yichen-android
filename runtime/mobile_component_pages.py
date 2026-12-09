@@ -50,6 +50,10 @@ def _encoded(value):
         _fail("invalid_json")
 
 
+def _publication_ref(encoded):
+    return "page:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def _id(value):
     if not isinstance(value, str) or not _ID.fullmatch(value):
         _fail("component_id_invalid")
@@ -183,18 +187,28 @@ class MobileComponentPages:
                 result.append(item)
             return {"components": result}
 
-    def install_bundled(self, materials, *, authorize):
-        """Seed APK-owned defaults once; never replace an identity's existing draft or publication."""
+    def install_bundled(self, materials, *, authorize, journal_predecessors=()):
+        """Seed a missing page, or move an exact APK-known journal publication forward."""
         materials = validate_materials(**materials)
         component_id = materials["manifest"]["component_id"]
+        encoded = _encoded(materials)
+        publication = _publication_ref(encoded)
         with self._transaction(authorize, "install_bundled", write=True) as db:
-            if self._row(db, component_id) is not None:
-                return False
+            row = self._row(db, component_id)
+            if row is not None:
+                active = row["publication_ref"]
+                if component_id != "user.journal" or active == publication or active not in journal_predecessors:
+                    return False
+                try:
+                    self._published(db, component_id, active)
+                except ValueError:
+                    # A matching pointer is not proof of intact published bytes.
+                    return False
+                self._activate_journal_publication(db, encoded, publication)
+                return True
             count = db.execute("SELECT COUNT(*) FROM component_pages WHERE person_id=? AND workspace_id=?", self._key).fetchone()[0]
             if count >= MAX_COMPONENTS:
                 return False
-            encoded = _encoded(materials)
-            publication = "page:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
             db.execute("INSERT OR IGNORE INTO component_page_publications VALUES (?,?,?,?,?)",
                 (*self._key, publication, component_id, encoded))
             db.execute("INSERT INTO component_pages VALUES (?,?,?,?,?,?)",
@@ -220,14 +234,18 @@ class MobileComponentPages:
             if row is None or row["revision"] != expected_revision:
                 _fail("revision_conflict")
             encoded = _encoded(materials)
-            publication = "page:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-            if row["publication_ref"] == publication:
-                return self._projection(row)
-            db.execute("INSERT OR IGNORE INTO component_page_publications VALUES (?,?,?,?,?)",
-                (*self._key, publication, "user.journal", encoded))
-            db.execute("UPDATE component_pages SET revision=revision+1,publication_ref=? WHERE person_id=? AND workspace_id=? AND component_id=?",
-                (publication, *self._key, "user.journal"))
+            publication = _publication_ref(encoded)
+            if row["publication_ref"] != publication:
+                self._activate_journal_publication(db, encoded, publication)
             return self._projection(self._row(db, "user.journal"))
+
+    def _activate_journal_publication(self, db, encoded, publication):
+        inserted = db.execute("INSERT OR IGNORE INTO component_page_publications VALUES (?,?,?,?,?)",
+            (*self._key, publication, "user.journal", encoded)).rowcount
+        if not inserted:
+            self._published(db, "user.journal", publication)
+        db.execute("UPDATE component_pages SET revision=revision+1,publication_ref=? WHERE person_id=? AND workspace_id=? AND component_id=?",
+            (publication, *self._key, "user.journal"))
 
     def read(self, component_id, *, authorize):
         _id(component_id)
@@ -285,7 +303,7 @@ class MobileComponentPages:
                 _fail("revision_conflict")
             materials = validate_materials(**json.loads(row["draft_json"]))
             encoded = _encoded(materials)
-            publication = "page:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+            publication = _publication_ref(encoded)
             db.execute("INSERT OR IGNORE INTO component_page_publications VALUES (?,?,?,?,?)",
                 (*self._key, publication, component_id, encoded))
             db.execute("UPDATE component_pages SET revision=revision+1,publication_ref=? WHERE person_id=? AND workspace_id=? AND component_id=?",
@@ -301,7 +319,7 @@ class MobileComponentPages:
         if row is None:
             _fail("publication_not_found")
         materials = json.loads(row["materials_json"])
-        if "page:" + hashlib.sha256(_encoded(materials).encode("utf-8")).hexdigest() != publication_ref:
+        if _publication_ref(_encoded(materials)) != publication_ref:
             _fail("publication_corrupt")
         return materials
 

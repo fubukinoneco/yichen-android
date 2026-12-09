@@ -4,6 +4,16 @@
     <string name="ui_response_attachment_reference_unavailable">附件引用不可用</string>
     <string name="ui_chat_media_image">图片</string>
     <string name="ui_chat_media_sticker">表情包</string>
+    <string name="ui_chat_media_open">打开</string>
+    <string name="ui_chat_media_open_label">打开%1$s</string>
+    <string name="ui_chat_media_open_in_system">用其他应用打开</string>
+    <string name="ui_chat_media_details">详情</string>
+    <string name="ui_chat_media_no_viewer">手机上没有可打开此附件的应用</string>
+    <string name="ui_chat_media_unavailable">暂时无法读取附件</string>
+    <string name="ui_chat_media_expired">附件已过期或已清理</string>
+    <string name="ui_chat_media_reference_expired">原文件不可用或读取权限已失效，请重新选择</string>
+    <string name="ui_chat_media_expand">全屏查看图片</string>
+    <string name="ui_chat_media_exit_fullscreen">退出全屏</string>
     <string name="ui_response_attachment_unavailable">附件无法读取或另存，请确认当前身份及原文件是否可用</string>
     <string name="ui_response_attachment_busy">附件另存正在进行</string>
     <string name="ui_response_attachment_saved">附件已另存</string>

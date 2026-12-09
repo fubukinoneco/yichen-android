@@ -157,6 +157,11 @@ internal object MobileDiagnosticLog {
         visit(value, 0, scope)
     }
 
+    fun recordBeichenChatTimeout(value: org.json.JSONObject) {
+        val safe = BeichenChatTimeoutDiagnosticContract.sanitize(value) ?: return
+        record("beichen.chat.model_timeout", safe.toString(), "beichen", "error")
+    }
+
     @Synchronized fun recordToolFlow(value: org.json.JSONObject): Boolean = try {
         val safe = ToolFlowDiagnosticContract.sanitize(value)
         if (safe == null) false else append("tool.flow", safe.toString(), "system", "info")
@@ -555,6 +560,44 @@ internal object MobileDiagnosticLog {
             logs.forEach { runCatching { it.input.close() } }
             if (!archiveCreated) output.close()
         }
+    }
+}
+
+/** Ordinary primary-chat failures never use the formal debug projection. */
+internal object BeichenChatTimeoutDiagnosticContract {
+    private const val TIMEOUT = "HUB-LLM-INVOCATION-TIMEOUT"
+    private val identifiers = mapOf("run_id" to Regex("run_[0-9a-f]{32}"),
+        "invocation_id" to Regex("inv_[0-9a-f]{32}"), "request_id" to Regex("[0-9a-f]{32}"))
+    private val observations = setOf("invocation_timeout", "worker_returned_after_timeout")
+    private val stages = setOf("before_worker", "before_fifo", "fifo_waiting", "fifo_acquired",
+        "transport_entered", "transport_returned")
+
+    fun sanitize(value: org.json.JSONObject): org.json.JSONObject? {
+        if (value.opt("category") != "beichen_chat_timeout" || value.opt("schema_version") != 1 ||
+            value.opt("error_code") != TIMEOUT) return null
+        val observation = value.opt("observation")
+        val stage = value.opt("stage")
+        val returned = value.opt("worker_returned")
+        if (observation !in observations || stage !in stages || returned !is Boolean ||
+            (observation == "worker_returned_after_timeout" && !returned)) return null
+        fun whole(key: String): Long? = when (val number = value.opt(key)) {
+            is Int -> number.toLong()
+            is Long -> number
+            else -> null
+        }
+        val elapsed = whole("elapsed_ms") ?: return null
+        val age = whole("stage_age_ms") ?: return null
+        val calls = whole("transport_calls") ?: return null
+        if (elapsed < 0L || age !in 0L..elapsed || calls !in 0L..1_000_000L) return null
+        val safe = org.json.JSONObject().put("schema_version", 1).put("error_code", TIMEOUT)
+            .put("observation", observation).put("stage", stage).put("worker_returned", returned)
+            .put("elapsed_ms", elapsed).put("stage_age_ms", age).put("transport_calls", calls)
+        for ((key, pattern) in identifiers) {
+            val id = value.opt(key)
+            if (id !is String || !pattern.matches(id)) return null
+            safe.put(key, id)
+        }
+        return safe
     }
 }
 

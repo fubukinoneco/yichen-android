@@ -31,7 +31,8 @@ internal object MobileUploadImageDecoder {
     private fun fingerprint(stat: StructStat) = listOf(stat.st_dev, stat.st_ino, stat.st_size, stat.st_nlink,
         stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec)
 
-    fun <T> read(root: File, source: Source, checkpoint: () -> Unit, render: (Bitmap) -> T): T {
+    internal fun <T> withVerifiedSource(root: File, source: Source, checkpoint: () -> Unit,
+        useSource: (java.io.FileDescriptor) -> T): T {
         if (!source.basename.matches(Regex("[0-9a-f]{32}\\.[a-z0-9]{1,10}")) || source.size !in 1..MAX_SOURCE_BYTES ||
             !source.sha256.matches(Regex("[0-9a-f]{64}"))) throw Failure("private_upload_binding_invalid")
         checkpoint()
@@ -40,7 +41,6 @@ internal object MobileUploadImageDecoder {
                 directory("/proc/self/fd/${documents.fd}/uploads").use { uploads ->
                     val descriptor = Os.open("/proc/self/fd/${uploads.fd}/${source.basename}",
                         OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, 0)
-                    var bitmap: Bitmap? = null
                     try {
                         val before = Os.fstat(descriptor)
                         if (!OsConstants.S_ISREG(before.st_mode) || before.st_nlink != 1L || before.st_uid != Process.myUid() ||
@@ -62,27 +62,31 @@ internal object MobileUploadImageDecoder {
                         val measured = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
                         if (measured != source.sha256) throw Failure("private_upload_source_changed")
                         unchanged()
-                        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inScaled = false }
-                        BitmapFactory.decodeFileDescriptor(descriptor, null, options)
-                        if (options.outWidth !in 1..MAX_DIMENSION || options.outHeight !in 1..MAX_DIMENSION ||
-                            options.outWidth.toLong() * options.outHeight > MAX_SOURCE_PIXELS) throw Failure("private_image_budget_exceeded")
-                        if (options.outMimeType !in setOf("image/jpeg", "image/png", "image/webp")) throw Failure("private_image_format_unsupported")
-                        options.inSampleSize = 1
-                        while (maxOf(options.outWidth, options.outHeight).toLong() > 640L * options.inSampleSize) options.inSampleSize *= 2
-                        options.inJustDecodeBounds = false
-                        options.inPreferredConfig = Bitmap.Config.ARGB_8888
-                        checkpoint()
-                        val decoded = BitmapFactory.decodeFileDescriptor(descriptor, null, options)
-                            ?: throw Failure("private_image_decode_failed")
-                        bitmap = decoded
-                        if (decoded.width !in 1..640 || decoded.height !in 1..640) throw Failure("private_image_budget_exceeded")
-                        unchanged()
-                        val result = render(decoded)
-                        unchanged()
-                        return result
-                    } finally { bitmap?.recycle(); Os.close(descriptor) }
+                        return useSource(descriptor).also { unchanged() }
+                    } finally { Os.close(descriptor) }
                 }
             }
         }
     }
+
+    fun <T> read(root: File, source: Source, checkpoint: () -> Unit, render: (Bitmap) -> T): T =
+        withVerifiedSource(root, source, checkpoint) { descriptor ->
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inScaled = false }
+            BitmapFactory.decodeFileDescriptor(descriptor, null, options)
+            if (options.outWidth !in 1..MAX_DIMENSION || options.outHeight !in 1..MAX_DIMENSION ||
+                options.outWidth.toLong() * options.outHeight > MAX_SOURCE_PIXELS) throw Failure("private_image_budget_exceeded")
+            if (options.outMimeType !in setOf("image/jpeg", "image/png", "image/webp")) throw Failure("private_image_format_unsupported")
+            options.inSampleSize = 1
+            while (maxOf(options.outWidth, options.outHeight).toLong() > 640L * options.inSampleSize) options.inSampleSize *= 2
+            options.inJustDecodeBounds = false
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888
+            checkpoint()
+            val decoded = BitmapFactory.decodeFileDescriptor(descriptor, null, options)
+                ?: throw Failure("private_image_decode_failed")
+            try {
+                if (decoded.width !in 1..640 || decoded.height !in 1..640) throw Failure("private_image_budget_exceeded")
+                checkpoint()
+                render(decoded)
+            } finally { decoded.recycle() }
+        }
 }

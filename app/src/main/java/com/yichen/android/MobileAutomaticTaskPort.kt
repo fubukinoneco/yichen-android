@@ -217,6 +217,10 @@ internal class MobileAutomaticTaskPort(
         if (value.length > 4096) return
         runCatching {
             val record = JSONObject(value)
+            if (record.optString("category") == "beichen_chat_timeout") {
+                MobileDiagnosticLog.recordBeichenChatTimeout(record)
+                return
+            }
             if (record.optString("category") == "tool_flow") {
                 MobileDiagnosticLog.recordToolFlow(record)
                 return

@@ -91,7 +91,8 @@ internal class ResponseAttachmentRequestCodes(
     private val commitNext: (Int) -> Boolean,
 ) {
     @Synchronized fun allocate(): Int {
-        val next = readNext()
+        var next = readNext()
+        while (next in retiredFixedRequests) next++
         check(isPickerRequest(next)) { "mobile.response_attachment.picker_request_unavailable" }
         check(commitNext(next + 1)) { "mobile.response_attachment.picker_request_unavailable" }
         return next
@@ -100,7 +101,10 @@ internal class ResponseAttachmentRequestCodes(
     companion object {
         const val FIRST = 0x4000
         const val LAST = 0xfffe
-        fun isPickerRequest(requestCode: Int): Boolean = requestCode in FIRST..LAST
+        // Results from old Journal or diagnostic pickers must not authorize a new attachment save.
+        private val retiredFixedRequests = setOf(19091, 19092, 19642)
+        fun isPickerRequest(requestCode: Int): Boolean =
+            requestCode in FIRST..LAST && requestCode !in retiredFixedRequests
     }
 }
 

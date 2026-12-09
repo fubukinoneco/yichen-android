@@ -81,6 +81,19 @@ internal object JournalPageRenderer {
         }
     }
 
+    /** An ordinary chat image is one raster page, never an archive or log book. */
+    @Synchronized
+    fun readAttachedPhoto(open: () -> ParcelFileDescriptor, region: Region?, maxEdge: Int): RenderedPage {
+        if (maxEdge !in 256..2048) throw Failure("invalid_resolution")
+        val crop = region ?: Region(0.0, 0.0, 1.0, 1.0)
+        checkRegion(crop)
+        return withSource(open, null) { source, snapshot ->
+            val mime = sourceFormat(source.fileDescriptor, allowWebp = true)
+            if (mime == "zip") throw Failure("unsupported_photo")
+            readPhoto(source, photoSize(source.fileDescriptor, snapshot.size, mime), crop, maxEdge)
+        }
+    }
+
     private data class Snapshot(val size: Long, val stamp: String)
 
     private fun <T> withSource(
@@ -138,12 +151,14 @@ internal object JournalPageRenderer {
 
     private val pngMagic = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
 
-    private fun sourceFormat(fd: FileDescriptor): String {
+    private fun sourceFormat(fd: FileDescriptor, allowWebp: Boolean = false): String {
         val head = readAt(fd, 0, 8)
         return when {
             head.contentEquals(pngMagic) -> "image/png"
             head[0] == 0xff.toByte() && head[1] == 0xd8.toByte() && head[2] == 0xff.toByte() -> "image/jpeg"
             head[0] == 80.toByte() && head[1] == 75.toByte() && head[2] == 3.toByte() && head[3] == 4.toByte() -> "zip"
+            allowWebp && head.copyOf(4).contentEquals(byteArrayOf(82, 73, 70, 70)) &&
+                readAt(fd, 8, 4).contentEquals(byteArrayOf(87, 69, 66, 80)) -> "image/webp"
             else -> throw Failure("unsupported_format")
         }
     }
@@ -151,7 +166,10 @@ internal object JournalPageRenderer {
     private fun photoSize(fd: FileDescriptor, bytes: Long, mime: String): Page {
         if (mime == "image/png") {
             checkStaticPng(bytes) { offset, length -> readAt(fd, offset, length) }
-        } else if (!readAt(fd, bytes - 2, 2).contentEquals(byteArrayOf(-1, -39))) {
+        } else if (mime == "image/webp") {
+            if (readAt(fd, 12, 4).contentEquals(byteArrayOf(86, 80, 56, 88)) &&
+                readAt(fd, 20, 1)[0].toInt() and 2 != 0) throw Failure("unsupported_photo") // VP8X animation
+        } else if (mime != "image/jpeg" || !readAt(fd, bytes - 2, 2).contentEquals(byteArrayOf(-1, -39))) {
             throw Failure("unsupported_photo")
         }
         Os.lseek(fd, 0, OsConstants.SEEK_SET)
