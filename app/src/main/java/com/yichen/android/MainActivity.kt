@@ -91,6 +91,7 @@ import java.time.LocalDate
 
 class MainActivity : Activity() {
     private lateinit var owner: HubOwner
+    internal val journalSourcePicker = JournalSourcePicker()
     private var workspaceUi: WorkspaceUi? = null
     private var serverMemberUi: ServerMemberUi? = null
     private var remoteConversationDocuments: RemoteConversationDocuments? = null
@@ -146,7 +147,7 @@ class MainActivity : Activity() {
     private var drawerPlanning: ComponentWebSurface? = null
     private var authoredComponentsHost: LinearLayout? = null
     private var homeComponentsHost: LinearLayout? = null
-    private var authoredComponentsBusy = false
+    private val pendingAuthoredLists = mutableSetOf<LinearLayout>()
     private val authoredComponentTitles = mutableMapOf<String, String>()
     private var drawerPlan: LinearLayout? = null
     private var drawerPlanningHeading: View? = null
@@ -423,6 +424,11 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        journalSourcePicker.resume()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         MobileDiagnosticLog.record("activity.focus", "focused=$hasFocus page=${navigation.last()}")
@@ -459,6 +465,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        expandJournalReader(false)
         MobileDiagnosticLog.record("activity.background", "page=${navigation.last()}")
         microphoneUiHandler.removeCallbacks(microphoneUiTick)
         activityForeground = false
@@ -494,6 +501,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        journalSourcePicker.close()
         resetRootBackConfirmation()
         remoteConversationDocuments?.close(); remoteConversationDocuments = null
         workspaceObservation?.invoke(); workspaceObservation = null
@@ -730,7 +738,7 @@ class MainActivity : Activity() {
         renderedInspiration = ""
         authoredComponentsHost = null
         homeComponentsHost = null
-        authoredComponentsBusy = false
+        pendingAuthoredLists.clear()
         authoredComponentTitles.clear()
         workbenchPage?.release()
         workbenchPage = null
@@ -1505,6 +1513,7 @@ class MainActivity : Activity() {
     }
 
     private fun showTopPage() {
+        if (navigation.lastOrNull() != "component:user.journal") expandJournalReader(false)
         resetRootBackConfirmation()
         val current = navigation.last()
         val route = canonicalRoute(current)
@@ -1591,11 +1600,11 @@ class MainActivity : Activity() {
                 } == true) return true
         }
         val current = navigation.last()
-        if (current in setOf("planning", "inspiration")) {
+        if (current in setOf("planning", "inspiration", "component:user.journal")) {
             val source = authenticatedUiScope(owner.snapshot())
             val page = pages[current]?.view
             val route = navigation.toList()
-            if (owner.handleComponentBack(current) { handled ->
+            if (owner.handleComponentBack(current.removePrefix("component:")) { handled ->
                 if (!handled && !isDestroyed && !isFinishing && navigation == route &&
                     pages[current]?.view === page && source != null && authenticatedUiScope(owner.snapshot()) == source) {
                     popTopPage()
@@ -2223,6 +2232,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(gap(8), 0, gap(8), 0)
             accessibilityPaneTitle = getString(pageTitle(key))
+            if (authoredId == "user.journal") tag = "journal:header"
         }
         header.addView(iconButton(R.drawable.ic_ui_arrow_left, R.string.ui_back).apply {
             tag = "nav:back"
@@ -3186,6 +3196,10 @@ class MainActivity : Activity() {
     @Deprecated("Android activity result compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == JournalSourcePicker.REQUEST) {
+            journalSourcePicker.result(data.takeIf { resultCode == RESULT_OK })
+            return
+        }
         if (remoteConversationDocuments?.result(requestCode, resultCode, data) == true) return
         if (requestCode == MobilePetController.REQUEST_CODE) {
             petController?.result(resultCode, data)
@@ -3777,11 +3791,11 @@ class MainActivity : Activity() {
     private fun refreshAuthoredComponents() {
         val preview = navigation.last() == "module_preview"
         val target = (if (preview) authoredComponentsHost else homeComponentsHost) ?: return
-        if (authoredComponentsBusy) return
-        authoredComponentsBusy = true
+        if (!pendingAuthoredLists.add(target)) return
         owner.requestModule("component_pages", "list", JSONObject()) { result, _ ->
-            authoredComponentsBusy = false
-            if (isDestroyed || (if (preview) authoredComponentsHost else homeComponentsHost) !== target || result == null) return@requestModule
+            pendingAuthoredLists.remove(target)
+            if (isDestroyed || navigation.lastOrNull() != (if (preview) "module_preview" else "home") ||
+                (if (preview) authoredComponentsHost else homeComponentsHost) !== target || result == null) return@requestModule
             val items = result.optJSONArray("components") ?: return@requestModule
             target.removeAllViews()
             authoredComponentTitles.clear()
@@ -3819,6 +3833,10 @@ class MainActivity : Activity() {
                                     isEnabled = false
                                     owner.upgradeJournalComponent(item.optLong("revision")) { _, error ->
                                         isEnabled = true
+                                        if (error == null && !isDestroyed) {
+                                            // The owner has disposed the old origin. Do not reuse its cached native page.
+                                            pages.remove("component:user.journal")?.let { contentHost.removeView(it.view) }
+                                        }
                                         if (!isDestroyed) AlertDialog.Builder(this@MainActivity)
                                             .setMessage(if (error == null) "日志页面已升级。请从主页打开日志，并确认原 AI 文件夹。旧缓存没有自动迁移。"
                                                 else "日志升级未确认（$error）。请刷新组件列表检查，不要重复提交。")
@@ -4278,6 +4296,22 @@ class MainActivity : Activity() {
 
     internal fun planningAnalysisVisible() = activityForeground && !isDestroyed && !isFinishing &&
         !drawerOpen && navigation.lastOrNull() == "planning"
+
+    internal fun journalVisible() = activityForeground && !isDestroyed && !isFinishing &&
+        !drawerOpen && navigation.lastOrNull() == "component:user.journal"
+
+    private var journalExpanded = false
+    internal fun expandJournalReader(active: Boolean) {
+        if (active && !journalVisible() || journalExpanded == active) return
+        journalExpanded = active
+        val page = pages["component:user.journal"]?.view as? ViewGroup
+        page?.findViewWithTag<View>("journal:header")?.visibility = if (active) View.GONE else View.VISIBLE
+        window.insetsController?.let {
+            if (active) { it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                it.hide(WindowInsets.Type.systemBars())
+            } else it.show(WindowInsets.Type.systemBars())
+        }
+    }
 
     private fun moduleGrid(tiles: List<ModuleTile>): View {
         val grid = vertical()
@@ -7209,7 +7243,16 @@ private class HubOwner private constructor(private val context: Context) {
                         val envelope = JSONObject().put("component_id", componentId)
                             .put("publication_ref", source.publicationRef).put("operation", operation)
                             .put("request", payload)
-                        if (operation == "workbench.task.submit") {
+                        if (source.journalReader && operation in JournalSurfaceActions.operations) {
+                            val grantRequest = JSONObject().put("component_id", componentId)
+                                .put("publication_ref", source.publicationRef).put("operation", operation)
+                            requestModule("component_pages", "authorize_journal_surface", grantRequest) { checked, denied ->
+                                if (denied != null || checked?.optString("publication_ref") != source.publicationRef ||
+                                    checked.optString("operation") != operation || currentPlanningScope() != scope) {
+                                    completed(null, denied ?: "component.scope_changed")
+                                } else handleJournalSurface(source, operation, payload, completed)
+                            }
+                        } else if (operation == "workbench.task.submit") {
                             withWorkbenchAdmission(onReady = {
                                 componentRequest("component_pages", "call", envelope, completed)
                             }, onFailure = { completed(null, it) })
@@ -7222,6 +7265,165 @@ private class HubOwner private constructor(private val context: Context) {
             surface.setForeground(foreground)
             reply(surface, null)
         }
+    }
+
+    private fun handleJournalSurface(source: ComponentPageSource, operation: String, p: JSONObject,
+                                     reply: (JSONObject?, String?) -> Unit) {
+        val activity = componentActivity.get()
+        val session = deviceReadSession
+        val generation = identityState.optLong("generation")
+        val surface = componentSurfaces["user.journal:false"]
+        val current = { session.isNotBlank() && deviceReadSession == session &&
+            identityState.optLong("generation") == generation && currentPlanningScope() == source.scopeKey &&
+            surface != null && componentSurfaces["user.journal:false"] === surface && !surface.isClosed &&
+            foreground && componentActivity.get() === activity && activity?.journalVisible() == true }
+        val fail: (String) -> Unit = { reply(null, it) }
+        if (activity == null || !current()) { fail("component.scope_changed"); return }
+        val binding = p.optString("binding_id")
+        if (binding.isBlank()) { fail("mobile.journal.binding_changed"); return }
+        try {
+            when (operation) {
+                "journal.sources.pick" -> {
+                    require(p.keys().asSequence().toSet() - setOf("binding_id", "samsung_order") == emptySet<String>())
+                    val order = p.optString("samsung_order", "ink-top")
+                    require(order in setOf("ink-top", "source"))
+                    if (!activity.journalSourcePicker.open(activity) { data ->
+                        if (!current()) fail("component.scope_changed")
+                        else if (data == null) reply(JSONObject().put("cancelled", true), null)
+                        else {
+                            val uris = runCatching { JournalSurfaceActions.selected(data) }.getOrNull()
+                            if (uris == null) fail("mobile.journal.source_selection_invalid")
+                            else deviceReadPort.prepareJournalImport(session, generation, binding, uris, data.flags, order) { raw ->
+                                main.post { if (!current()) fail("component.scope_changed")
+                                    else runCatching { JournalSurfaceActions.unwrap(raw) }.fold({ reply(it, null) },
+                                        { fail(it.message?.takeIf { m -> m.startsWith("mobile.journal.") } ?: "mobile.journal.source_unavailable") }) }
+                            }
+                        }
+                    }) fail("mobile.journal.busy")
+                }
+                "journal.sources.image" -> {
+                    val token = p.optString("import_token")
+                    val keys = setOf("binding_id", "page_id", "max_edge", "region") +
+                        if (token.isEmpty()) setOf("id", "revision", "copy") else setOf("import_token")
+                    require(p.keys().asSequence().all { it in keys })
+                    val page = p.getString("page_id")
+                    val edge = p.optInt("max_edge", 1536); require(edge in 128..2048)
+                    val r = p.optJSONObject("region")?.let {
+                        require(it.keys().asSequence().toSet() == setOf("left", "top", "right", "bottom"))
+                        JournalPageRenderer.Region(it.getDouble("left"), it.getDouble("top"), it.getDouble("right"), it.getDouble("bottom"))
+                    }
+                    JournalSurfaceActions.io({
+                        if (token.isNotEmpty()) deviceReadPort.readJournalImportPage(session, generation, binding, token, page, r, edge)
+                        else deviceReadPort.readJournalPage(session, generation, binding, p.getString("id"),
+                            p.getString("revision"), page, r, edge, p.optString("copy").takeIf { it.isNotEmpty() })
+                    }, { result ->
+                        if (!current()) fail("component.scope_changed")
+                        else {
+                            val image = result.image
+                            val url = image?.let { surface?.publishJournalImage(it.bytes, it.mime) }
+                            if (image != null && url == null) fail("mobile.journal.image_unavailable")
+                            else reply(result.data.apply { if (url != null) put("image_url", url) }, null)
+                        }
+                    }, fail)
+                }
+                "journal.entries.organize" -> {
+                    require(p.keys().asSequence().all { it in setOf("binding_id", "id", "revision", "page_ids", "format") })
+                    val arr = p.getJSONArray("page_ids"); require(arr.length() in 1..256)
+                    val ids = (0 until arr.length()).map { arr.getString(it) }
+                    require(ids.size == ids.distinct().size)
+                    val format = p.optString("format", "docx"); require(format in setOf("docx", "ycnote"))
+                    val id = p.getString("id")
+                    val revision = p.getString("revision")
+                    val ticket = requestScopeFence.capture()
+                    if (ticket == null || ticket.scope != MobileBridgeScopeFence.Scope(session, generation)) {
+                        fail("component.scope_changed"); return
+                    }
+                    if (activeRunId != null || busy || identityBusy || !beginJournalPreparation(ticket)) {
+                        fail("mobile.journal.busy"); return
+                    }
+                    val journalScopeCurrent = { requestScopeFence.accepts(ticket) && current() }
+                    JournalSurfaceActions.io({ JournalSurfaceActions.unwrap(deviceReadPort.prepareJournalOrganize(
+                        session, generation, binding, id, revision, ids)) }, { result ->
+                        val ref = result.optString("source_ref")
+                        if (ref.isBlank() || journalSubmissionPreparing !== ticket || !journalScopeCurrent()) {
+                            finishJournalPreparation(ticket)
+                            if (ref.isNotBlank()) deviceReadPort.releaseJournalOrganize(session, generation, ref)
+                            fail("component.scope_changed")
+                        } else submitJournalConversation(activity, result.optString("title"),
+                            JournalSubmission(ref, format, ticket), journalScopeCurrent, reply)
+                    }, { finishJournalPreparation(ticket); fail(it) })
+                }
+                else -> fail("component.page.api_not_declared")
+            }
+        } catch (_: Exception) { fail("component.invalid_payload") }
+    }
+
+    data class JournalSubmission(val ref: String, val format: String, val ticket: MobileBridgeScopeFence.Ticket) {
+        val session get() = ticket.scope.session
+        val generation get() = ticket.scope.generation
+    }
+    @Volatile private var journalSubmissionPreparing: MobileBridgeScopeFence.Ticket? = null
+
+    private fun beginJournalPreparation(ticket: MobileBridgeScopeFence.Ticket): Boolean {
+        if (!requestScopeFence.accepts(ticket) || requestScopeFence.accepts(journalSubmissionPreparing)) return false
+        journalSubmissionPreparing = ticket
+        return true
+    }
+
+    private fun finishJournalPreparation(ticket: MobileBridgeScopeFence.Ticket): Boolean {
+        // Scope equality is not request ownership; capture() issues a new object for each request.
+        if (journalSubmissionPreparing !== ticket) return false
+        journalSubmissionPreparing = null
+        return true
+    }
+
+    private fun journalConversationTitle(title: String): String {
+        val name = title.trim().ifEmpty { "无标题日志" }
+        val budget = ConversationStore.MAX_LABEL_CHARS
+        if (name.length <= budget) return name
+        val end = budget - 1
+        val boundary = if (Character.isSurrogatePair(name[end - 1], name[end])) end - 1 else end
+        return name.substring(0, boundary).trimEnd() + "\u2026"
+    }
+
+    private fun submitJournalConversation(activity: MainActivity, title: String, source: JournalSubmission,
+        current: () -> Boolean, reply: (JSONObject?, String?) -> Unit) {
+        val store = conversationStore
+        val previous = selectedProjection.metadata.sessionId
+        val message = "日志 · AI 整理：请使用官方笔记整理 Skill 整理这本日志。"
+        fun abandon() {
+            finishJournalPreparation(source.ticket)
+            deviceReadPort.releaseJournalOrganize(source.session, source.generation, source.ref)
+        }
+        if (journalSubmissionPreparing !== source.ticket || !current() || activeRunId != null || pendingInteraction != null || busy || identityBusy ||
+            executionDemand != null || userAttachmentBusy || submittedAttachmentBinding != null || !userAttachmentPort.retainDraftForAnalysis()) {
+            abandon(); reply(null, "mobile.journal.busy"); return
+        }
+        val next = try {
+            val created = store.create(journalConversationTitle(title), message)
+            selectionGeneration++
+            selectedProjection = store.projection(created.sessionId)
+            historyWindow = 200; conversationPage = 0; refreshConversations(); created.sessionId
+        } catch (_: Exception) {
+            runCatching { store.select(previous); selectedProjection = store.projection(previous) }
+            abandon(); reply(null, "mobile.journal.conversation_unavailable"); return
+        }
+        publish()
+        submit(message, journal = source, stillCurrent = { journalSubmissionPreparing === source.ticket &&
+            current() && conversationStore === store && selectedProjection.metadata.sessionId == next },
+            admitted = { id, error ->
+                val owned = finishJournalPreparation(source.ticket)
+                if (id == null || error != null) {
+                    deviceReadPort.releaseJournalOrganize(source.session, source.generation, source.ref)
+                    if (owned && current() && conversationStore === store && selectedProjection.metadata.sessionId == next)
+                        selectConversation(previous)
+                    reply(null, error ?: "mobile.journal.admission_unconfirmed")
+                } else {
+                    reply(JSONObject().put("accepted", true).put("run_id", id), null)
+                    if (owned && current() && conversationStore === store && selectedProjection.metadata.sessionId == next)
+                        activity.openPlanningAnalysisConversation()
+                }
+            })
     }
 
     fun upgradeJournalComponent(expectedRevision: Long, reply: (JSONObject?, String?) -> Unit) {
@@ -9395,7 +9597,7 @@ private class HubOwner private constructor(private val context: Context) {
 
     fun submit(value: String, inputModality: String? = null, accepted: () -> Unit = {},
         stillCurrent: () -> Boolean = { true }, admitted: ((String?, String?) -> Unit)? = null,
-        attachmentTokens: List<String> = emptyList(), preserveComposerDraft: Boolean = false) {
+        attachmentTokens: List<String> = emptyList(), preserveComposerDraft: Boolean = false, journal: JournalSubmission? = null) {
         MobileDiagnosticLog.record("submit.requested", "ready=$ready recovery=$recoveryRequired voice=${inputModality != null}")
         require(inputModality == null || inputModality == VOICE_INPUT_MODALITY)
         require(attachmentTokens.isEmpty() || inputModality == null)
@@ -9449,7 +9651,7 @@ private class HubOwner private constructor(private val context: Context) {
         }
         val submissionCurrent = { originalScope() && waitRevision == interactionWaitRevision }
         val proceed = { submitPrepared(value, inputModality, accepted, submissionCurrent, admitted,
-            attachmentTokens, submittedSessionId, submittedWorkMode, inputAttachments, previewAccepted, restoreDraft) }
+            attachmentTokens, submittedSessionId, submittedWorkMode, inputAttachments, previewAccepted, restoreDraft, journal) }
         submittedAttachmentBinding = attachmentBinding
         if (previewAccepted) publish()
         if (!ready || recoveryRequired) {
@@ -9471,7 +9673,7 @@ private class HubOwner private constructor(private val context: Context) {
     private fun submitPrepared(value: String, inputModality: String?, accepted: () -> Unit,
         stillCurrent: () -> Boolean, admitted: ((String?, String?) -> Unit)?, attachmentTokens: List<String>,
         submittedSessionId: String, submittedWorkMode: String, inputAttachments: List<MobileUserAttachmentPort.Prepared>,
-        previewAccepted: Boolean = false, restoreDraft: () -> Unit = {}) {
+        previewAccepted: Boolean = false, restoreDraft: () -> Unit = {}, journal: JournalSubmission? = null) {
         val samePathInsertion = activeRunSessionId == submittedSessionId &&
             waitingInteractionRunId != activeRunId && pendingInteraction == null
         if (!stillCurrent() || !ready || recoveryRequired || busy || microphoneBusy ||
@@ -9486,9 +9688,28 @@ private class HubOwner private constructor(private val context: Context) {
         hasError = false
         publish()
         enqueue(
+            onDiscarded = {
+                if (journal != null) {
+                    val owned = finishJournalPreparation(journal.ticket)
+                    val clearWait = owned && !closing && journal.session == identityState.optString("auth_session_id") &&
+                        journal.generation == identityState.optLong("generation")
+                    if (clearWait) {
+                        busy = false
+                        if (status == text(R.string.status_submitting)) {
+                            status = text(R.string.status_bridge_error)
+                            hasError = true
+                        }
+                    }
+                    // Send no admission claim and never retry a discarded result.
+                    // The callback releases only this grant if it has not already been bound.
+                    admitted?.invoke(null, "component.scope_changed")
+                    if (clearWait) publish()
+                }
+            },
             task = {
                 check(stillCurrent()) { "mobile.wake.capture_scope_changed" }
-                if (attachmentTokens.isEmpty()) call("submit", value, submittedSessionId, submittedWorkMode, inputModality.orEmpty())
+                if (journal != null) call("submit_journal_organize", journal.ref, submittedSessionId, journal.format, journal.session, journal.generation)
+                else if (attachmentTokens.isEmpty()) call("submit", value, submittedSessionId, submittedWorkMode, inputModality.orEmpty())
                 else call("submit_with_attachments", value, submittedSessionId, submittedWorkMode, JSONArray(attachmentTokens).toString())
             },
             success = { result ->

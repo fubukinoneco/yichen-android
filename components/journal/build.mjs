@@ -9,7 +9,7 @@ const {renderToStaticMarkup} = require("react-dom/server");
 const icons = require("lucide-react");
 const manifest = JSON.parse(await readFile(path.join(root, "component.json"), "utf8"));
 const files = {};
-for (const name of ["index.html", "styles.css", "main.js"]) {
+for (const name of ["index.html", "styles.css", "main.js", "book.js", "viewer.js"]) {
   let source = await readFile(path.join(root, "src", name), "utf8");
   if (name === "index.html") source = source.replace(/\{\{(\w+)\}\}/g, (_, icon) => {
     if (!icons[icon]) throw new Error(`Unknown icon: ${icon}`);

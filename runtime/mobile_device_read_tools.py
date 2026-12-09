@@ -38,6 +38,7 @@ from mobile_device_approval import (
 )
 from mobile_tool_result_budget import fit_text_result
 from mobile_phone_progress import PhoneProgress, PHONE_PROGRESS_STOP_CODE, PHONE_PROGRESS_STOP_MESSAGE
+from mobile_journal_skill import IMAGE_MARKER as JOURNAL_PAGE_ONCE_MARKER
 
 
 PACKAGE_ID = "beichen.behavior.android.device_read"
@@ -69,6 +70,7 @@ MAX_IMAGE_BYTES = 256 * 1024
 MAX_TASK_UPLOAD_IMAGES = 64
 IMAGE_ONCE_MARKER = "android_device_read_image_once"
 MEDIA_FRAME_ONCE_MARKER = "android_multimedia_frame_once"
+_OWNER_IMAGE_MARKERS = frozenset({MEDIA_FRAME_ONCE_MARKER, JOURNAL_PAGE_ONCE_MARKER})
 _IMAGE_PROVIDERS = WeakValueDictionary()
 _ADMITTED_MEDIA_PROVIDERS = WeakValueDictionary()
 _IMAGE_HOOK_LOCK = threading.Lock()
@@ -341,7 +343,7 @@ def install_device_read_metadata():
 class AndroidDeviceReadPort:
     """Callable adapter for DeviceAccess.agentReadJson; constructing it does no I/O."""
     def __init__(self, native_call, *, control_call=None, cancel_call=None, uploaded_images_call=None,
-                 personal_context_call=None, documents_port=None):
+                 personal_context_call=None, documents_port=None, journal_port=None):
         if not callable(native_call):
             raise TypeError("native_call must be callable")
         self.native_call = native_call
@@ -358,6 +360,7 @@ class AndroidDeviceReadPort:
             raise TypeError("personal_context_call must be callable")
         self.personal_context_call = personal_context_call
         self.documents_port = documents_port
+        self.journal_port = journal_port
 
     def personal_context(self, auth_session_id):
         """Read the already available date/weather projection; never acquire location."""
@@ -678,8 +681,8 @@ class _TextPage:
 
 
 def _admitted_image_message(message):
-    return any(part.media is not None and (part.media.metadata.get(IMAGE_ONCE_MARKER) is True
-        or part.media.metadata.get(MEDIA_FRAME_ONCE_MARKER) is True) for part in message.content)
+    return any(part.media is not None and any(part.media.metadata.get(marker) is True
+        for marker in (*_OWNER_IMAGE_MARKERS, IMAGE_ONCE_MARKER)) for part in message.content)
 
 
 def register_admitted_media_projection(provider):
@@ -689,7 +692,7 @@ def register_admitted_media_projection(provider):
     screenshot receipt, chat attachment or second Runner hook is manufactured.
     """
     from core.beichen_hub.agent import runner
-    if (getattr(provider, "projection_marker", None) != MEDIA_FRAME_ONCE_MARKER
+    if (getattr(provider, "projection_marker", None) not in _OWNER_IMAGE_MARKERS
             or not callable(getattr(provider, "take_image_message", None))
             or not callable(getattr(provider, "_assert_projected_image", None))
             or not getattr(runner.page_capture_model_messages, "android_device_read_image", False)):
@@ -699,12 +702,18 @@ def register_admitted_media_projection(provider):
 
 
 def _assert_admitted_image(phone_provider, message, run_id):
-    if not any(part.media is not None and part.media.metadata.get(MEDIA_FRAME_ONCE_MARKER) is True
-            for part in message.content):
+    markers = {marker for part in message.content if part.media is not None
+        for marker in (*_OWNER_IMAGE_MARKERS, IMAGE_ONCE_MARKER) if part.media.metadata.get(marker) is True}
+    if not markers:
+        return False
+    if markers == {IMAGE_ONCE_MARKER}:
         return phone_provider._assert_projected_image(message, run_id)
+    if len(markers) != 1 or not markers <= _OWNER_IMAGE_MARKERS:
+        raise DeviceReadError("image_projection_binding_invalid")
+    marker = next(iter(markers))
     with _IMAGE_HOOK_LOCK:
         providers = [item for item in _ADMITTED_MEDIA_PROVIDERS.values()
-            if getattr(item, "projection_marker", None) == MEDIA_FRAME_ONCE_MARKER
+            if getattr(item, "projection_marker", None) == marker
             and item.scope == phone_provider.scope and not getattr(item, "_closed", True)]
     if len(providers) != 1:
         raise DeviceReadError("image_projection_binding_invalid")

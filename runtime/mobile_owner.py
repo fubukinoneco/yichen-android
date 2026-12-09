@@ -174,6 +174,7 @@ class MobileBeichenOwner:
         self._device_provider = None
         self.data_charts = None
         self.multimedia = None
+        self.journal_notes = None
         self.phone_operations = None
         self.local_only = local_only
         self.planning_service = planning_service
@@ -210,14 +211,17 @@ class MobileBeichenOwner:
             if formal_host is not None:
                 from xingshi_context import SqliteFormalMemoryContextProvider
                 from mobile_formal_host import AuthenticatedContextProvider
+                from mobile_journal_ingress import JournalNotebookActiveStatus
                 self.formal_context = AuthenticatedContextProvider(formal_host.identity,
-                    SqliteFormalMemoryContextProvider(formal_host.memory, formal_host.context_scope))
+                    SqliteFormalMemoryContextProvider(formal_host.memory, formal_host.context_scope),
+                    omit=self._isolated_journal_query)
                 ports = {
                     "identity_projection_port": formal_host.identity_port,
                     "governance_projection_port": formal_host.governance_port,
                     "capability_effect_authorizer": formal_host.effect_authorizer.authorize_tool,
                     "beichen_effect_authorizer": formal_host.effect_authorizer.authorize_beichen_tool,
                     "additional_context_providers": (self.formal_context,),
+                    "notebook_active_status_provider": JournalNotebookActiveStatus(self._isolated_journal_query),
                 }
             from mobile_user_data_retention import preflight, confirm_initialized, retained_xingshi_config
             graph_config = retained_xingshi_config(self.root)
@@ -633,6 +637,9 @@ class MobileBeichenOwner:
                                   ("debug.json", {"schema_version": "1.0", "console": False, "jsonl_path": None})):
             (directory / filename).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
+    def _isolated_journal_query(self, query):
+        return self.journal_notes is not None and self.journal_notes.owns_query(query)
+
     def _compose_mobile_runtime(self):
         app = self.app
         original = app.runtime
@@ -763,12 +770,23 @@ class MobileBeichenOwner:
             phone_alarm_provider = MobilePhoneAlarmProvider(self.formal_host, self.phone_alarm_port)
             app.mobile_phone_alarm = phone_alarm_provider
             providers.append(phone_alarm_provider)
+            from mobile_journal_notes import MobileJournalNotesProvider, supports_journal_port
+            journal_port = getattr(self.device_read_port, "journal_port", None)
+            if supports_journal_port(journal_port):
+                from mobile_journal_skill import install_journal_note_metadata
+                install_journal_note_metadata()
+                self.journal_notes = MobileJournalNotesProvider(self, journal_port)
+                providers.append(self.journal_notes)
             if (self.device_read_port is not None and self.channel_catalog is not None
                     and self.channel_projection is not None):
                 install_device_read_image_projection(device_provider, channel_catalog=self.channel_catalog,
                     expected_bindings=self.channel_projection.bindings["beichen"],
                     channel_projection=self.channel_projection)
                 self.multimedia.install_vision()
+                if self.journal_notes is not None:
+                    from mobile_device_read_tools import register_admitted_media_projection
+                    register_admitted_media_projection(self.journal_notes)
+                    self.journal_notes._vision_installed = True
         app.capability_registry = CapabilityRegistry(
             providers=tuple(providers),
             persona_store=app.persona_store, config=CapabilitiesConfig(worker_threads=2),
@@ -787,6 +805,9 @@ class MobileBeichenOwner:
             policy = MobileSequenceAuthoringAuthorizationPolicy(sequence_authoring_provider, delegate=policy)
             policy = MobileBeichenToolAuthoringAuthorizationPolicy(tool_authoring_provider, delegate=policy)
             policy = MobileSequenceMcpAuthoringAuthorizationPolicy(mcp_authoring_provider, delegate=policy)
+            if self.journal_notes is not None:
+                from mobile_journal_ingress import MobileJournalAuthorizationPolicy
+                policy = MobileJournalAuthorizationPolicy(delegate=policy)
         app.capability_executor = CapabilityExecutor(
             registry=app.capability_registry, recorder=app.xingshi_graph.recorder,
             config=CapabilitiesConfig(worker_threads=2),
@@ -852,6 +873,8 @@ class MobileBeichenOwner:
                         self.data_charts.abandon_run(run_id)
                     if self.multimedia is not None:
                         self.multimedia.abandon_run(run_id)
+                    if self.journal_notes is not None:
+                        self.journal_notes.abandon_run(run_id)
                 if self._application_started and self._configuration_active:
                     self.automatic_tasks.signal()
                     self._publish_automatic_activity()
@@ -1387,6 +1410,8 @@ class MobileBeichenOwner:
             self._first_cleanup_failure["lifecycle_after"] = self.app.runtime.lifecycle_status.value
 
     def _stop_application(self):
+        if self.journal_notes is not None:
+            self.journal_notes.close()
         if getattr(self, "phone_operations", None) is not None:
             self.phone_operations.close()
         if self._device_provider is not None:

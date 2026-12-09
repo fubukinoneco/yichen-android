@@ -1,8 +1,8 @@
 # Windows PowerShell 源码构建
 
-适用版本：`0.2.3`，`versionCode = 86`。源码仓库为 [fubukinoneco/yichen-android](https://github.com/fubukinoneco/yichen-android)，与 Windows 桌面端主仓库 `fubukinoneco/yichen` 独立维护。
+适用版本：`0.2.4`，`versionCode = 87`。源码仓库为 [fubukinoneco/yichen-android](https://github.com/fubukinoneco/yichen-android)，与 Windows 桌面端主仓库 `fubukinoneco/yichen` 独立维护。
 
-只想安装使用时，优先在本仓库的 [v0.2.3 Release](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.3) 下载完整签名 APK。该 APK 已包含语音识别、语音合成和唤醒模型，不需要另行下载模型。下面的步骤面向需要自行构建的开发者；开发签名包不能直接覆盖官方正式签名安装。
+只想安装使用时，优先在本仓库的 [Releases](https://github.com/fubukinoneco/yichen-android/releases) 下载完整签名 APK。完整 APK 包含语音识别、语音合成和唤醒模型，不需要另行下载模型。下面的步骤面向需要自行构建的开发者；开发签名包不能直接覆盖官方正式签名安装。
 
 源码不包含任何模型权重。词表、词典、FST、模型清单和第三方许可保留在源码中；权重由你从固定上游地址下载到本机。不要把下载的 `.onnx`、构建缓存、签名文件或个人配置提交到仓库。
 
@@ -21,14 +21,14 @@ gh auth setup-git
 if ($LASTEXITCODE -ne 0) { throw 'Git credential setup failed.' }
 
 $Source = 'C:\src\yichen-android'
-git -c core.longpaths=true clone --branch v0.2.3 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
+git -c core.longpaths=true clone --branch v0.2.4 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
 if ($LASTEXITCODE -ne 0) { throw 'Clone failed. Check repository access and the release tag.' }
 git -C $Source config core.longpaths true
 if ($LASTEXITCODE -ne 0) { throw 'Local Git configuration failed.' }
 Set-Location -LiteralPath $Source
 ```
 
-如果不用 Git，可在浏览器中打开仓库，选择 `v0.2.3` 标签，再使用 `Code > Download ZIP`，解压后把 `$Source` 设为包含 `settings.gradle.kts` 的目录。
+上面的命令在 `v0.2.4` 标签发布后可用。如果不用 Git，可在浏览器选择对应源码版本，再使用 `Code > Download ZIP`，解压后把 `$Source` 设为包含 `settings.gradle.kts` 的目录。
 
 ## 2. 安装明确版本的构建工具
 
@@ -138,7 +138,7 @@ if ($LASTEXITCODE -ne 0) { throw 'SDK license acceptance failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'SDK package installation failed.' }
 ```
 
-此路径不需要 Android Studio、NDK、Rust、CMake 或模拟器。Gradle 直接打包源码中已有的两种 ABI 的 `libyichen_identity_bridge.so` 和 `libyichen_planning_domain.so`，以及 `third_party/sherpa-onnx/1.13.4/sherpa-onnx-1.13.4.aar`。本指南不等同于从零重新编译 Rust 原生库；改动原生源码需另行准备对应 NDK、Rust 目标和依赖闭包，既有内部 native 脚本不能当作新机器的一键保证。
+Gradle 直接打包源码中已有的两种 ABI 的 `libyichen_identity_bridge.so` 和 `libyichen_planning_domain.so`，以及 `third_party/sherpa-onnx/1.13.4/sherpa-onnx-1.13.4.aar`。这些库不在本指南中重新编译。三星笔记独立转换器需要 NDK r27c 和 Rust 1.95.0，按[日志转换器构建说明](./journal-renderer.md#为开发-apk-构建三星转换器)准备并构建，不需要 Android Studio、CMake 或模拟器。
 
 ## 3. 下载精确模型到精确路径
 
@@ -189,6 +189,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Model verification failed.' }
 
 ## 4. 构建开发 APK
 
+先完成[三星转换器构建](./journal-renderer.md#为开发-apk-构建三星转换器)。Gradle 会检查所选 ABI、对应源码资产及适配器版本；开发 APK 构建命令不会代替你下载依赖或编译转换器。
+
 同一个 PowerShell 窗口中，前面的 `$JavaHome`、`$AndroidSdk`、`$GradleHome`、`$NodePath` 和 `$PythonPath` 已指向工具。重新开窗口后需要重新设置这五个绝对路径。`JavaHome` 表示 JDK 根目录，也可用参数别名 `-JAVA_HOME`；`NodePath`、`PythonPath` 必须指向具体 EXE。路径含空格可以使用，不需要作者机器上的任何目录或预先存在的 `.cache`。
 
 ```powershell
@@ -210,7 +212,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Source build failed.' }
 ARM64 输出为：
 
 ```text
-dist/source/arm64-v8a/yichen-android-0.2.3-source-debug.apk
+dist/source/arm64-v8a/yichen-android-0.2.4-source-debug.apk
 ```
 
 构建 x86_64 模拟器包时，重新运行同一命令并改为 `-Abi x86_64`，输出位于 `dist/source/x86_64/`。每次只构建一个 ABI。
@@ -223,11 +225,11 @@ dist/source/arm64-v8a/yichen-android-0.2.3-source-debug.apk
 
 常见失败：
 
-- 私有仓库 `404`、clone 或 Release 下载失败：确认当前 GitHub 账号已有仓库权限，使用正常浏览器/CLI 凭据，不用含 token 的链接。
+- 标签、clone 或 Release 下载失败：核对当前版本和 GitHub 发布页面；源码标签与 APK 附件都必须实际存在，不用含 token 的链接。
 - 找不到工具或版本不符：核对五个显式路径；`JavaHome`/`GradleHome` 是目录，`NodePath`/`PythonPath` 是 EXE。
 - `local.properties` 存在：它可能覆盖显式 SDK 路径。先自行检查并移开该本机文件，脚本不会重写它。
 - 模型或支持文件 SHA 不符：立即停止。保留并检查自己的文件，支持资源可从原 tag 恢复；不要关闭校验或让下载脚本强制覆盖。Git 的 `.gitattributes` 保留这些资源的原始字节，避免换行转换破坏校验。
-- 网络或 Maven/npm 解析失败：排查当前网络/代理及上游可用性，再重试；不要把失败当作缺少 Rust 编译步骤。
+- 网络或 Maven/npm、三星上游源码／crate 下载失败：排查当前网络/代理及上游可用性，不要跳过完整性验证。
 - 原生 `.so`、AAR 或 wheel 缺失：检查是否完整下载源码树及二进制依赖。构建器不会偷偷改用另一套原生实现。
 
 本发布源码的构建入口、参数、资源完整性和本地夹具逻辑经过检查；这不表示已在一台全新 Windows 机器上完成环境安装、完整下载与构建验收，也不表示重新编译原生库或任意设备运行已得到验证。

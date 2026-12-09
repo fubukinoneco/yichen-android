@@ -182,7 +182,7 @@ def identity_initialize(data_dir: str, secret_store, timezone_name: str = "UTC",
                     cancel_call=getattr(device_read_port, "cancelRun", None),
                     uploaded_images_call=getattr(device_read_port, "agentUploadedImagesJson", None),
                     personal_context_call=getattr(device_read_port, "personalContextJson", None),
-                    documents_port=device_read_port)
+                    documents_port=device_read_port, journal_port=device_read_port)
             if phone_alarm_port is not None:
                 from mobile_phone_alarm import AndroidPhoneAlarmPort
                 _phone_alarm_port = AndroidPhoneAlarmPort(phone_alarm_port.agentAlarmJson,
@@ -770,6 +770,19 @@ def submit(text: str, session_id: str, work_mode_override: str = "", input_modal
         kwargs = {"input_modality": modality} if modality is not None else {}
         return _json(owner.submit(text, session_id,
             int(work_mode_override) if work_mode_override else None, **kwargs))
+
+
+@_backup_admission.entry
+def submit_journal_organize(source_ref: str, session_id: str, output_format: str,
+                            auth_session_id: str, auth_generation: int) -> str:
+    """Native reader ingress; a chat message never carries a journal grant."""
+    from mobile_journal_ingress import submit_journal_organize as submit_granted
+    from mobile_journal_notes import reject
+    with _lock, _require_identity().authenticated_operation() as snapshot:
+        if (not isinstance(auth_session_id, str) or type(auth_generation) is not int
+                or snapshot["auth_session_id"] != auth_session_id or snapshot["generation"] != auth_generation):
+            reject("identity_binding_changed")
+        return _json(submit_granted(_require_owner(), source_ref, session_id, output_format))
 
 
 @_backup_admission.entry
@@ -1430,7 +1443,17 @@ def _component_page_operation(operation, payload):
     if operation == "list" and not payload:
         return pages.list(authorize=_authorize_component_page_read)
     if operation == "load" and set(payload) == {"component_id"}:
-        return pages.load_page(payload["component_id"], authorize=_authorize_component_page_read)
+        page = pages.load_page(payload["component_id"], authorize=_authorize_component_page_read)
+        if payload["component_id"] == "user.journal":
+            approved = _bundled_journal_materials()
+            if all(page.get(key) == approved[key] for key in ("manifest", "files")):
+                page["journal_reader"] = True
+        return page
+    if operation == "authorize_journal_surface" and set(payload) == {"component_id", "publication_ref", "operation"}:
+        if payload["operation"] not in {"journal.sources.pick", "journal.sources.image", "journal.entries.organize"}:
+            raise ComponentPageError("operation_not_allowed")
+        return pages.authorize_page_call(payload["component_id"], payload["publication_ref"], payload["operation"],
+            authorize=_authorize_component_page_read, approved_journal=_bundled_journal_materials())
     if operation == "upgrade_journal" and set(payload) == {"expected_revision"}:
         return pages.upgrade_journal(_bundled_journal_materials(), payload["expected_revision"],
             authorize=_authorize_component_page_read)

@@ -22,7 +22,9 @@ MAX_COMPONENTS = 64
 WORKBENCH_APIS = frozenset({"workbench.task.submit", "workbench.task.get", "workbench.task.cancel",
     "workbench.terminal_report.pull", "workbench.terminal_report.ack"})
 JOURNAL_APIS = frozenset({"journal.storage.status", "journal.storage.choose", "journal.entries.list",
-    "journal.entries.open", "journal.entries.save", "journal.entries.delete", "journal.entries.recover"})
+    "journal.entries.open", "journal.entries.save", "journal.entries.delete", "journal.entries.recover",
+    "journal.entries.read_page", "journal.sources.pick", "journal.sources.discard", "journal.sources.order",
+    "journal.sources.image", "journal.entries.organize", "journal.reader.fullscreen"})
 COMPONENT_ICONS = frozenset({"file", "notebook", "lightbulb", "calendar", "check", "layers"})
 _ID = re.compile(r"user\.[a-z][a-z0-9_]{0,47}(?:\.[a-z][a-z0-9_]{0,47}){0,3}\Z")
 _PATH = re.compile(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.(?:html|css|js)\Z")

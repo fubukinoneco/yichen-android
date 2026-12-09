@@ -1,0 +1,13 @@
+[package]
+name = "yichen-journal-sdocx"
+version = "1.0.1"
+edition = "2024"
+rust-version = "1.92"
+license = "GPL-3.0"
+publish = false
+
+[dependencies]
+sdocx = { path = "../upstream/sdocx-sdocx-cli-v1.0.1/crates/sdocx", version = "=1.1.0", features = ["pdf"] }
+resvg = "=0.47.0"
+roxmltree = "=0.21.1"
+serde_json = "=1.0.151"

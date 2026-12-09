@@ -39,6 +39,16 @@ if (Test-Path -LiteralPath (Join-Path $Root 'local.properties')) {
     throw 'local.properties may override -AndroidSdk. Move it aside before using this explicit-path build script.'
 }
 $WheelAbi = $Abi.Replace('-', '_')
+$JournalRoot = Join-Path $Root '.cache/journal-sdocx/package'
+foreach ($Relative in @(
+    "jniLibs/$Abi/libyichen_journal_sdocx.so",
+    'assets/third_party/journal_sdocx/LICENSE', 'assets/third_party/journal_sdocx/BUILD.md',
+    'assets/third_party/journal_sdocx/source.zip', 'assets/third_party/journal_sdocx/distribution.json'
+)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $JournalRoot $Relative) -PathType Leaf)) {
+        throw 'Stage the Samsung renderer and corresponding source first. See docs-public/journal-renderer.md.'
+    }
+}
 foreach ($Relative in @(
     'web/package-lock.json', 'web/build.mjs', 'web/chart-renderer/build.mjs', 'requirements-android.txt',
     'third_party/sherpa-onnx/1.13.4/sherpa-onnx-1.13.4.aar',
