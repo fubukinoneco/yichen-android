@@ -807,7 +807,7 @@ class MobileBeichenOwner:
             policy = MobileSequenceMcpAuthoringAuthorizationPolicy(mcp_authoring_provider, delegate=policy)
             if self.journal_notes is not None:
                 from mobile_journal_ingress import MobileJournalAuthorizationPolicy
-                policy = MobileJournalAuthorizationPolicy(delegate=policy)
+                policy = MobileJournalAuthorizationPolicy(delegate=policy, notes=self.journal_notes)
         app.capability_executor = CapabilityExecutor(
             registry=app.capability_registry, recorder=app.xingshi_graph.recorder,
             config=CapabilitiesConfig(worker_threads=2),
@@ -905,6 +905,9 @@ class MobileBeichenOwner:
             disclosure_repository=app.runtime_state.capability_disclosures,
             interaction_response_supported=lambda event: event.source.adapter == "native_frontend",
         )
+        if isinstance(app.llm_core_runtime, MobileCoreRuntime):
+            app.llm_core_runtime.bind_chat_timeout_diagnostics(
+                app.agent_runner, getattr(self.automatic_task_port, "recordDiagnosticJson", None))
         from mobile_tool_contract_feedback import install_tool_contract_feedback
         from mobile_work_modes import install_native_work_mode_priority
         install_native_work_mode_priority(app)

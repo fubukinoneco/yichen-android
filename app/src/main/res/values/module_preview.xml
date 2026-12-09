@@ -8,4 +8,6 @@
     <string name="ui_module_preview_inspiration">按自定义模板生成灵感，筛选候选内容并组合结果。</string>
     <string name="ui_component_page_unavailable">暂时无法打开组件</string>
     <string name="ui_component_page_loading">正在打开组件</string>
+    <string name="ui_journal_publication_recovery">当前日志页面不是这个版本的官方发布。可在组件预览中确认升级，日志文件、组件草稿和旧发布都会保留。</string>
+    <string name="ui_journal_open_component_preview">前往组件预览</string>
 </resources>

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -460,6 +461,21 @@ internal class MobileUserAttachmentPort(context: Context, private val foreground
             .put("reference", true).put("reason", if (available.isSuccess) JSONObject.NULL else "original_file_unavailable_or_read_permission_expired")).toString()
     }
 
+    fun openReferenceForViewing(source: UserAttachmentProjection, sessionId: String, authSessionId: String, generation: Long,
+        scopeCurrent: () -> Boolean): () -> ParcelFileDescriptor {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        require(source.localReference)
+        val bound = lock.withLock { currentBinding(sessionId, authSessionId, generation) }
+        val registry = checkNotNull(localFiles) { "mobile.attachments.reference_unavailable" }
+        val original = registry.source(source.token, sessionId, authSessionId, generation)
+        require(original.name == source.filename && original.mime == source.mimeType && (original.size ?: -1L) == source.sizeBytes) {
+            "mobile.attachments.reference_changed"
+        }
+        fun current() = binding == bound && scopeCurrent()
+        check(current())
+        return { check(current()); registry.open(original, authSessionId, generation) }
+    }
+
     fun copyAttachmentToSink(source: UserAttachmentProjection, sessionId: String, authSessionId: String,
         generation: Long, sink: ResponseAttachmentSink): Long {
         check(Looper.myLooper() != Looper.getMainLooper())
@@ -471,7 +487,7 @@ internal class MobileUserAttachmentPort(context: Context, private val foreground
             require(original.size == source.sizeBytes && original.name == source.filename && original.mime == source.mimeType) {
                 "mobile.attachments.reference_changed"
             }
-            val destination = sink.destination
+            val destination = requireNotNull(sink.destination)
             val sameDocument = original.uri == destination || runCatching {
                 original.uri.authority == destination.authority && android.provider.DocumentsContract.getDocumentId(original.uri) ==
                     android.provider.DocumentsContract.getDocumentId(destination)

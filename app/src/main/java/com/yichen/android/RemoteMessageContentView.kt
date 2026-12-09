@@ -39,7 +39,15 @@ internal class RemoteMessageContentView(context: Context, profile: UiDisplayProf
                         if (result.isSuccess) "已保存" else if (result.exceptionOrNull()?.message?.contains("cancelled") == true) "已取消"
                         else "保存未完成，请检查所选位置与来源连接", android.widget.Toast.LENGTH_LONG).show()
                 } } },
-                availability = mediaAvailable?.let { available -> { complete -> available(messageId, partId, complete) } })
+                availability = mediaAvailable?.let { available -> { complete -> available(messageId, partId, complete) } },
+                openInSystem = loadMedia?.let { loader -> { pending, complete ->
+                    val scope = currentScope()
+                    if (scope == null || !pending()) complete(Result.failure(IllegalStateException("mobile.chat_media.scope_changed")))
+                    else loader(messageId, partId) { result -> complete(result.mapCatching { file ->
+                        check(pending() && currentScope() == scope) { "mobile.chat_media.scope_changed" }
+                        ChatMediaOpenSource.file(file, size, current = { currentScope() == scope })
+                    }) }
+                } })
         }
         if (fileAttachments != null) {
             for (file in fileAttachments) {

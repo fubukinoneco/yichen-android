@@ -37,6 +37,13 @@ class _SequenceTaskObservation:
 
 _SEQUENCE_TASK_OBSERVATION = ContextVar("mobile_sequence_task_observation", default=None)
 _CORE_REQUEST_CANCELLATION = ContextVar("mobile_core_request_cancellation", default=None)
+_CHAT_TIMEOUT_OBSERVATION = ContextVar("mobile_chat_timeout_observation", default=None)
+
+
+def _observe_chat_stage(stage):
+    observation = _CHAT_TIMEOUT_OBSERVATION.get()
+    if observation is not None:
+        observation.stage(stage)
 
 
 class QueuedHttpTransport:
@@ -83,6 +90,7 @@ class QueuedHttpTransport:
             ticket = self.queue.enqueue(
                 self.channel_id, deadline=None if budget is None else budget.deadline,
             )
+            _observe_chat_stage("fifo_waiting")
             wire_event(diagnostic_call, "wire.queue.wait")
             lease = self.queue.acquire(
                 ticket, cancellation_check=cancelled
@@ -96,6 +104,7 @@ class QueuedHttpTransport:
             raise ProviderError(ErrorInfo(code="QUEUE-001", module="QUEUE",
                                           message="Mobile channel admission unavailable", retryable=True)) from exc
         try:
+            _observe_chat_stage("fifo_acquired")
             wire_event(diagnostic_call, "wire.queue.acquired")
             check_admission()
             yield
@@ -107,7 +116,11 @@ class QueuedHttpTransport:
         try:
             with self._slot(call):
                 wire_event(call, "wire.transport.enter")
-                result = self.transport.request_json(*args, **kwargs)
+                _observe_chat_stage("transport_entered")
+                try:
+                    result = self.transport.request_json(*args, **kwargs)
+                finally:
+                    _observe_chat_stage("transport_returned")
                 wire_receive(call, result)
             wire_finish(call)
             return result
@@ -273,8 +286,15 @@ class MobileCoreRuntime(LLMCoreRuntime):
         self._physical_work_settled = physical_work_settled
         self._physical_activity_observer = None
         self._physical_activity_error = None
+        self._chat_timeouts = None
         self._mobile_publication_cleanup_unknown = False
         super().__init__(config_dir)
+
+    def bind_chat_timeout_diagnostics(self, runner, sink):
+        if callable(sink):
+            from mobile_beichen_timeout_diagnostics import ChatTimeoutDiagnostics
+            self._chat_timeouts = ChatTimeoutDiagnostics(sink)
+            self._chat_timeouts.bind_runner(runner)
 
     def submit(self, request):
         # Publication and the original capacity/ownership admission are atomic.
@@ -338,6 +358,10 @@ class MobileCoreRuntime(LLMCoreRuntime):
 
     def _run_task(self, record):
         key = (record.generation, record.task_id)
+        diagnostics = self._chat_timeouts
+        chat_wait = None if diagnostics is None else diagnostics.worker_for(record.request)
+        if chat_wait is not None:
+            chat_wait.stage("before_fifo")
         with self._worker_lock, self._task_cancellations_lock:
             ownership = self._task_ownership.get(record.task_id)
             cancellation = (self._task_cancellations.get(record.task_id)
@@ -348,10 +372,12 @@ class MobileCoreRuntime(LLMCoreRuntime):
             self._publish_physical_activity()
             # Core's provider budget omits cancellation when no deadline is configured.
             token = _CORE_REQUEST_CANCELLATION.set(cancellation)
+            chat_token = _CHAT_TIMEOUT_OBSERVATION.set(chat_wait)
             try:
                 with formal_worker_request(record.request, record=record):
                     return super()._run_task(record)
             finally:
+                _CHAT_TIMEOUT_OBSERVATION.reset(chat_token)
                 _CORE_REQUEST_CANCELLATION.reset(token)
         finally:
             with self._physical_tasks_lock:
@@ -359,9 +385,13 @@ class MobileCoreRuntime(LLMCoreRuntime):
                 observation = self._sequence_task_observers.get(key)
                 if observation is not None:
                     observation.returned = True
-            self._publish_physical_activity()
-            if self._physical_work_settled is not None:
-                self._physical_work_settled()
+            try:
+                self._publish_physical_activity()
+                if self._physical_work_settled is not None:
+                    self._physical_work_settled()
+            finally:
+                if chat_wait is not None:
+                    chat_wait.worker_returned()
 
     def physical_execution_active_count(self):
         """Only original dispatched workers; logical cancellation is not return."""

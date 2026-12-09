@@ -32,6 +32,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Yichen"
         android:usesCleartextTraffic="false">
+        <provider android:name=".ChatMediaOpenProvider"
+            android:authorities="${applicationId}.chat_media_open"
+            android:exported="false" android:grantUriPermissions="true" />
         <receiver android:name=".MobileAutomaticTaskAlarmReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="com.yichen.android.ORIGINAL_SCHEDULE_ALARM" />

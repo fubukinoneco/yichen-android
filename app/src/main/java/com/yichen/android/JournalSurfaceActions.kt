@@ -26,7 +26,7 @@ internal class JournalSourcePicker {
     fun result(data: Intent?) { val action = pending ?: return; pending = null; delivery = { action(data) } }
     fun resume() { val action = delivery; delivery = null; action?.invoke() }
     fun close() { pending = null; delivery = null }
-    companion object { const val REQUEST = 19642 }
+    companion object { const val REQUEST = 821 }
 }
 
 internal object JournalSurfaceActions {

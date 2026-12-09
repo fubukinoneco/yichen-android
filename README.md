@@ -3,7 +3,7 @@
 <h1 align="center">易辰 Harness 安卓版（氖猫代写临时首页）</h1>
 
 > **临时首页（开源测试阶段）**
-> 本页面目前作为 **易辰安卓版** 开源准备与测试阶段的**临时首页**使用。当前源码版本（`0.2.4` / `versionCode 87`）的核心目标是**功能实测、真机升级验证、问题反馈与稳定性修复**；部分页面交互与视觉细节仍在持续迭代打磨中，正式开源首页与完整文档将在后续版本补齐。
+> 本页面目前作为 **易辰安卓版** 测试阶段的**临时首页**使用。当前版本为 `0.2.5` / `versionCode 88`。安装包及校验信息见 [0.2.5 发行页](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.5)和[安装与升级](./docs-public/install.md)。
 
 **易辰安卓版（YiChen Harness for Android）** 是 [易辰（YiChen Harness）](https://github.com/fubukinoneco/yichen) 体系下的独立 Android 客户端，定位为**本地优先（Local-First）的移动个人 AI 工作区与受控 Agent 运行宿主**。它将北辰中枢的长期对话、记忆、标准 Skill 与工具编排、独立 LLM 工作台以及个人日常面板带到手机端，同时为连接自己的可信桌面工作区保留清晰的身份与权限边界。
 
@@ -40,6 +40,8 @@
 1. **临时问一页，直接发给北辰。** 在对话里点「+」，添加纸张照片或从平板导出的页图，在**同一条消息**写「请读取这张笔记，按原意列出要点，不确定的字标出来」，再点发送。北辰按需读取，出现文件名并不表示模型已看过图片。
 2. **整本转成文档，用日志。** 在「日志」点「导入原件」，选择多张照片或一份受支持的三星、华为笔记，核对页序后保存。打开这本日志，点「AI 整理」：北辰会在独立对话中整理当前整本，可生成 Word 整理稿和独立审阅单。原件不改动。
 
+**接着整理本窗已发送的图片。** 例如在原来的北辰对话里写「请把我刚才发的三张手写图按原顺序整理成 Word，并单独给一份审阅单」。不用重新导入日志；仅使用本机当前对话中已发送且仍可读取的图片，不会去相册或其他会话替你找图。需要能直接读图的主模型和已授权的工作文件夹，两个 DOCX 分别保存至 `beichendata/documents`，见[日志与聊天整理说明](./docs-public/journal-renderer.md)。
+
 <a href="./docs-public/images/journal/river-reading-prototype.png"><img src="./docs-public/images/journal/river-reading-prototype.png" alt="历史交互样稿：河岸剖面、测量点和 0.82 米水尺读数保留在同一页" width="230"></a>
 <a href="./docs-public/images/journal/android-reading.png"><img src="./docs-public/images/journal/android-reading.png" alt="0.2.4 正式 APK 模拟器实拍：从日志阅读页发起 AI 整理" width="226"></a>
 
@@ -47,14 +49,14 @@
 
 ---
 
-## 三、安装与升级（`0.2.4`）
+## 三、安装与升级
 
 - **运行环境**：Android 14 及以上，**`arm64-v8a`** 设备（暂不提供 32 位安装包）。
-- **直接安装使用**：前往 [0.2.4 正式发行页](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.4) 下载维护者提供的 `yichen0.2.4.apk`。**不要**把转换程序源码或 GitHub 自动生成的 `Source code` 压缩包当作安装包。
+- **正式安装包**：前往 [0.2.5 发行页](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.5) 下载 `yichen0.2.5.apk`，大小及 SHA-256 见[安装手册](./docs-public/install.md)。**不要**把转换程序源码或 GitHub 自动生成的 `Source code` 压缩包当作安装包。
   - 正式 APK 已内置离线语音识别、语音合成与唤醒模型，安装后无需额外下载离线语音模型；
   - 网络大模型仍需在「设置 → 北辰中枢」自行配置渠道与 API Key，费用由对应模型服务商决定。
 - **已有用户覆盖升级（不卸载、不清数据）**：
-  - **已在 `0.2.0` 或之后成功打开过应用的用户**：使用同签名的 `0.2.4` APK 覆盖升级，保留现有身份、记忆、渠道、人格与自建 Skill。正式 0.2.3 到 0.2.4 的标准升级验收已通过，详见[安装与升级](./docs-public/install.md)。
+  - **已在 `0.2.0` 或之后成功打开过应用的用户**：使用同签名的 `0.2.5` APK 覆盖升级，保留现有身份、记忆、渠道、人格与自建 Skill。升级后请核对常用记录，详见[安装与升级](./docs-public/install.md)。
   - **早于 `0.2.0` 的旧版用户**：`0.2.0` 是必经升级检查点，请先安装并打开一次 `0.2.0` 完成升级检查，再覆盖安装新版。
   - 若系统提示签名冲突，请停止安装并核对来源，不要通过卸载旧版强行安装。
 - **从源码自行构建**：源码不包含模型权重、签名密钥或任何个人数据，开发者请参考 [Windows PowerShell 构建说明](./docs-public/build.md)（自编译开发签名包无法直接覆盖官方正式签名安装）。
@@ -63,7 +65,7 @@
 
 ## 四、问题反馈与开源准备
 
-- **测试阶段反馈**：欢迎通过 Issues 反馈问题，请附上**版本号（如 `0.2.4 / code87`）、机型与系统版本、复现步骤、预期与实际现象**。应用内支持导出诊断包（不会自动上传），提交前请自行检查并移除任何密钥、身份备份或私人信息；请勿上传私人日志原件。
+- **测试阶段反馈**：欢迎通过 Issues 反馈问题，请附上**版本号（如 `0.2.5 / code88`）、机型与系统版本、复现步骤、预期与实际现象**。应用内支持导出诊断包（不会自动上传），提交前请自行检查并移除任何密钥、身份备份或私人信息；请勿上传私人日志原件。
 - **版本演进**：详见 [CHANGELOG.md](./CHANGELOG.md)。
 - **作者**：[AtomicGlowCat](https://github.com/fubukinoneco)（与桌面端主仓库 [fubukinoneco/yichen](https://github.com/fubukinoneco/yichen) 同步独立维护）。
 

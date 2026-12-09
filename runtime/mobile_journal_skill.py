@@ -25,6 +25,8 @@ SOURCE_MODULE = "user.journal"
 SOURCE_LABEL = "日志 · AI 整理"
 IMAGE_MARKER = "android_journal_page_once"
 PAGE_ID_PATTERN = "^[0-9a-f]{32}$"
+ATTACHMENT_ID_PATTERN = "^att_[0-9a-f]{32}$"
+MAX_CHAT_NOTE_PAGES = 64
 _COORDINATE = {"type": "number", "minimum": 0, "maximum": 1}
 
 
@@ -48,8 +50,12 @@ def _definition(identifier, description, schema, *, write=False):
 DEFINITIONS = {
     item.capability_id: item for item in (
         _definition(INSPECT_ID,
-            "列出本次手机日志阅读页明确选择并授权给当前 Run 的标准页元数据、本次输出格式。用 next_index 续读清单；只读目录不是读到原页。不接受路径、书名或其他日志 ID。",
-            _object({"index": {"type": "integer", "minimum": 0, "maximum": 255}})),
+            "列出本次整理范围和输出格式。日志阅读页已选页；本机普通聊天默认取本次任务已发送的图，也可用 latest_images 选择本窗最近 N 图，或用 attachment_ids 明确指定本窗已发送图。宿主按发送顺序锁定选页。用 next_index 续读清单；不接受路径或其他窗口。",
+            {**_object({"index": {"type": "integer", "minimum": 0, "maximum": 255},
+                "latest_images": {"type": "integer", "minimum": 1, "maximum": MAX_CHAT_NOTE_PAGES},
+                "attachment_ids": {"type": "array", "minItems": 1, "maxItems": MAX_CHAT_NOTE_PAGES,
+                    "uniqueItems": True, "items": {"type": "string", "pattern": ATTACHMENT_ID_PATTERN}}}),
+                "not": {"required": ["latest_images", "attachment_ids"]}}),
         _definition(READ_PAGE_ID,
             "读本 Run 中已选择的 page_id。文字返回原文，按 next_offset 续读；图片每次只取一页，实际像素投影到下一模型请求。小字通过同页 region 的原页 0-1 归一化坐标读局部高分辨率，先看整页再定位；每次模型工具批次最多一张图片。queued_for_model、页号或尺寸不表示你已经收到图片。视觉不可用不回退 OCR。",
             _object({"page_id": {"type": "string", "pattern": PAGE_ID_PATTERN},
@@ -58,29 +64,40 @@ DEFINITIONS = {
                     "left", "top", "right", "bottom"),
                 "max_edge": {"type": "integer", "minimum": 256, "maximum": 2048}}, "page_id")),
         _definition(EXPORT_ID,
-            "经本次打开日志时的授权新建正式 DOCX 或易辰原生文档。使用预选格式及当前工作区 beichendata/documents；不接受文件路径或覆盖。完整取材后提交 blocks；自审另用 review_items，不能同次提交两类。只有读回核验回执表示保存；结果未知不得重复提交。",
+            "在当前已授权工作区 beichendata/documents 新建正式文档，不接受路径或覆盖。普通聊天格式为 DOCX，日志格式在阅读页预选。完整取材后提交 blocks；自审另用 review_items，不能同次提交两类。只有读回核验回执表示保存；结果未知不得重复提交。",
             EXPORT_SCHEMA, write=True),
     )
 }
 
 
-def note_organizing_protocol():
-    entry = resources.files("mobile_official_skills").joinpath("note-organizing", "SKILL.md")
+def _note_organizing_protocol(*, file, version, disclosure, when, when_not):
+    entry = resources.files("mobile_official_skills").joinpath("note-organizing", file)
     header, front, body = entry.read_text(encoding="utf-8").split("---\n", 2)
     metadata = json.loads(front)
     if header or metadata["name"] != "note-organizing" or metadata["metadata"]["yichen-skill"] != SKILL_ID:
         raise ValueError("Official note-organizing Skill metadata mismatch")
     body = body.strip()
-    return AbilityProtocol(protocol_id=SKILL_ID, protocol_name="日志整理", version="1.0.0",
-        description=metadata["description"], disclosure=ProtocolDisclosure.ON_REQUEST, entry_node="task",
+    return AbilityProtocol(protocol_id=SKILL_ID, protocol_name="日志整理", version=version,
+        description=metadata["description"], disclosure=disclosure, entry_node="task",
         nodes=[ProtocolNode(node_id="task", node_type=ProtocolNodeType.OUTPUT, title="日志整理三层任务说明",
             instruction=body, metadata={"argument_bindings": {"instructions": {"literal": body},
                 "tool_package_id": {"literal": PACKAGE_ID}}})],
         allowed_node_types=(ProtocolNodeType.OUTPUT,),
-        when_to_use="手机日志阅读页已发起 AI 整理，依据本次所选页整理成稿。",
-        when_not_to_use="通用文件转换、任意设备图片、没有当前日志 Run 授权时不得取材或写稿。",
+        when_to_use=when, when_not_to_use=when_not,
         output_contract="只返回指南与专用工具目录，不发起新任务、不调用模型、不授予权限。",
         metadata={"input_schema": _object({}), "model_calls": False}, tags=["journal", "notes", "android"])
+
+
+def note_organizing_protocol():
+    return _note_organizing_protocol(file="SKILL.md", version="1.1.0", disclosure=ProtocolDisclosure.CORE,
+        when="本机普通聊天要求整理该对话已发送的手写图，或手机日志阅读页发起 AI 整理。",
+        when_not="通用文件转换、相册扫描、任意路径、其他对话或外部群聊材料。")
+
+
+def previous_note_organizing_protocol():
+    return _note_organizing_protocol(file="history-1.0.0.md", version="1.0.0", disclosure=ProtocolDisclosure.ON_REQUEST,
+        when="手机日志阅读页已发起 AI 整理，依据本次所选页整理成稿。",
+        when_not="通用文件转换、任意设备图片、没有当前日志 Run 授权时不得取材或写稿。")
 
 
 def install_journal_note_metadata():
@@ -103,7 +120,7 @@ def install_journal_note_metadata():
             "enabled": definition.enabled, "llm_callable": definition.llm_callable}
 
     package = CapabilityPackage(package_id=PACKAGE_ID, display_name="日志整理",
-        description="仅手机日志阅读页显式启动的整理 Run 可读其所选标准页并保存新稿；不给会话或目录泛化访问权。")
+        description="本机聊天手写图或日志阅读页的笔记整理。先精读 beichen.notes.organize；只读选页，在已授权工作区保存新稿。")
     previous = next((item for item in registry.BECHEN_CAPABILITY_PACKAGES if item.package_id == PACKAGE_ID), None)
     if previous is not None and previous != package:
         raise ValueError("Android journal note package conflict")

@@ -2287,12 +2287,26 @@ class MainActivity : Activity() {
         page.addView(header)
         addDivider(page)
         if (authoredId != null) {
-            val status = label(R.string.ui_component_page_loading, 14f).apply { setPadding(gap(16), gap(16), gap(16), gap(16)) }
+            val status = label(R.string.ui_component_page_loading, 14f).apply {
+                setPadding(gap(16), gap(16), gap(16), gap(16))
+                if (authoredId == "user.journal") tag = "journal:opening-status"
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            }
             page.addView(status)
             owner.authoredComponentSurface(authoredId, displayProfile.percent, this) { surface, error ->
                 page.post {
                     if (isDestroyed || pages[key]?.view !== page) return@post
-                    if (surface == null) {
+                    if (authoredId == "user.journal" && error == "component.page.journal_publication_not_approved") {
+                        status.setText(R.string.ui_journal_publication_recovery)
+                        page.addView(commandButton(R.string.ui_journal_open_component_preview, R.drawable.ic_ui_layers, false).apply {
+                            tag = "journal:open-recovery"
+                            setOnClickListener {
+                                if (navigation.lastOrNull() == key && popTopPage()) navigate("module_preview")
+                            }
+                        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginStart = gap(16); marginEnd = gap(16)
+                        })
+                    } else if (surface == null) {
                         status.text = getString(R.string.ui_component_page_unavailable)
                         status.contentDescription = "${status.text} ${error.orEmpty()}"
                     } else {
@@ -3791,6 +3805,7 @@ class MainActivity : Activity() {
     private fun refreshAuthoredComponents() {
         val preview = navigation.last() == "module_preview"
         val target = (if (preview) authoredComponentsHost else homeComponentsHost) ?: return
+        val scope = authenticatedUiScope(owner.snapshot())
         if (!pendingAuthoredLists.add(target)) return
         owner.requestModule("component_pages", "list", JSONObject()) { result, _ ->
             pendingAuthoredLists.remove(target)
@@ -3827,9 +3842,13 @@ class MainActivity : Activity() {
                         text = "升级日志文件存储"
                         tag = "component:upgrade-journal"
                         setOnClickListener {
+                            if (scope == null || scope != authenticatedUiScope(owner.snapshot()) ||
+                                navigation.lastOrNull() != "module_preview" || authoredComponentsHost !== target) return@setOnClickListener
                             AlertDialog.Builder(this@MainActivity).setTitle("升级日志文件存储？")
                                 .setMessage("将启用此版本的日志页面并关闭旧日志现场，未保存的页面编辑将丢失。原定制草稿、旧发布材料和旧缓存均保留，不会跨页面来源迁移缓存。新正文保存在 AI 文件夹 / beichendata / 日志。")
                                 .setNegativeButton("取消", null).setPositiveButton("确认升级") { _, _ ->
+                                    if (isDestroyed || scope != authenticatedUiScope(owner.snapshot()) ||
+                                        navigation.lastOrNull() != "module_preview" || authoredComponentsHost !== target) return@setPositiveButton
                                     isEnabled = false
                                     owner.upgradeJournalComponent(item.optLong("revision")) { _, error ->
                                         isEnabled = true
@@ -4832,7 +4851,8 @@ class MainActivity : Activity() {
             group.append(message)
             return
         }
-        val mediaItem = owner.localMediaItem(message, sessionId, saveActivity = this)
+        val mediaItem = owner.localMediaItem(message, sessionId, saveActivity = this)?.copy(
+            openInSystem = owner.localAttachmentOpener(message, sessionId))
         val mediaGroup = localMediaGroupKey(message)
         val chatInsets = localChatMediaInsets()
         val scope: () -> String? = {
@@ -5075,8 +5095,8 @@ class MainActivity : Activity() {
         private const val COGNITION_EXPORT_REQUEST = 504
         private const val COGNITION_IMPORT_REQUEST = 505
         private const val IDENTITY_IMPORT_REQUEST = 502
-        private const val DIAGNOSTIC_EXPORT_REQUEST = 19091
-        private const val STARTUP_DIAGNOSTIC_EXPORT_REQUEST = 19092
+        private const val DIAGNOSTIC_EXPORT_REQUEST = 822
+        private const val STARTUP_DIAGNOSTIC_EXPORT_REQUEST = 823
         private const val CHAT = "chat"
         private val PAGE_KEYS = setOf(CHAT, "home", "settings", "framework", "diagnostics", "beichen", "furnace", "model", "workbench_model",
             "inspiration", "appearance", "device", "device_voice", "planning", "components", "memory", "cognition_backup", "memory_browser", "memory_maintenance", "skill", "tools",
@@ -5892,7 +5912,7 @@ private class HubOwner private constructor(private val context: Context) {
     private val activityCursors = linkedMapOf<String, Long>().apply { putAll(conversationStore.activityCursors()) }
     private val identityPresentationStores = linkedMapOf<String, ConversationStore>()
     private var displayProfile = UiDisplayProfile.resolve(conversationStore.displayPercent())
-    private var selectedProjection = conversationStore.projection(conversationStore.selected().sessionId)
+    @Volatile private var selectedProjection = conversationStore.projection(conversationStore.selected().sessionId)
     private var historyWindow = 200
     private var conversationPage = 0L
     private var conversations = conversationStore.visible(CONVERSATION_PAGE_SIZE)
@@ -7968,10 +7988,14 @@ private class HubOwner private constructor(private val context: Context) {
         beginOwnedUserAttachmentSave(activity, attachment, sessionId, null)
 
     fun beginFrameworkStickerSave(activity: MainActivity, sticker: FrameworkStickerProjection, sessionId: String) {
-        val suffix = when (sticker.mimeType) { "image/png" -> "png"; "image/jpeg" -> "jpg"; "image/gif" -> "gif"; "image/webp" -> "webp"; else -> return }
-        val source = UserAttachmentProjection(sticker.token, "${sticker.token}.$suffix", "sticker.$suffix",
-            sticker.mimeType, "image", sticker.sizeBytes, sticker.sha256)
+        val source = stickerAttachment(sticker) ?: return
         beginOwnedUserAttachmentSave(activity, source, sessionId, sticker)
+    }
+
+    private fun stickerAttachment(sticker: FrameworkStickerProjection): UserAttachmentProjection? {
+        val suffix = when (sticker.mimeType) { "image/png" -> "png"; "image/jpeg" -> "jpg"; "image/gif" -> "gif"; "image/webp" -> "webp"; else -> return null }
+        return UserAttachmentProjection(sticker.token, "${sticker.token}.$suffix", "sticker.$suffix",
+            sticker.mimeType, "image", sticker.sizeBytes, sticker.sha256)
     }
 
     private fun ownsUserAttachmentSave(value: UserAttachmentSave) =
@@ -8032,6 +8056,64 @@ private class HubOwner private constructor(private val context: Context) {
 
     private fun attachmentNotice(resource: Int) {
         android.widget.Toast.makeText(context, text(resource), android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    fun localAttachmentOpener(message: ChatMessage, sessionId: String): ChatMediaOpenReader? {
+        val response = message.attachment?.takeIf { it.exportableHint }
+        val sticker = message.sticker
+        val upload = message.userAttachment ?: sticker?.let(::stickerAttachment)
+        if (response == null && upload == null) return null
+        return open@{ pending, complete ->
+            val ticket = requestScopeFence.capture()
+            fun scopeCurrent() = requestScopeFence.accepts(ticket) && selectedProjection.metadata.sessionId == sessionId
+            fun preparing() = pending() && scopeCurrent()
+            val scopeChanged = "mobile.chat_media.scope_changed"
+            if (ticket == null || !formalIdentityAvailable() || closing || !preparing()) {
+                complete(Result.failure(IllegalStateException(scopeChanged)))
+                return@open
+            }
+            var prepared: ChatMediaOpenSource? = null
+            fun failed(code: String) {
+                prepared?.close(); prepared = null
+                complete(Result.failure(IllegalStateException(code)))
+            }
+            enqueue(lane = MobileBridgeLane.RESPONSE_ATTACHMENT_EXPORT, secrets = emptyList(),
+                onDiscarded = { failed(scopeChanged) }, task = {
+                    check(preparing()) { scopeChanged }
+                    prepared = if (response != null) {
+                        check(selectedProjection.messages.any { it.attachment == response }) { scopeChanged }
+                        val size = checkNotNull(response.sizeBytes)
+                        ChatMediaOpenProvider.stage(context, size, NewDocumentAttachmentStream.MAX_BYTES, ::preparing, ::scopeCurrent) { sink ->
+                            val result = call("response_attachment_export", response.exportRequest(ticket).toString(), sink,
+                                keepFailureReceipt = true)
+                            check(result.optBoolean("ok") && result.optString("response_id") == response.responseId &&
+                                result.optString("attachment_id") == response.attachmentId && result.optLong("size_bytes", -1L) == size) {
+                                result.optJSONObject("_host_error")?.optString("code") ?: "mobile.chat_media.unavailable"
+                            }
+                        }
+                    } else {
+                        val source = checkNotNull(upload)
+                        fun owns() = if (sticker != null) conversationStore.ownsSticker(sessionId, sticker)
+                            else conversationStore.ownsUserAttachment(sessionId, source)
+                        check(owns()) { scopeChanged }
+                        if (source.localReference) ChatMediaOpenSource(source.sizeBytes.takeIf { it >= 0 }, ::scopeCurrent,
+                            userAttachmentPort.openReferenceForViewing(source, sessionId, ticket.scope.session,
+                                ticket.scope.generation, ::scopeCurrent))
+                        else ChatMediaOpenProvider.stage(context, source.sizeBytes, MobileUserAttachmentPort.MAX_FILE_BYTES,
+                            ::preparing, ::scopeCurrent) { sink ->
+                            userAttachmentPort.copyAttachmentToSink(source, sessionId, ticket.scope.session, ticket.scope.generation, sink)
+                        }
+                    }
+                    JSONObject()
+                }, success = {
+                    if (!preparing()) failed(scopeChanged)
+                    else {
+                        val source = checkNotNull(prepared)
+                        prepared = null
+                        complete(Result.success(source))
+                    }
+                }, failure = ::failed)
+        }
     }
 
     fun identityDocumentFailure() {

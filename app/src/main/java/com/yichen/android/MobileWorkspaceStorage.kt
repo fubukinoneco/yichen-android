@@ -83,14 +83,28 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
     private val journalSources = MobileJournalSources(this.context)
     private val journalRunLock = Any()
     private val journalRuns = LinkedHashMap<String, JournalRun>()
+    private val chatNoteRuns = LinkedHashMap<String, ChatNoteRun>()
 
     private class JournalRun(val scope: Scope, val bindingId: String, val id: String, val revision: String,
         val pageIds: Set<String>, var expires: Long) {
         var conversation: String? = null
         var run: String? = null
-        var exportUnconfirmed: JournalExportFailure? = null
-        val exports = LinkedHashMap<String, Pair<String, JSONObject>>()
+        val exports = OrganizeExports()
     }
+
+    private class ChatNoteRun(val scope: Scope, val bindingId: String?, val run: String,
+        val pages: Map<String, ChatNotePage>, val expires: Long) {
+        val exports = OrganizeExports()
+    }
+
+    private class ChatNotePage(val number: Int, val source: MobileUploadImageDecoder.Source)
+
+    private class OrganizeExports {
+        var unconfirmed: JournalExportFailure? = null
+        val receipts = LinkedHashMap<String, Pair<String, JSONObject>>()
+    }
+
+    private fun clearOrganizeRuns() = synchronized(journalRunLock) { journalRuns.clear(); chatNoteRuns.clear() }
 
     fun bind(access: DeviceAccess) { this.access = WeakReference(access); access.bindWorkspaceStorage(this) }
     fun unbind(access: DeviceAccess) {
@@ -105,7 +119,7 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         if (canonical != null) require(canonical.toPath().startsWith(context.filesDir.canonicalFile.toPath()))
         if (prior?.root == canonical && prior?.session == session && prior?.generation == generation) return
         epoch += 1
-        synchronized(journalRunLock) { journalRuns.clear() }
+        clearOrganizeRuns()
         currentBinding = null; bindingReady = false
         scope = if (canonical != null && session.isNotBlank() && generation > 0 && authenticated() && identitySession() == session)
             Scope(canonical, session, generation, epoch) else null
@@ -115,12 +129,12 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
     fun invalidate() {
         epoch += 1
         scope = scope?.copy(epoch = epoch)
-        synchronized(journalRunLock) { journalRuns.clear() }
+        clearOrganizeRuns()
     }
 
     fun close() {
         closed = true; scope = null; currentBinding = null; bindingReady = false; access = WeakReference(null)
-        synchronized(journalRunLock) { journalRuns.clear() }
+        clearOrganizeRuns()
         worker.shutdown()
     }
 
@@ -836,6 +850,12 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
 
     fun releaseJournalOrganize(session: String, generation: Long, sourceRef: String, run: String?) {
         synchronized(journalRunLock) {
+            if (sourceRef.startsWith("chat-note-")) {
+                val value = chatNoteRuns[sourceRef] ?: return
+                if (value.scope.session == session && value.scope.generation == generation && value.run == run)
+                    chatNoteRuns.remove(sourceRef)
+                return
+            }
             val value = journalRuns[sourceRef] ?: return
             if (value.scope.session == session && value.scope.generation == generation && value.run == run)
                 journalRuns.remove(sourceRef)
@@ -892,6 +912,14 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         runCatching {
             val expected = journalScope(session, generation)
             journalIo(expected) {
+                if (sourceRef.startsWith("chat-note-")) {
+                    val grant = chatNoteGrant(expected, sourceRef, run)
+                    if (pageId != null) {
+                        val page = grant.pages[pageId] ?: throw JournalDocumentFailure("page_not_authorized")
+                        verifyChatNotePage(expected, sourceRef, grant, page) { Unit }
+                    }
+                    return@journalIo true
+                }
                 journalRunBook(expected, sourceRef, run) { grant, value, store, book, fence ->
                     if (pageId != null) {
                         if (pageId !in grant.pageIds) throw JournalDocumentFailure("page_not_authorized")
@@ -905,56 +933,162 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
             }
         }.getOrDefault(false)
 
+    /** The Python owner passes only descriptors from admitted messages, never a tool-supplied path. */
+    fun bindChatNoteOrganize(session: String, generation: Long, run: String, sourcesJson: String): String = try {
+        val expected = journalScope(session, generation)
+        if (run.isBlank() || run.length > 256 || sourcesJson.length > 24 * 1024)
+            throw JournalDocumentFailure("arguments_invalid")
+        journalIo(expected) {
+            val rows = JSONArray(sourcesJson)
+            if (rows.length() !in 1..64) throw JournalDocumentFailure("arguments_invalid")
+            val pages = LinkedHashMap<String, ChatNotePage>()
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                if (row.keys().asSequence().toSet() != setOf("page_id", "basename", "sha256", "size_bytes"))
+                    throw JournalDocumentFailure("arguments_invalid")
+                val id = row.opt("page_id") as? String ?: throw JournalDocumentFailure("arguments_invalid")
+                val basename = row.opt("basename") as? String ?: throw JournalDocumentFailure("arguments_invalid")
+                val sha = row.opt("sha256") as? String ?: throw JournalDocumentFailure("arguments_invalid")
+                val size = when (val bytes = row.opt("size_bytes")) {
+                    is Int -> bytes.toLong()
+                    is Long -> bytes
+                    else -> throw JournalDocumentFailure("arguments_invalid")
+                }
+                if (!MobileJournalDocuments.validId(id) || !basename.matches(Regex("$id\\.[a-z0-9]{1,10}")) ||
+                    !MobileJournalDocuments.validRevision(sha) || size !in 0..(256L * 1024 * 1024) || pages.containsKey(id))
+                    throw JournalDocumentFailure("arguments_invalid")
+                pages[id] = ChatNotePage(index + 1, MobileUploadImageDecoder.Source(basename, size, sha))
+            }
+            val ref = "chat-note-" + MobileJournalSources.token()
+            val now = SystemClock.elapsedRealtime()
+            val grant = ChatNoteRun(expected, binding(expected)?.id, run, pages, now + 30 * 60 * 1000L)
+            synchronized(journalRunLock) {
+                check(expected)
+                chatNoteRuns.entries.removeAll { it.value.expires <= now }
+                if (chatNoteRuns.size >= 8 || chatNoteRuns.values.any { it.run == run }) throw JournalDocumentFailure("busy")
+                chatNoteRuns[ref] = grant
+            }
+            okJournal(JSONObject().put("source_ref", ref))
+        }
+    } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain) }
+    catch (_: Exception) { failure("operation_unconfirmed") }
+
+    private fun chatNoteGrant(expected: Scope, sourceRef: String, run: String): ChatNoteRun = synchronized(journalRunLock) {
+        check(expected)
+        val grant = chatNoteRuns[sourceRef]
+        if (grant == null || grant.scope != expected || grant.run != run || grant.expires <= SystemClock.elapsedRealtime())
+            throw JournalDocumentFailure("run_binding_invalid")
+        grant
+    }
+
+    private fun <T> verifyChatNotePage(expected: Scope, sourceRef: String, grant: ChatNoteRun, page: ChatNotePage,
+        action: (java.io.FileDescriptor) -> T): T {
+        if (page.source.size !in 1..MobileUploadImageDecoder.MAX_SOURCE_BYTES)
+            throw JournalDocumentFailure("source_unavailable")
+        return try {
+            MobileUploadImageDecoder.withVerifiedSource(expected.root, page.source,
+                { chatNoteGrant(expected, sourceRef, grant.run) }, action)
+        } catch (error: MobileUploadImageDecoder.Failure) {
+            throw JournalDocumentFailure(if (error.code == "private_upload_source_changed") "source_changed" else "source_unavailable")
+        } catch (_: android.system.ErrnoException) {
+            throw JournalDocumentFailure("source_unavailable")
+        }
+    }
+
+    fun readChatNotePage(session: String, generation: Long, sourceRef: String, run: String, pageId: String,
+        region: JournalPageRenderer.Region?, maxEdge: Int): JournalPageRead {
+        val expected = journalScope(session, generation)
+        return journalIo(expected) {
+            val grant = chatNoteGrant(expected, sourceRef, run)
+            val page = grant.pages[pageId] ?: throw JournalDocumentFailure("page_not_authorized")
+            val summary = JSONObject().put("page_id", pageId).put("page_number", page.number).put("source_page", 1)
+                .put("kind", "image")
+            try {
+                val image = verifyChatNotePage(expected, sourceRef, grant, page) { fd ->
+                    JournalPageRenderer.readAttachedPhoto({ ParcelFileDescriptor.dup(fd) }, region, maxEdge)
+                }
+                JournalPageRead(summary.put("state", "ready"), image)
+            } catch (error: JournalPageRenderer.Failure) {
+                JournalPageRead(summary.put("state", if (error.code == "source_changed") "source_changed" else "page_unsupported"))
+            } catch (error: JournalDocumentFailure) {
+                if (error.code !in setOf("source_changed", "source_unavailable")) throw error
+                JournalPageRead(summary.put("state", error.code))
+            }
+        }
+    }
+
     fun publishJournalOrganizedDocument(session: String, generation: Long, sourceRef: String, run: String, name: String,
-        mime: String, base64Payload: String): String {
+        mime: String, base64Payload: String, chatReview: Boolean? = null): String {
         var published = false
         return try {
-        val expected = journalScope(session, generation)
-        journalIo(expected) {
-            okJournal(journalRunBook(expected, sourceRef, run) { grant, value, store, book, fence ->
-                grant.exportUnconfirmed?.let { throw it }
-                val file = MobileJournalExports.validate(name, mime, base64Payload)
-                val digest = MobileJournalDocuments.digest(file.bytes)
-                grant.exports[name]?.let { (before, result) ->
-                    if (before != digest) throw JournalDocumentFailure("export_name_conflict")
-                    return@journalRunBook result
+            val expected = journalScope(session, generation)
+            journalIo(expected) {
+                if (chatReview != null) {
+                    val grant = chatNoteGrant(expected, sourceRef, run)
+                    val value = documentBinding(expected, grant.bindingId ?: throw JournalDocumentFailure("authorization_required"))
+                    if (!name.endsWith(".docx")) throw JournalDocumentFailure("export_mime_invalid")
+                    val fence: () -> Unit = { chatNoteGrant(expected, sourceRef, run) }
+                    return@journalIo okJournal(publishOrganized(expected, value, grant.exports, name, mime, base64Payload,
+                        fence, before = {
+                            if (!chatReview) for (page in grant.pages.values) {
+                                verifyChatNotePage(expected, sourceRef, grant, page) { Unit }
+                            }
+                        }, after = fence, onPublished = { published = true }))
                 }
-                if (grant.exports.size >= 2) throw JournalDocumentFailure("export_limit")
-                val owner = journalOwner(expected, value, fence)
-                journalSources.verify(owner, book, book.pages.filter { it.id in grant.pageIds })
-                store.readBook(grant.id, grant.revision)
-                owner.check()
-                MobileSafDocuments.requireTree(context, value.tree, write = true)
-                val parent = documentFolder(expected, value, emptyList()) ?: throw JournalDocumentFailure("directory_unavailable")
-                val provider = SafJournalProvider(expected, value, parent, MobileJournalExports.MAX_BYTES,
-                    operationCheck = fence) { mime }
-                try {
-                    val result = MobileJournalExports.publish(provider, file)
-                    published = true
-                    try {
+                okJournal(journalRunBook(expected, sourceRef, run) { grant, value, store, book, fence ->
+                    val owner = journalOwner(expected, value, fence)
+                    fun verifyBook() {
                         store.readBook(grant.id, grant.revision)
                         owner.check()
-                    } catch (error: JournalDocumentFailure) {
-                        throw JournalExportFailure(error.code, true, target = result.getString("filename"))
                     }
-                    grant.exports[name] = digest to result
-                    result
-                } catch (error: JournalExportFailure) {
-                    if (error.uncertain) grant.exportUnconfirmed = error
-                    throw error
-                }
-            })
+                    publishOrganized(expected, value, grant.exports, name, mime, base64Payload, fence, before = {
+                        journalSources.verify(owner, book, book.pages.filter { it.id in grant.pageIds })
+                        verifyBook()
+                    }, after = ::verifyBook, onPublished = { published = true })
+                })
+            }
+        } catch (error: JournalExportFailure) {
+            JSONObject(failure(error.code, error.uncertain)).also {
+                if (error.uncertain && runCatching { journalScope(session, generation) }.isSuccess)
+                    it.put("recovery_presence", "inspect_before_recovery")
+                        .put("recovery_paths", JSONArray(listOfNotNull(error.pending, error.target).map { filename ->
+                            "beichendata/documents/$filename"
+                        }))
+            }.toString()
+        } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain || published) }
+        catch (_: Exception) { failure("operation_unconfirmed", published) }
+    }
+
+    private fun publishOrganized(expected: Scope, value: Binding, exports: OrganizeExports, name: String,
+        mime: String, base64Payload: String, fence: () -> Unit, before: () -> Unit, after: () -> Unit,
+        onPublished: () -> Unit): JSONObject {
+        exports.unconfirmed?.let { throw it }
+        val file = MobileJournalExports.validate(name, mime, base64Payload)
+        val digest = MobileJournalDocuments.digest(file.bytes)
+        exports.receipts[name]?.let { (prior, result) ->
+            if (prior != digest) throw JournalDocumentFailure("export_name_conflict")
+            return result
         }
-    } catch (error: JournalExportFailure) {
-        JSONObject(failure(error.code, error.uncertain)).also {
-            if (error.uncertain && runCatching { journalScope(session, generation) }.isSuccess)
-                it.put("recovery_presence", "inspect_before_recovery")
-                .put("recovery_paths", JSONArray(listOfNotNull(error.pending, error.target).map { filename ->
-                    "beichendata/documents/$filename"
-                }))
-        }.toString()
-    } catch (error: JournalDocumentFailure) { failure(error.code, error.uncertain || published) }
-    catch (_: Exception) { failure("operation_unconfirmed", published) }
+        if (exports.receipts.size >= 2) throw JournalDocumentFailure("export_limit")
+        before()
+        fence()
+        MobileSafDocuments.requireTree(context, value.tree, write = true)
+        val parent = documentFolder(expected, value, emptyList()) ?: throw JournalDocumentFailure("directory_unavailable")
+        val provider = SafJournalProvider(expected, value, parent, MobileJournalExports.MAX_BYTES, operationCheck = fence) { mime }
+        try {
+            val result = MobileJournalExports.publish(provider, file)
+            onPublished()
+            try {
+                after()
+            } catch (error: JournalDocumentFailure) {
+                throw JournalExportFailure(error.code, true, target = result.getString("filename"))
+            }
+            exports.receipts[name] = digest to result
+            return result
+        } catch (error: JournalExportFailure) {
+            if (error.uncertain) exports.unconfirmed = error
+            throw error
+        }
     }
 
     private fun call(expected: Scope, operation: String, request: JSONObject): JSONObject {

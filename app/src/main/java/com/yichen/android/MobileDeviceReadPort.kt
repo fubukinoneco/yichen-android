@@ -125,6 +125,9 @@ class MobileDeviceReadPort internal constructor(context: Context,
     fun bindJournalOrganize(session: String, generation: Long, sourceRef: String, conversation: String, run: String): Boolean =
         workspaceStorage.bindJournalOrganize(session, generation, sourceRef, conversation, run)
 
+    fun bindChatNoteOrganizeJson(session: String, generation: Long, run: String, sourcesJson: String): String =
+        workspaceStorage.bindChatNoteOrganize(session, generation, run, sourcesJson)
+
     fun journalOrganizeManifest(session: String, generation: Long, sourceRef: String, run: String): String =
         workspaceStorage.journalOrganizeManifest(session, generation, sourceRef, run)
 
@@ -141,7 +144,9 @@ class MobileDeviceReadPort internal constructor(context: Context,
         val region = if (regionJson.isEmpty()) null else JSONObject(regionJson).let {
             JournalPageRenderer.Region(it.getDouble("left"), it.getDouble("top"), it.getDouble("right"), it.getDouble("bottom"))
         }
-        val result = workspaceStorage.readJournalRunPage(session, generation, sourceRef, run, pageId, region, maxEdge)
+        val result = if (sourceRef.startsWith("chat-note-"))
+            workspaceStorage.readChatNotePage(session, generation, sourceRef, run, pageId, region, maxEdge)
+        else workspaceStorage.readJournalRunPage(session, generation, sourceRef, run, pageId, region, maxEdge)
         val reply = JSONObject().put("ok", true).put("data", result.data)
         result.image?.let { image ->
             reply.put("image", JSONObject().put("width", image.width).put("height", image.height).put("mime", image.mime)
@@ -157,6 +162,10 @@ class MobileDeviceReadPort internal constructor(context: Context,
     fun publishJournalOrganizedDocument(session: String, generation: Long, sourceRef: String, run: String,
         name: String, mime: String, base64Payload: String): String =
         workspaceStorage.publishJournalOrganizedDocument(session, generation, sourceRef, run, name, mime, base64Payload)
+
+    fun publishChatNoteOrganizedDocument(session: String, generation: Long, sourceRef: String, run: String,
+        name: String, mime: String, base64Payload: String, review: Boolean): String =
+        workspaceStorage.publishJournalOrganizedDocument(session, generation, sourceRef, run, name, mime, base64Payload, review)
 
     @JvmOverloads
     fun openWorkspaceDocument(session: String, generation: Long, bindingId: String, path: String,
