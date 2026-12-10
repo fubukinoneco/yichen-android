@@ -6053,23 +6053,26 @@ private class HubOwner private constructor(private val context: Context) {
                 }, { complete(Result.failure(it)) })
             }
         }
-        fun available(request: ((JSONObject?, String?) -> Unit) -> Unit): ((Result<Boolean>) -> Unit) -> Unit = check@{ complete ->
+        fun available(verifiedMime: (JSONObject) -> String? = { null },
+            request: ((JSONObject?, String?) -> Unit) -> Unit): ((Result<ChatMediaAvailability>) -> Unit) -> Unit = check@{ complete ->
             if (!current()) { complete(Result.failure(scopeChanged())); return@check }
             request { result, error ->
                 val failure = error ?: result?.optJSONObject("_host_error")?.optString("code")
                 when {
                     !current() -> complete(Result.failure(scopeChanged()))
-                    failure == "mobile.chat_media.expired" -> complete(Result.success(false))
+                    failure == "mobile.chat_media.expired" -> complete(Result.success(ChatMediaAvailability(false)))
                     failure != null || result == null -> complete(Result.failure(IllegalStateException(failure ?: "mobile.chat_media.unavailable")))
-                    else -> complete(runCatching { result.getBoolean("available") })
+                    else -> complete(runCatching { ChatMediaAvailability(result.getBoolean("available"), verifiedMime(result)) })
                 }
             }
         }
         message.attachment?.let { attachment ->
             return ChatMediaItem(descriptor,
                 read = if (attachment.previewable()) reader { requestResponseAttachmentPreview(attachment, it) } else null,
-                save = if (saveActivity != null && attachment.exportableHint) ({ beginResponseAttachmentSave(saveActivity, attachment) }) else null,
-                availability = available { requestResponseAttachmentAvailability(attachment, it) })
+                save = if (saveActivity != null && attachment.exportableHint) ({ mime ->
+                    beginResponseAttachmentSave(saveActivity, mime?.let { attachment.copy(mimeType = it) } ?: attachment)
+                }) else null,
+                availability = available(attachment::verifiedLegacyNoteMime) { requestResponseAttachmentAvailability(attachment, it) })
         }
         message.userAttachment?.let { attachment ->
             return ChatMediaItem(descriptor,
@@ -7252,6 +7255,10 @@ private class HubOwner private constructor(private val context: Context) {
                 reply(null, error ?: "component.scope_changed")
                 return@requestModule
             }
+            ComponentPageSource.loadError(result)?.let { code ->
+                reply(null, code)
+                return@requestModule
+            }
             val source = runCatching { ComponentPageSource.fromJson(result, scope) }.getOrNull()
             if (source == null || source.componentId != componentId) {
                 reply(null, "component.page.source_invalid")
@@ -7972,14 +7979,14 @@ private class HubOwner private constructor(private val context: Context) {
                         R.string.ui_response_attachment_destination_rejected
                     hostError?.optString("code") == "mobile.response_attachment.source_missing" ->
                         R.string.ui_response_attachment_source_missing
-                    else -> R.string.ui_response_attachment_unavailable
+                    else -> savedNoteAttachmentProblem(hostError?.optString("code")) ?: R.string.ui_response_attachment_unavailable
                 })
             }, failure = { error ->
                 finish()
                 attachmentNotice(when {
                     sink.mayHavePartialContent() || sink.completed() -> R.string.ui_response_attachment_partial
                     error.contains("destination_not_empty_or_unknown") -> R.string.ui_response_attachment_destination_rejected
-                    else -> R.string.ui_response_attachment_unavailable
+                    else -> savedNoteAttachmentProblem(error) ?: R.string.ui_response_attachment_unavailable
                 })
             })
     }
@@ -10195,10 +10202,27 @@ private class HubOwner private constructor(private val context: Context) {
                 activeRunId = null
                 activeRunSessionId = null
                 executionNeedsPoll = false
-                status = text(when (runStatus) {
+                val terminalReason = run.optString("terminal_reason")
+                val classifiedFailure = if (runStatus == "failed") when (terminalReason) {
+                    "model_invocation_timeout" -> R.string.status_model_invocation_timeout
+                    "model_channel_timeout" -> R.string.status_model_channel_timeout
+                    "model_channel_failure" -> R.string.status_model_channel_failure
+                    "outcome_uncertain" -> R.string.status_outcome_uncertain
+                    else -> null
+                } else null
+                status = text(classifiedFailure ?: when (runStatus) {
                     "completed" -> R.string.status_complete
                     "cancelled" -> R.string.status_cancelled
-                    "timed_out" -> R.string.status_timed_out
+                    "timed_out" -> when (terminalReason) {
+                        "interaction_expired" -> R.string.status_interaction_expired
+                        "model_invocation_timeout" -> R.string.status_model_invocation_timeout
+                        "budget_limit" -> R.string.status_run_budget_limit
+                        "active_time_limit" -> R.string.status_run_active_time_limit
+                        "tool_timeout" -> R.string.status_tool_timeout
+                        "tool_failure_limit" -> R.string.status_tool_failure_limit
+                        "transcript_limit" -> R.string.status_transcript_limit
+                        else -> R.string.status_timed_out
+                    }
                     "failed" -> if (run.optString("failure_code") == "HUB-AGENT-CONTEXT-LIMIT-EXCEEDED")
                         R.string.status_context_limit_exceeded else R.string.status_failed
                     else -> R.string.status_failed
@@ -10734,7 +10758,8 @@ private class HubOwner private constructor(private val context: Context) {
         if (method == "poll") result.optJSONArray("runs")?.let { runs ->
             for (index in 0 until runs.length().coerceAtMost(16)) {
                 val run = runs.optJSONObject(index) ?: continue
-                MobileDiagnosticLog.record("run.state", "id=${run.optString("run_id")} status=${run.optString("status")} error=${run.optString("failure_code")}")
+                val reason = (run.opt("terminal_reason") as? String)?.let { " terminal_reason=$it" }.orEmpty()
+                MobileDiagnosticLog.record("run.state", "id=${run.optString("run_id")} status=${run.optString("status")} error=${run.optString("failure_code")}$reason")
             }
         }
         if (!keepFailureReceipt && result.has("ok") && !result.optBoolean("ok")) {

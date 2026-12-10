@@ -73,6 +73,7 @@ function message(error) {
     source_kind_mismatch:"选择的原件类型不同，原页没有被替换。",
     source_unavailable:"本次未能读取原件。请检查文件提供方后重试。",
     page_unavailable:"未能读取该页，保留了当前编辑页。请重试。",
+    render_limits_exceeded:"该原件超出本机渲染资源上限。原件未改动。",
     samsung_renderer_unavailable:"未找到可用的三星笔记转换程序，未创建空白日志。",
     busy:"当前有其他操作进行中，请稍后再试。",
   };
@@ -133,12 +134,15 @@ async function refreshStorage() {
   if (binding) { await loadEntries(); loaded = true; }
   else { $("entries").replaceChildren(); $("empty").hidden = false; $("empty").textContent = "请先确认 AI 文件夹"; }
 }
-function adopt(entry, raw, rev=null) {
-  current = {...entry}; originalText = raw; revision=rev;entryBinding = binding;
-  fields[0].value = entry.date; fields[1].value = entry.title; fields[2].value = entry.body??"";
-  initial = snapshot(); locked = false; recovery = null;
+function clearRecovery() {
+  locked = false; recovery = null;
   $("current-read").hidden=$("recovery-read").hidden=true;
-  $("recovery").hidden = true; $("inspect").hidden = true; $("remove").hidden = false;
+  $("recovery").hidden = true; $("inspect").hidden = true;
+}
+function adopt(entry, raw, rev=null) {
+  current = {...entry}; originalText = raw ?? null; revision=rev;entryBinding = binding;
+  fields[0].value = entry.date; fields[1].value = entry.title; fields[2].value = entry.body??"";
+  initial = snapshot(); clearRecovery(); $("remove").hidden = false;
   $("saved-at").textContent = "已保存到日志文件"; updateDraft();
 }
 function showEditor() {
@@ -163,29 +167,40 @@ function displayRecovery(value) {
   $("use-pending").hidden = !verified || value.recovery_kind !== "pending" || !!main;
   $("discard-pending").hidden = !(copy?.entry || copy?.recoverable_partial) || value.recovery_kind !== "pending" || !!main;
 }
-async function openEntry(id, preserveDraft = false) {
+async function openEntry(id, {preserveDraft=false, keepPage=false} = {}) {
+  if (preserveDraft && entryBinding !== binding) throw Error("mobile.journal.binding_changed");
   const opened = await call("journal.entries.open", {id});
+  const main = opened.current;
   if (!preserveDraft) {
-    const entry = opened.current?.entry || opened.recovery?.entry;
-    if (entry) adopt(entry, opened.current?.text ?? null,opened.current?.revision??null);
-    else { current = {id}; entryBinding = binding; originalText = null; fields[0].value = localDate(); fields[1].value = ""; fields[2].value = ""; initial = snapshot(); }
-    if(!opened.recovery_kind&&opened.current?.entry){
-      await (await controller()).read(opened.current.entry,opened.current.revision);
+    const entry = main?.entry || opened.recovery?.entry;
+    if (entry) adopt(entry, main?.text ?? null,main?.revision??null);
+    else { current = {id}; entryBinding = binding; originalText = null; revision = null; fields[0].value = localDate(); fields[1].value = ""; fields[2].value = ""; initial = snapshot(); }
+    if(!opened.recovery_kind&&main?.entry){
+      const reader = await controller();
+      if(keepPage) await reader.refresh(main.entry,main.revision);
+      else await reader.read(main.entry,main.revision);
       return;
     }
     showEditor();
   }
   if (opened.recovery_kind) displayRecovery(opened);
-  else if (opened.current?.entry) {
-    if (preserveDraft && JSON.stringify([opened.current.entry.date, opened.current.entry.title, opened.current.entry.body]) !== snapshot()) {
-      locked = true; notify("目录当前稿与页面编辑内容不同。页面内容保留，请返回后重新打开原文件核对。", "error");
-    } else adopt(opened.current.entry, opened.current.text,opened.current.revision);
+  else if (main?.entry) {
+    // Compare the stored base, not the unsaved fields or the v2 page manifest.
+    const unchanged = revision !== null ? main.revision === revision :
+      originalText !== null && main.text === originalText;
+    if (unchanged) clearRecovery();
+    else if (revision === null && originalText === null && !book?.editing && typeof main.entry.body === "string" &&
+      JSON.stringify([main.entry.date,main.entry.title,main.entry.body]) === snapshot()) {
+      adopt(main.entry,main.text ?? null,main.revision ?? null);
+    } else {
+      locked = true; notify(message({code:"entry_changed"}), "error");
+    }
   } else { locked = true; notify("文件无法确认完整格式，不会修改或删除。请在文件管理器中检查。", "error"); }
   updateDraft();
 }
 function updateDraft() {
   $("length").textContent = `${fields[2].value.length} / 20000`;
-  $("edit-state").textContent = locked ? "需检查文件" : snapshot() !== initial ? "未保存" : originalText != null ? "已保存" : "新日志";
+  $("edit-state").textContent = locked ? "需检查文件" : snapshot() !== initial ? "未保存" : revision !== null || originalText !== null ? "已保存" : "新日志";
 }
 for (const field of fields) field.addEventListener("input", updateDraft);
 async function run(action) {
@@ -248,7 +263,7 @@ $("remove").onclick = async () => {
     try { await loadEntries(); notify("日志文件已删除。"); } catch { notify("日志已删除，但列表刷新失败。请刷新文件夹确认。", "error"); }
   });
 };
-$("inspect").onclick = () => run(() => openEntry(current.id, true));
+$("inspect").onclick = () => run(() => openEntry(current.id, {preserveDraft:true}));
 for (const [id, action, label] of [["keep-current", "keep_current", "保留当前稿并删除恢复副本"], ["restore-backup", "restore_backup", "恢复旧稿并替换当前稿"], ["use-pending", "use_pending", "采用所见草稿（内容可能不完整）"], ["discard-pending", "discard_pending", "删除未完成草稿"]]) {
   $(id).onclick = async () => {
     if (busy || !recovery || !await ask("处理恢复副本？", `${label}。页面尚未保存的编辑不会自动合并。`, "确认处理", true)) return;
@@ -263,7 +278,13 @@ for (const [id, action, label] of [["keep-current", "keep_current", "保留当�
   };
 }
 $("more").onclick = () => run(() => loadEntries(false));
-$("refresh").onclick = () => run(async () => { await refreshStorage(); if (current && entryBinding === binding) await openEntry(current.id, true); });
+$("refresh").onclick = () => run(async () => {
+  notify(); await refreshStorage();
+  if (!current || !binding || entryBinding !== binding) return;
+  if (book?.readingEntry) await openEntry(current.id, {keepPage:true});
+  else if (!$("editor").hidden && (revision !== null || originalText !== null || locked))
+    await openEntry(current.id, {preserveDraft:true});
+});
 $("choose-folder").onclick = async () => {
   if (busy || current && !await ask("选择 AI 文件夹？", "当前页面编辑将放弃；原目录与文件不会迁移或删除。", "继续选择")) return;
   if (current) { current = null; book?.clear(); $("editor").hidden=$("reader").hidden=$("importer").hidden=true; $("library").hidden = false; }

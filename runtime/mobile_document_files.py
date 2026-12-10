@@ -622,7 +622,8 @@ class DocumentFiles:
             with os.fdopen(handle, "rb") as stream:
                 yield stream
 
-    def deliver_stream(self, arguments, parts, source, *, cancelled=lambda: False, unchanged=lambda: True):
+    def deliver_stream(self, arguments, parts, source, *, cancelled=lambda: False, unchanged=lambda: True,
+            expected_sha256=None):
         """Keep SAF and private sources on the same bounded private delivery snapshot path."""
         from core.beichen_hub.contracts import AttachmentLocator, AttachmentReference
         media_type = arguments.get("media_type", "file")
@@ -675,16 +676,21 @@ class DocumentFiles:
                                 details={"delivery_check": failed_check}, message=
                                 "The source did not remain stable during attachment preparation. No attachment was published. "
                                 "Do not retry the unchanged request repeatedly; inspect the source or ask the user to resolve it.")
+                        hexdigest = digest.hexdigest()
+                        if expected_sha256 is not None and hexdigest != expected_sha256:
+                            raise DocumentFileError("delivery_source_changed",
+                                details={"delivery_check": "saved_content_changed"},
+                                message="文件内容与已校验保存的版本不同，未发送附件。请用户核对，不要替换为其他文件。")
                         publication_entered = True
                         self._publish(target, staged, target_name)
                         published = True
                         os.fsync(target)
-                        measured.update(sha256=digest.hexdigest(), size_bytes=size)
+                        measured.update(sha256=hexdigest, size_bytes=size)
                         attachment = attachment.model_copy(update={"locators": [AttachmentLocator(kind="local_path",
                             value=str(self.root / "deliveries" / target_name), temporary=True)],
-                            "metadata": {"sha256": digest.hexdigest(), "source": "android_ordinary_document"}})
+                            "metadata": {"sha256": hexdigest, "source": "android_ordinary_document"}})
                         return {"status": "queued_for_delivery", "filename": filename, "size_bytes": size,
-                            "sha256": digest.hexdigest(), "_response_attachments": [attachment.model_dump(mode="json")]}
+                            "sha256": hexdigest, "_response_attachments": [attachment.model_dump(mode="json")]}
                     finally:
                         self._unlink_owned_stage(target, staged, stage_identity)
         except (DocumentFileError, OSError, RuntimeError) as error:

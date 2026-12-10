@@ -8,7 +8,19 @@ from types import MethodType
 from core.beichen_hub import coordinator as coordinator_module
 from core.beichen_hub.coordinator import RunCoordinator
 from core.beichen_hub.contracts import ModelFailureDiagnostic
-from core.beichen_hub.errors import HUB_AGENT_CONTEXT_LIMIT_EXCEEDED, HUB_AGENT_MODEL_FAILED
+from core.beichen_hub.errors import (
+    HUB_AGENT_ACTIVE_TIME_EXCEEDED,
+    HUB_AGENT_CONTEXT_LIMIT_EXCEEDED,
+    HUB_AGENT_MODEL_BUDGET_EXCEEDED,
+    HUB_AGENT_MODEL_FAILED,
+    HUB_AGENT_MODEL_INVOCATION_UNCERTAIN,
+    HUB_AGENT_PROTOCOL_INVALID,
+    HUB_AGENT_TOOL_BUDGET_EXCEEDED,
+    HUB_AGENT_TOOL_FAILURE_LIMIT,
+    HUB_AGENT_TRANSCRIPT_LIMIT,
+    HUB_CAPABILITY_EXECUTION_TIMEOUT,
+    HUB_LLM_INVOCATION_TIMEOUT,
+)
 from core.beichen_hub.runtime import BeichenHubRuntime
 from mobile_formal_scheduling import (
     MobileFormalBeichenRuntime, MobileFormalRunCoordinator, _method_template,
@@ -29,7 +41,25 @@ ACCESSIBILITY_UNAVAILABLE_PUBLIC_MESSAGE = (
     "已经做过的步骤不用重来。"
 )
 _ORIGINAL_PUBLIC_ERROR = coordinator_module._public_error_message
-_SERVICE_REQUEST_REJECTED = ContextVar("android_service_request_rejected", default=False)
+_MODEL_FAILURE = ContextVar("android_public_model_failure", default=None)
+_CONTINUE_UNFINISHED = "请先确认哪些步骤已完成，再告诉我下一步；已完成的操作不用重做。"
+_CHECK_UNCERTAIN = "请先核对已执行的操作，不要直接重做结果还没确认的写入。"
+_MODEL_TIMEOUT = "模型在等待时限内没有给出完整回复，这次运行已停止。" + _CHECK_UNCERTAIN
+_BUDGET_STOP_REASONS = {
+    "The next lifecycle budget segment requires review.": "继续需要先审核运行额度。",
+    "The lifecycle budget was stopped by the safety fuse.": "运行额度已触发安全停止。",
+}
+_TERMINAL_MESSAGES = {
+    HUB_AGENT_ACTIVE_TIME_EXCEEDED: "这次运行已达到执行时限。" + _CONTINUE_UNFINISHED,
+    HUB_AGENT_TOOL_FAILURE_LIMIT: "连续几批工具调用未能成功，这次运行已停止。"
+        "请检查输入或所需权限，再说明要继续的步骤。",
+    HUB_AGENT_TRANSCRIPT_LIMIT: "这次运行的工作记录已达到上限。请缩小下一步的范围。" + _CONTINUE_UNFINISHED,
+    HUB_AGENT_MODEL_INVOCATION_UNCERTAIN: "上一次模型调用的结果无法确认，这次没有重新发起调用。"
+        + _CHECK_UNCERTAIN,
+    HUB_AGENT_PROTOCOL_INVALID: "执行流程出现异常，已停止继续执行。" + _CHECK_UNCERTAIN,
+    HUB_CAPABILITY_EXECUTION_TIMEOUT: "工具在等待时限内未返回结果，后续操作已停止。" + _CHECK_UNCERTAIN,
+    HUB_LLM_INVOCATION_TIMEOUT: _MODEL_TIMEOUT,
+}
 
 
 def _public_error_message(code, fallback):
@@ -40,34 +70,53 @@ def _public_error_message(code, fallback):
         return ACCESSIBILITY_UNAVAILABLE_PUBLIC_MESSAGE
     if code == HUB_AGENT_CONTEXT_LIMIT_EXCEEDED:
         return CONTEXT_LIMIT_PUBLIC_MESSAGE
-    if code == HUB_AGENT_MODEL_FAILED and _SERVICE_REQUEST_REJECTED.get():
-        return SERVICE_REQUEST_REJECTED_PUBLIC_MESSAGE
+    if code == HUB_AGENT_MODEL_FAILED and (diagnostic := _MODEL_FAILURE.get()) is not None:
+        if diagnostic.error_code == "QUEUE-003" and diagnostic.timeout_subtype is not None:
+            return _MODEL_TIMEOUT
+        if diagnostic.error_module == "REMOTE":
+            if diagnostic.error_code == "REMOTE-002":
+                return SERVICE_REQUEST_REJECTED_PUBLIC_MESSAGE
+            return "模型服务没有返回完整、可用的回复，这次运行已停止。" + _CHECK_UNCERTAIN
+    if code in {HUB_AGENT_MODEL_BUDGET_EXCEEDED, HUB_AGENT_TOOL_BUDGET_EXCEEDED}:
+        # The Runner supplies fixed public reasons for the review and fuse outcomes.
+        reason = _BUDGET_STOP_REASONS.get(fallback, "当前运行额度不足。")
+        blocked = ("这批工具调用未获准执行。" if code == HUB_AGENT_TOOL_BUDGET_EXCEEDED
+            else "这次没有继续调用模型。")
+        next_step = (_CHECK_UNCERTAIN if fallback in _BUDGET_STOP_REASONS else _CONTINUE_UNFINISHED)
+        return reason + blocked + next_step
+    if code in _TERMINAL_MESSAGES:
+        return _TERMINAL_MESSAGES[code]
     return _ORIGINAL_PUBLIC_ERROR(code, fallback)
 
 
 def _install_coordinator(coordinator):
     if (type(coordinator) not in {RunCoordinator, MobileFormalRunCoordinator}
-            or getattr(coordinator._fail_run, "__func__", None) is not RunCoordinator._fail_run):
+            or getattr(coordinator._fail_run, "__func__", None) is not RunCoordinator._fail_run
+            or getattr(coordinator._time_out_run, "__func__", None) is not RunCoordinator._time_out_run):
         raise RuntimeError("mobile.context_feedback.coordinator_contract_changed")
+    safe_error_binding = {"_public_error_message": (_ORIGINAL_PUBLIC_ERROR, _public_error_message)}
     method = _method_template(RunCoordinator._fail_run,
         expected_parameters=("self", "work", "code", "public_message", "internal_message",
             "model_failure_diagnostic"),
-        replacements={"_public_error_message": (_ORIGINAL_PUBLIC_ERROR, _public_error_message)})
+        replacements=safe_error_binding)
+    time_out = _method_template(RunCoordinator._time_out_run,
+        expected_parameters=("self", "work", "code", "public_message", "internal_message"),
+        replacements=safe_error_binding)
+
     @wraps(method)
     def fail(self, work, *, code, public_message, internal_message, model_failure_diagnostic=None):
-        rejected = (code == HUB_AGENT_MODEL_FAILED
-            and isinstance(model_failure_diagnostic, ModelFailureDiagnostic)
-            and model_failure_diagnostic.error_code == "REMOTE-002"
-            and model_failure_diagnostic.error_module == "REMOTE")
-        token = _SERVICE_REQUEST_REJECTED.set(rejected)
+        diagnostic = (model_failure_diagnostic
+            if isinstance(model_failure_diagnostic, ModelFailureDiagnostic) else None)
+        token = _MODEL_FAILURE.set(diagnostic)
         try:
             return method(self, work, code=code, public_message=public_message,
                 internal_message=internal_message, model_failure_diagnostic=model_failure_diagnostic)
         finally:
-            _SERVICE_REQUEST_REJECTED.reset(token)
+            _MODEL_FAILURE.reset(token)
 
     fail.android_context_limit_feedback = True
     coordinator._fail_run = MethodType(fail, coordinator)
+    coordinator._time_out_run = MethodType(time_out, coordinator)
     return coordinator
 
 

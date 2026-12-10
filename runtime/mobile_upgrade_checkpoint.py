@@ -5,7 +5,7 @@ import os
 import stat
 
 
-RELEASE_VERSION_CODE = 88
+RELEASE_VERSION_CODE = 89
 BRIDGE_VERSION_CODE = 83
 BRIDGE_VERSION = "0.2.0"
 _NAME = ".android-upgrade-checkpoint.json"

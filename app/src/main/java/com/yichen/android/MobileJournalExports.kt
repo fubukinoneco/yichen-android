@@ -183,6 +183,7 @@ internal object MobileJournalExports {
             provider.checkCurrent()
             return JSONObject().put("state", "saved").put("readback_verified", true).put("filename", name)
                 .put("relative_path", "beichendata/documents/$name").put("sha256", MobileJournalDocuments.digest(file.bytes))
+                .put("document_fingerprint", MobileJournalDocuments.digest(final.single().key.toByteArray(Charsets.UTF_8)))
         } catch (error: Exception) {
             val code = when (error) {
                 is JournalExportFailure -> error.code

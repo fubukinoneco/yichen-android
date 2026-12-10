@@ -164,12 +164,13 @@ internal class MobileLocalFileReferences(context: Context, private val authentic
         return source
     }
 
-    fun source(token: String, conversation: String, auth: String, generation: Long): Source {
+    fun source(token: String, conversation: String, auth: String, generation: Long, sentOnly: Boolean = false): Source {
         check(Looper.myLooper() != Looper.getMainLooper())
         val current = current(auth, generation)
         val file = metadata(current, token)
         check(file.isFile && file.length() in 1..16_384) { "mobile.attachments.reference_unavailable" }
         val value = JSONObject(AtomicFile(file).openRead().use { it.readBytes().toString(Charsets.UTF_8) })
+        if (sentOnly) check(value.optString("phase") == "history") { "mobile.attachments.reference_unavailable" }
         val source = Source(token, Uri.parse(value.getString("uri")), value.getString("conversation"),
             value.getString("filename"), value.getString("mime_type"),
             if (value.isNull("size_bytes")) null else value.getLong("size_bytes"), value.getBoolean("persisted"),
@@ -184,8 +185,9 @@ internal class MobileLocalFileReferences(context: Context, private val authentic
         return source
     }
 
-    fun open(source: Source, auth: String, generation: Long, cancellation: android.os.CancellationSignal? = null): ParcelFileDescriptor {
-        val original = this.source(source.token, source.conversation, auth, generation)
+    fun open(source: Source, auth: String, generation: Long, cancellation: android.os.CancellationSignal? = null,
+        sentOnly: Boolean = false): ParcelFileDescriptor {
+        val original = this.source(source.token, source.conversation, auth, generation, sentOnly)
         check(original == source) { "mobile.attachments.reference_changed" }
         val document = treePath(source)?.document ?: source.uri
         val descriptor = try { context.contentResolver.openFileDescriptor(document, "r", cancellation) }

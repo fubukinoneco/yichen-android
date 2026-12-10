@@ -1,12 +1,14 @@
-"""Human Save As from the original outbox and immutable private delivery file.
+"""Local attachment actions authorized by the original outbox.
 
 This is local authenticated reading, not a model/runtime admission. No locator,
 destination URI or file bytes are returned to a model or accepted from payloads.
 """
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import re
@@ -15,27 +17,32 @@ import stat
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from core.beichen_hub.contracts import AttachmentId, ResponseAttachmentItem, ResponseId
+from core.beichen_hub.contracts import AttachmentId, AttachmentReference, ResponseAttachmentItem, ResponseId
 from core.beichen_hub.errors import HUB_STATE_DATABASE_FAILED
 from core.beichen_hub.state_store.config import RuntimeStateConfigStore
 from core.beichen_hub.state_store.response_outbox import SQLiteResponseOutboxRepository
 from core.beichen_hub.state_store.run_repository import SQLiteRunRepository
+from core.beichen_hub.state_store.tool_execution_repository import SQLiteToolExecutionRepository
 from core.beichen_hub.xingshi_graph.codec import PayloadCodec
 from mobile_cold_start import _ReadonlyRunDatabase, _record_scope
-from mobile_document_files import DocumentFiles
+from mobile_document_files import DocumentFileError, DocumentFiles, relative_parts
 from mobile_identity import AndroidKeystoreSecretStore
+from mobile_note_drafts import DRAFT_MIMES, MAX_BINARY_DRAFT_BYTES
+from mobile_workspace_documents import SAVED_NOTE_SOURCE, SavedWorkspaceDocument, WorkspaceDocumentFiles
 
 
 MAX_BYTES = 16 * 1024 * 1024
 CHUNK_BYTES = 64 * 1024
 _ACTION = "mobile.response_attachment.export"
 _PREFIX = "mobile.response_attachment."
+_LEGACY_NOTE_MIME = "application/octet-stream"
 _CODES = frozenset({
     "arguments_invalid", "scope_changed", "response_unavailable", "attachment_unavailable",
     "attachment_unsupported", "storage_scope_mismatch", "source_missing", "source_size_invalid",
     "source_integrity_failed", "source_changed", "source_unavailable", "platform_unavailable",
     "destination_io_failed", "destination_not_empty_or_unknown", "sink_unavailable", "sink_consumed",
     "chunk_invalid", "copy_incomplete", "destination_unavailable", "destination_invalid",
+    "saved_note_binding_changed", "saved_note_permission_lost", "saved_note_source_changed",
 })
 
 
@@ -109,7 +116,95 @@ def _snapshot_stem(attachment):
     raise AttachmentExportError("attachment_unsupported")
 
 
-def _attachment_from_outbox(host, root, request, *, with_reference=False):
+@dataclass(frozen=True)
+class _ResolvedAttachment:
+    attachment: AttachmentReference
+    size: int
+    digest: str
+    saved_note: SavedWorkspaceDocument | None
+
+
+def _delivery_describes_attachment(result, attachment, *, automatic=False):
+    output, attachments = result.output, result.response_attachments
+    if not isinstance(output, dict):
+        return False
+    if automatic:
+        pair = output.get("delivery_pair")
+        editions = ("final_notes", "review_checklist")
+        if (output.get("state") != "saved" or output.get("readback_verified") is not True
+                or output.get("format") != "docx" or output.get("edition") not in editions
+                or not isinstance(pair, dict) or pair.get("status") != "prepared"):
+            return False
+        files = pair.get("files")
+        if not isinstance(files, list) or len(files) != 2:
+            return False
+        own = files[editions.index(output["edition"])]
+        if not isinstance(own, dict) or any(own.get(key) != output.get(key) for key in ("filename", "sha256", "size_bytes")):
+            return False
+    elif output.get("status") == "queued_for_delivery":
+        files = output.get("files", [output])
+    else:
+        return False
+    if automatic or "files" in output:
+        if (not isinstance(files, list) or len(files) != 2 or len(attachments) != 2
+                or len({item.attachment_id for item in attachments}) != 2 or attachment not in attachments):
+            return False
+    elif attachments != [attachment]:
+        return False
+    for file, item in zip(files, attachments, strict=True):
+        origin = item.metadata.get(SAVED_NOTE_SOURCE)
+        if (not isinstance(file, dict) or file.get("sha256") != item.metadata.get("sha256")
+                or file.get("filename") != item.filename or type(file.get("size_bytes")) is not int
+                or file["size_bytes"] != item.size_bytes or not isinstance(origin, dict)
+                or origin.get("delivery_execution_id") != result.execution_id):
+            return False
+    return True
+
+
+def _saved_note_from_delivery(database, codec, delivery, record, attachment):
+    origin = attachment.metadata.get(SAVED_NOTE_SOURCE)
+    if (not isinstance(origin, dict)
+            or set(origin) != {"binding_id", "document_fingerprint", "delivery_execution_id"}
+            or delivery.status.value != "delivered" or delivery.sent_at is None
+            or attachment.metadata.get("source") != "android_ordinary_document"
+            or attachment.media_type.value != "file" or attachment.mime_type not in {DRAFT_MIMES["docx"], _LEGACY_NOTE_MIME}
+            or type(attachment.size_bytes) is not int or not 0 < attachment.size_bytes <= MAX_BINARY_DRAFT_BYTES
+            or not isinstance(attachment.filename, str) or not attachment.filename.endswith(".docx")):
+        return None
+    from mobile_journal_notes import source_is_native_chat
+    from mobile_journal_skill import EXPORT_ID
+    event = record.root_event
+    if (not source_is_native_chat(event) or delivery.response.reply_target != event.reply_target
+            or delivery.response.inbound_event_id != event.event_id):
+        return None
+    fingerprint, execution = origin["document_fingerprint"], origin["delivery_execution_id"]
+    if (not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None
+            or not isinstance(execution, str) or re.fullmatch(r"exec_[0-9a-f]{32}", execution) is None):
+        return None
+    try:
+        if len(relative_parts(attachment.filename)) != 1:
+            return None
+        path = WorkspaceDocumentFiles._reference(origin["binding_id"], attachment.filename)
+        # The marker alone is not authority. Match the successful original
+        # delivery tool or auto-pair export, under this outbox Run.
+        run_id = record.state.run_id
+        row = database.read_one(
+            "SELECT tool_call_id FROM tool_executions WHERE execution_id=? AND run_id=? AND status='completed'",
+            (execution, run_id))
+        if row is None:
+            return None
+        result = SQLiteToolExecutionRepository(database, codec).lookup_by_identity(run_id, row["tool_call_id"])
+    except (RuntimeError, ValueError, sqlite3.Error):
+        return None
+    if (result is None or result.execution_id != execution or result.run_id != run_id
+            or result.capability_id not in {"beichen.android.documents.deliver_file", EXPORT_ID}
+            or result.status.value != "succeeded"
+            or not _delivery_describes_attachment(result, attachment, automatic=result.capability_id == EXPORT_ID)):
+        return None
+    return SavedWorkspaceDocument(path, fingerprint, attachment.metadata["sha256"])
+
+
+def _attachment_from_outbox(host, root, request, *, allow_saved_note=False):
     try:
         config = RuntimeStateConfigStore().load()
         directory = Path(config.data_directory)
@@ -129,7 +224,8 @@ def _attachment_from_outbox(host, root, request, *, with_reference=False):
             database = _ReadonlyRunDatabase(connection)
             codec = PayloadCodec(config.compression_threshold_bytes, corrupted_code=HUB_STATE_DATABASE_FAILED,
                 corrupted_message="Stored response is unavailable.")
-            response = SQLiteResponseOutboxRepository(database, codec).inspect(request.response_id).response
+            delivery = SQLiteResponseOutboxRepository(database, codec).inspect(request.response_id)
+            response = delivery.response
             if response.response_id != request.response_id:
                 raise AttachmentExportError("response_unavailable")
             record = SQLiteRunRepository(database, codec).get(response.run_id)
@@ -142,54 +238,74 @@ def _attachment_from_outbox(host, root, request, *, with_reference=False):
             if not selected or any(item != selected[0] for item in selected[1:]):
                 raise AttachmentExportError("attachment_unavailable")
             attachment = selected[0]
+            size, digest = attachment.size_bytes, attachment.metadata.get("sha256")
+            expected = root / "documents" / "deliveries" / (_snapshot_stem(attachment) + ".bin")
+            if (len(attachment.locators) != 1 or attachment.locators[0].kind.value != "local_path"
+                    or attachment.locators[0].value != str(expected)
+                    or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+                raise AttachmentExportError("attachment_unsupported")
+            if type(size) is not int or not 0 <= size <= MAX_BYTES:
+                raise AttachmentExportError("source_size_invalid")
+            source = _saved_note_from_delivery(database, codec, delivery, record, attachment) if allow_saved_note else None
+            return _ResolvedAttachment(attachment, size, digest, source)
     except AttachmentExportError:
         raise
     except Exception:
         raise AttachmentExportError("response_unavailable") from None
-    size, digest = attachment.size_bytes, attachment.metadata.get("sha256")
-    expected = root / "documents" / "deliveries" / (_snapshot_stem(attachment) + ".bin")
-    if (len(attachment.locators) != 1 or attachment.locators[0].kind.value != "local_path"
-            or attachment.locators[0].value != str(expected)
-            or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
-        raise AttachmentExportError("attachment_unsupported")
-    if type(size) is not int or not 0 <= size <= MAX_BYTES:
-        raise AttachmentExportError("source_size_invalid")
-    return (size, digest, attachment) if with_reference else (size, digest)
 
 
 def read_response_attachment(formal_host, request, *, max_bytes):
-    """Read the same original owned snapshot for bounded local media preview."""
+    """Read the immutable snapshot for bounded local media preview."""
     identity, scope = formal_host.identity, formal_host.scope
-    _checkpoint(formal_host, identity, scope, request)
+    def checkpoint():
+        _checkpoint(formal_host, identity, scope, request)
+
+    checkpoint()
     root = formal_host.database.path.parent.resolve()
-    size, expected_digest, attachment = _attachment_from_outbox(formal_host, root, request, with_reference=True)
-    _require_cached_source(identity, attachment, scope)
+    resolved = _attachment_from_outbox(formal_host, root, request)
+    size = resolved.size
     if type(max_bytes) is not int or not 0 < size <= max_bytes:
         raise AttachmentExportError("source_size_invalid")
-    with _snapshot_stream(root, _snapshot_stem(attachment)) as source:
-        before = os.fstat(source.fileno())
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != size:
-            raise AttachmentExportError("source_size_invalid")
+    with _attachment_stream(formal_host, root, request, resolved, None, checkpoint) as (source, before):
         content = source.read(size + 1)
-        after = os.fstat(source.fileno())
-        if len(content) != size or DocumentFiles._fingerprint(before) != DocumentFiles._fingerprint(after):
+        if len(content) != size or not _same_snapshot(source, before):
             raise AttachmentExportError("source_changed")
-        if hashlib.sha256(content).hexdigest() != expected_digest:
+        if hashlib.sha256(content).hexdigest() != resolved.digest:
             raise AttachmentExportError("source_integrity_failed")
-    _checkpoint(formal_host, identity, scope, request)
-    return attachment, content
+    checkpoint()
+    return resolved.attachment, content
 
 
-def response_attachment_available(formal_host, request):
+def response_attachment_availability(formal_host, request, *, documents_port=None):
     identity, scope = formal_host.identity, formal_host.scope
-    _checkpoint(formal_host, identity, scope, request)
+    def checkpoint():
+        _checkpoint(formal_host, identity, scope, request)
+
+    checkpoint()
     root = formal_host.database.path.parent.resolve()
-    _, _, attachment = _attachment_from_outbox(formal_host, root, request, with_reference=True)
+    resolved = _attachment_from_outbox(formal_host, root, request, allow_saved_note=documents_port is not None)
+    if resolved.saved_note is not None and resolved.attachment.mime_type == _LEGACY_NOTE_MIME:
+        # An old generic card gets a DOCX MIME only for the verified original.
+        with _attachment_stream(formal_host, root, request, resolved, documents_port, checkpoint) as (source, before):
+            if before is not None and (hashlib.sha256(source.read(resolved.size + 1)).hexdigest() != resolved.digest
+                    or not _same_snapshot(source, before)):
+                raise AttachmentExportError("source_integrity_failed")
+        checkpoint()
+        return {"available": True, "verified_mime_type": DRAFT_MIMES["docx"]}
     from mobile_media_payload_cache import for_identity
     cache = for_identity(identity, scope=scope)
-    available = cache is None or cache.inspect("deliveries/" + _snapshot_stem(attachment) + ".bin").get("expired") is not True
-    _checkpoint(formal_host, identity, scope, request)
-    return available
+    status = cache.inspect("deliveries/" + _snapshot_stem(resolved.attachment) + ".bin") if cache is not None else {}
+    available = status.get("expired") is not True
+    if resolved.saved_note is not None and (not available or status.get("available") is False):
+        # No copy or hash here. The actual open/save still rechecks the original bytes.
+        _saved_note_payload(formal_host, root, request, resolved, documents_port, checkpoint, read=False)
+        available = True
+    checkpoint()
+    return {"available": available}
+
+
+def response_attachment_available(formal_host, request, *, documents_port=None):
+    return response_attachment_availability(formal_host, request, documents_port=documents_port)["available"]
 
 
 def _require_cached_source(identity, attachment, scope):
@@ -197,6 +313,62 @@ def _require_cached_source(identity, attachment, scope):
     cache = for_identity(identity, scope=scope)
     if cache is not None:
         cache.require_available("deliveries/" + _snapshot_stem(attachment) + ".bin")
+
+
+def _saved_note_payload(host, root, request, resolved, native, checkpoint, *, read):
+    workspace = WorkspaceDocumentFiles(root / "documents", host.identity.library_path, native,
+        request.expected_auth_session_id, request.expected_generation)
+
+    def cancelled():
+        checkpoint()
+        return False
+
+    try:
+        operation = workspace.read_saved_note if read else workspace.check_saved_note
+        return operation(resolved.saved_note, resolved.size, cancelled=cancelled)
+    except DocumentFileError as error:
+        # Distinguish a real authorization change without propagating provider messages or identifiers.
+        checkpoint()
+        code = error.code.removeprefix("mobile.documents.")
+        if code == "binding_changed":
+            raise AttachmentExportError("saved_note_binding_changed") from None
+        if code in {"authorization_required", "system_permission_denied", "system_permission_changed"}:
+            raise AttachmentExportError("saved_note_permission_lost") from None
+        if code in {"delivery_source_changed", "document_source_changed", "file_not_found", "resource_outside_tree",
+                "file_not_readable_text", "name_conflict"}:
+            raise AttachmentExportError("saved_note_source_changed") from None
+        if code == "scope_changed":
+            raise AttachmentExportError("scope_changed") from None
+        raise AttachmentExportError("source_unavailable") from None
+
+
+def _same_snapshot(source, before):
+    if before is None:
+        return True  # In-memory bytes were verified against the authoritative delivery digest.
+    after = os.fstat(source.fileno())
+    return (stat.S_ISREG(after.st_mode) and after.st_nlink == 1
+        and DocumentFiles._fingerprint(before) == DocumentFiles._fingerprint(after))
+
+
+@contextmanager
+def _attachment_stream(host, root, request, resolved, documents_port, checkpoint):
+    from mobile_media_payload_cache import EXPIRED
+    with ExitStack() as stack:
+        try:
+            _require_cached_source(host.identity, resolved.attachment, host.scope)
+            source = stack.enter_context(_snapshot_stream(root, _snapshot_stem(resolved.attachment)))
+        except RuntimeError as error:
+            missing = (isinstance(error, AttachmentExportError) and error.code == "source_missing") or str(error) == EXPIRED
+            if not missing or resolved.saved_note is None:
+                raise
+            content = _saved_note_payload(host, root, request, resolved, documents_port, checkpoint, read=True)
+            with BytesIO(content) as verified:
+                yield verified, None
+            return
+        before = os.fstat(source.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != resolved.size:
+            raise AttachmentExportError("source_size_invalid")
+        yield source, before
 
 
 @contextmanager
@@ -231,7 +403,7 @@ def _snapshot_stream(root, snapshot_stem):
             os.close(descriptor)
 
 
-def export_response_attachment(formal_host, payload_json, sink):
+def export_response_attachment(formal_host, payload_json, sink, *, documents_port=None):
     """Resolve one original attachment; copy in bounded chunks to a native sink."""
     sink_entered = write_entered = finish_entered = False
     try:
@@ -244,13 +416,14 @@ def export_response_attachment(formal_host, payload_json, sink):
         identity, scope = formal_host.identity, formal_host.scope
         _checkpoint(formal_host, identity, scope, request)
         root = formal_host.database.path.parent.resolve()
-        size, expected_digest, attachment = _attachment_from_outbox(formal_host, root, request, with_reference=True)
-        _require_cached_source(identity, attachment, scope)
-        with _snapshot_stream(root, _snapshot_stem(attachment)) as source:
-            before = os.fstat(source.fileno())
-            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != size:
-                raise AttachmentExportError("source_size_invalid")
+        resolved = _attachment_from_outbox(formal_host, root, request, allow_saved_note=documents_port is not None)
+        size = resolved.size
+
+        def checkpoint():
             _checkpoint(formal_host, identity, scope, request, sink)
+
+        with _attachment_stream(formal_host, root, request, resolved, documents_port, checkpoint) as (source, before):
+            checkpoint()
             sink_entered = True
             _sink_call(sink, "begin", size)
             written, digest = 0, hashlib.sha256()
@@ -267,11 +440,9 @@ def export_response_attachment(formal_host, payload_json, sink):
                 if int(_sink_call(sink, "writeChunk", material)) != len(chunk):
                     raise AttachmentExportError("copy_incomplete")
                 written += len(chunk)
-            after = os.fstat(source.fileno())
-            if (written != size or DocumentFiles._fingerprint(before) != DocumentFiles._fingerprint(after)
-                    or not stat.S_ISREG(after.st_mode) or after.st_nlink != 1):
+            if written != size or not _same_snapshot(source, before):
                 raise AttachmentExportError("source_changed")
-            if digest.hexdigest() != expected_digest:
+            if digest.hexdigest() != resolved.digest:
                 raise AttachmentExportError("source_integrity_failed")
             _checkpoint(formal_host, identity, scope, request, sink)
             finish_entered = True

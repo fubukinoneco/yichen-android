@@ -67,20 +67,25 @@ internal class JournalArchiveSource(private val descriptor: ParcelFileDescriptor
     }
 
     fun inspect(): List<Page> = when (kind) {
-        "huawei" -> withHuawei { plan, pdf -> plan.map { describe(it, pdf) } }
+        "huawei" -> withHuawei { plan, pdf ->
+            plan.map { slot -> withHuaweiPage(slot, pdf) { page, _ -> page } }
+        }
         "samsung" -> JournalSamsungRenderer(descriptor, ::member).inspect()
         else -> throw Failure("unsupported_format")
     }
 
-    fun read(sourcePage: Int, samsungOrder: String, region: Region, maxEdge: Int): RenderedPage = when (kind) {
+    fun read(sourcePage: Int, samsungOrder: String, region: Region, maxEdge: Int, expectedPage: Page?): RenderedPage = when (kind) {
         "huawei" -> withHuawei { plan, pdf ->
-            val slot = plan.getOrNull(sourcePage - 1) ?: throw Failure("page_unavailable")
-            val page = describe(slot, pdf)
-            page.limitation?.let { throw Failure(it) }
-            val frame = JournalPageRenderer.vectorFrame(page, region, maxEdge)
-            renderHuawei(slot, page, pdf, frame)
+            val slot = plan.getOrNull(sourcePage - 1)
+                ?: throw Failure(if (expectedPage == null) "page_unavailable" else "source_changed")
+            withHuaweiPage(slot, pdf) { page, pdfPage ->
+                page.requireMatch(expectedPage)
+                page.limitation?.let { throw Failure(it) }
+                val frame = JournalPageRenderer.vectorFrame(page, region, maxEdge)
+                renderHuawei(slot, page, pdfPage, frame)
+            }
         }
-        "samsung" -> JournalSamsungRenderer(descriptor, ::member).read(sourcePage, samsungOrder, region, maxEdge)
+        "samsung" -> JournalSamsungRenderer(descriptor, ::member).read(sourcePage, samsungOrder, region, maxEdge, expectedPage)
         else -> throw Failure("unsupported_format")
     }
 
@@ -117,22 +122,23 @@ internal class JournalArchiveSource(private val descriptor: ParcelFileDescriptor
         }
     }
 
-    private fun describe(slot: HuaweiSlot, pdf: PdfRenderer?): Page {
+    private inline fun <T> withHuaweiPage(slot: HuaweiSlot, pdf: PdfRenderer?, usePage: (Page, PdfRenderer.Page?) -> T): T {
         val record = slot.source
         val fallbackW = record?.getInt("width") ?: 1000
         val fallbackH = (fallbackW / slot.ratio).roundToInt().coerceAtLeast(1)
         var limitation = record?.let { nullableString(it, "limitation") }
-        if (slot.pdfIndex != null) {
-            if (pdf == null || slot.pdfIndex !in 0 until pdf.pageCount) {
-                limitation = limitation ?: "huawei_unbound_pdf"
-            } else {
-                pdf.openPage(slot.pdfIndex).use {
-                    if (!validPageDimensions(it.width, it.height)) {
-                        return Page(slot.number, fallbackW, fallbackH, limitation ?: "huawei_page_geometry")
-                    }
-                    return Page(slot.number, it.width, it.height, limitation)
+        val pdfIndex = slot.pdfIndex
+        if (pdfIndex != null) {
+            if (pdf != null && pdfIndex in 0 until pdf.pageCount) {
+                return pdf.openPage(pdfIndex).use { pdfPage ->
+                    val width = pdfPage.width
+                    val height = pdfPage.height
+                    val page = if (validPageDimensions(width, height)) Page(slot.number, width, height, limitation)
+                        else Page(slot.number, fallbackW, fallbackH, limitation ?: "huawei_page_geometry")
+                    usePage(page, pdfPage)
                 }
             }
+            limitation = limitation ?: "huawei_unbound_pdf"
         }
         if (record == null) limitation = limitation ?: "huawei_missing_page"
         else if (slot.pdfIndex == null && record.optString("paper") !in setOf("base1", "base3")) {
@@ -142,25 +148,23 @@ internal class JournalArchiveSource(private val descriptor: ParcelFileDescriptor
         val width = pdf?.openPage(0)?.use { it.width } ?: fallbackW
         val height = (width / slot.ratio).roundToInt().coerceAtLeast(1)
         if (!validPageDimensions(width, height)) limitation = limitation ?: "huawei_page_geometry"
-        return Page(slot.number, width, height, limitation)
+        return usePage(Page(slot.number, width, height, limitation), null)
     }
 
     private fun validPageDimensions(width: Int, height: Int) = width in 1..200_000 && height in 1..200_000
 
-    private fun renderHuawei(slot: HuaweiSlot, page: Page, pdf: PdfRenderer?, frame: Frame): RenderedPage {
+    private fun renderHuawei(slot: HuaweiSlot, page: Page, pdfPage: PdfRenderer.Page?, frame: Frame): RenderedPage {
         val bitmap = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
         try {
             val record = slot.source
             val paper = if (slot.pdfIndex == null) record!!.getLong("color").toInt() or Color.BLACK else Color.WHITE
             bitmap.eraseColor(paper)
-            if (slot.pdfIndex != null) {
+            if (pdfPage != null) {
                 val transform = Matrix().apply {
                     setScale(frame.scaleX, frame.scaleY)
                     postTranslate(-frame.crop.left * frame.scaleX, -frame.crop.top * frame.scaleY)
                 }
-                pdf!!.openPage(slot.pdfIndex).use {
-                    it.render(bitmap, null, transform, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                }
+                pdfPage.render(bitmap, null, transform, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             }
             if (record != null) {
                 val canvas = Canvas(bitmap)

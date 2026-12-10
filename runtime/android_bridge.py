@@ -1020,10 +1020,11 @@ def response_attachment_export(payload_json: str, sink) -> str:
     try:
         with _lock:
             host = _ensure_management_host()
+            documents_port = getattr(_device_read_port, "documents_port", None)
     except Exception:
         return _json(failure_receipt("scope_changed"))
     # SAF providers may block. Local reading never pins bridge/model admission.
-    return _json(export_response_attachment(host, payload_json, sink))
+    return _json(export_response_attachment(host, payload_json, sink, documents_port=documents_port))
 
 
 def _ensure_meme_library(snapshot):
@@ -1217,15 +1218,16 @@ def framework_sticker_register_local(sticker_id: str, session_id: str, session: 
 @_backup_admission.entry
 def response_attachment_available(response_id: str, attachment_id: str, session: str, generation: int) -> str:
     try:
-        from mobile_response_attachment_export import ResponseAttachmentExportRequest, response_attachment_available as available
+        from mobile_response_attachment_export import ResponseAttachmentExportRequest, response_attachment_availability
         with _lock:
             _meme_scope(session, generation)
             host = _ensure_management_host()
+            documents_port = getattr(_device_read_port, "documents_port", None)
         request = ResponseAttachmentExportRequest(response_id=response_id, attachment_id=attachment_id,
             expected_auth_session_id=session, expected_generation=generation)
-        result = available(host, request)
+        result = response_attachment_availability(host, request, documents_port=documents_port)
         _meme_scope(session, generation)
-        return _json({"ok": True, "data": {"available": result}})
+        return _json({"ok": True, "data": result})
     except Exception as error:
         return _meme_failure(error, namespace="mobile.response_attachment.")
 

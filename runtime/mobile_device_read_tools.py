@@ -9,7 +9,7 @@ import base64
 from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
-from functools import wraps
+from functools import partial, wraps
 import hashlib
 import json
 import math
@@ -32,7 +32,7 @@ from core.beichen_hub.contracts import (
     InboundEvent, MessagePayload, InteractionResponsePayload, InteractionKind, StructuredContentPart,
 )
 from core.beichen_hub.governance.contracts import CORE_ADMIN_GROUP_ID, HardPermission
-from core.beichen_hub.errors import HubRuntimeError, HUB_CAPABILITY_EXECUTION_UNCERTAIN
+from core.beichen_hub.errors import HubRuntimeError, HUB_CAPABILITY_EXECUTION_UNCERTAIN, HUB_XINGSHI_TRACE_WRITE_FAILED
 from core.llm_core.contracts import ChatMessage, ContentPart, MediaAsset, MediaSource, MediaSourceType
 from mobile_device_approval import (
     PhoneControlConsent, assert_phone_confirmation, phone_confirmation_subject, phone_control_binding,
@@ -213,8 +213,15 @@ def _valid_image_list_selection(name, arguments):
     return "latest_count" not in arguments
 
 
-def _original_upload_images(event, *, max_bytes):
-    image_index = 0
+def _original_uploads(event, *, max_bytes, note_sources=False, wanted=None):
+    source_index = 0
+    local = {}
+    if note_sources:
+        from mobile_local_file_references import NOTE_ARCHIVE_FORMATS, native_local_reference_hints
+        try:
+            local = {row["attachment_id"]: row for row in native_local_reference_hints(event)}
+        except ValueError:
+            raise DeviceReadError("private_upload_binding_invalid") from None
     for part in event.payload.content:
         if not isinstance(part, StructuredContentPart) or part.content_type != "system_hint":
             continue
@@ -222,6 +229,23 @@ def _original_upload_images(event, *, max_bytes):
         if not isinstance(metadata, dict) or metadata.get("source") != "native_media_preprocessing":
             continue
         code = metadata.get("code")
+        if note_sources and isinstance(code, str) and code.startswith("android.local_reference."):
+            identifier = code.removeprefix("android.local_reference.")
+            row = local.pop(identifier, None)
+            try:
+                raw = part.data.get("content")
+                if (row is None or not isinstance(raw, str) or len(raw.encode("utf-8")) > 512
+                        or json.loads(raw) != row):
+                    raise ValueError()
+            except (ValueError, TypeError, RecursionError):
+                raise DeviceReadError("private_upload_binding_invalid") from None
+            filename = row["filename"].lower()
+            archive = row.get("note_format") in NOTE_ARCHIVE_FORMATS or (
+                not row.get("filename_truncated") and any(filename.endswith("." + ext) for ext in NOTE_ARCHIVE_FORMATS))
+            if archive or wanted is not None and identifier in wanted:
+                source_index += 1
+                yield row, source_index
+            continue
         if not isinstance(code, str) or not re.fullmatch(r"android\.local_document\.att_[0-9a-f]{32}", code):
             continue
         raw = part.data.get("content")
@@ -247,8 +271,14 @@ def _original_upload_images(event, *, max_bytes):
         except (ValueError, UnicodeError, TypeError, KeyError):
             raise DeviceReadError("private_upload_binding_invalid") from None
         if value["media_type"] == "image":
-            image_index += 1
-            yield {key: value[key] for key in _UPLOAD_FIELDS}, image_index
+            source_index += 1
+            yield {key: value[key] for key in _UPLOAD_FIELDS}, source_index
+    if local:
+        raise DeviceReadError("private_upload_binding_invalid")
+
+
+def _original_upload_images(event, *, max_bytes):
+    return _original_uploads(event, max_bytes=max_bytes)
 
 
 def _native_chat_owner(event, session, trusted_scope, *, historical=False):
@@ -293,7 +323,7 @@ def _live_conversation_upload_record(host, context):
     return record, scope, anchor
 
 
-def _saved_conversation_uploads(repository, record, scope, anchor, context):
+def _saved_conversation_uploads(repository, record, scope, anchor, context, extract):
     from core.beichen_hub.state_store.run_repository import SQLiteRunRepository
 
     if type(repository) is not SQLiteRunRepository:
@@ -329,7 +359,7 @@ def _saved_conversation_uploads(repository, record, scope, anchor, context):
                 if (not _native_chat_owner(event, record.root_event.session, scope, historical=True)
                         or not (isinstance(event.payload, MessagePayload) or _is_upload_input(event, row["run_id"]))):
                     continue
-                uploads = list(_original_upload_images(event, max_bytes=MAX_SAVED_UPLOAD_BYTES))
+                uploads = list(extract(event, max_bytes=MAX_SAVED_UPLOAD_BYTES))
                 if not uploads:
                     continue
                 owner = record if row["run_id"] == context.run_id else repository.get(row["run_id"])
@@ -338,6 +368,8 @@ def _saved_conversation_uploads(repository, record, scope, anchor, context):
                         or (owner.root_event != event if isinstance(event.payload, MessagePayload)
                             else event not in owner.interaction_events)):
                     raise DeviceReadError("conversation_upload_history_invalid")
+                if owner.state.cancellation_reason == f"{HUB_XINGSHI_TRACE_WRITE_FAILED}: submission was not fully scheduled":
+                    continue
                 for upload, index in reversed(uploads):
                     yield {**upload, "event_id": str(event.event_id), "attachment_index": index}
     except DeviceReadError:
@@ -346,18 +378,27 @@ def _saved_conversation_uploads(repository, record, scope, anchor, context):
         raise DeviceReadError("conversation_upload_history_unavailable") from None
 
 
-def _current_conversation_uploads(record, scope, context):
+def _current_conversation_uploads(record, scope, context, extract):
     for event in reversed((record.root_event, *record.interaction_events)):
         if context.is_cancelled():
             raise DeviceReadError("run_cancelled")
         if (event is record.root_event or _is_upload_input(event, context.run_id)) and _native_chat_owner(
                 event, record.root_event.session, scope):
-            for upload, index in reversed(list(_original_upload_images(event, max_bytes=MAX_SAVED_UPLOAD_BYTES))):
+            for upload, index in reversed(list(extract(event, max_bytes=MAX_SAVED_UPLOAD_BYTES))):
                 yield {**upload, "event_id": str(event.event_id), "attachment_index": index}
 
 
 def conversation_upload_images(host, context, *, latest=None, current_run_only=False, attachment_ids=None):
     """Resolve admitted upload metadata, not pixels; callers own restricted-read authorization."""
+    return _select_conversation_uploads(host, context, latest, current_run_only, attachment_ids, note_sources=False)
+
+
+def conversation_note_sources(host, context, *, latest=None, current_run_only=False, attachment_ids=None):
+    """Resolve sent images and vendor-note references without granting generic SAF access."""
+    return _select_conversation_uploads(host, context, latest, current_run_only, attachment_ids, note_sources=True)
+
+
+def _select_conversation_uploads(host, context, latest, current_run_only, attachment_ids, *, note_sources):
     if (latest is not None and (type(latest) is not int or not 1 <= latest <= MAX_TASK_UPLOAD_IMAGES)
             or attachment_ids is not None and (latest is not None or not isinstance(attachment_ids, (list, tuple))
                 or not 1 <= len(attachment_ids) <= MAX_TASK_UPLOAD_IMAGES
@@ -365,10 +406,11 @@ def conversation_upload_images(host, context, *, latest=None, current_run_only=F
                 or len(set(attachment_ids)) != len(attachment_ids))):
         raise DeviceReadError("conversation_upload_selection_invalid")
     wanted = set(attachment_ids) if attachment_ids is not None else None
+    extract = partial(_original_uploads, note_sources=True, wanted=wanted) if note_sources else _original_upload_images
     with host.identity.authenticated_operation():
         record, scope, anchor = _live_conversation_upload_record(host, context)
-        source = (_current_conversation_uploads(record, scope, context) if current_run_only else
-            _saved_conversation_uploads(host.app.runtime_state.run_repository, record, scope, anchor, context))
+        source = (_current_conversation_uploads(record, scope, context, extract) if current_run_only else
+            _saved_conversation_uploads(host.app.runtime_state.run_repository, record, scope, anchor, context, extract))
         selected = {}
         with closing(source):
             for row in source:

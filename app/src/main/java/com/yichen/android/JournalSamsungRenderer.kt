@@ -54,7 +54,7 @@ internal class JournalSamsungRenderer(
         }
     }
 
-    fun read(page: Int, order: String, region: Region, edge: Int): RenderedPage = packet {
+    fun read(page: Int, order: String, region: Region, edge: Int, expectedPage: Page?): RenderedPage = packet {
         val wire = invoke(listOf("render", page.toString(), order, region.left.toString(), region.top.toString(),
             region.right.toString(), region.bottom.toString(), edge.toString()), MAX_HEADER_BYTES + MAX_PNG_BYTES + 4)
         if (wire.size < 4) throw Failure("samsung_invalid_response")
@@ -63,13 +63,18 @@ internal class JournalSamsungRenderer(
             throw Failure("samsung_invalid_response")
         }
         val header = JSONObject(String(wire, 4, headerBytes, Charsets.UTF_8))
+        if (expectedPage != null && header.optString("error") == "page_unavailable") throw Failure("source_changed")
         checkError(header)
+        val warning = if (header.isNull("warning")) null else
+            header.getString("warning").takeIf { it == "samsung_text_approximation" }
+                ?: throw Failure("samsung_invalid_response")
         val pageWidth = header.getInt("pageWidth")
         val pageHeight = header.getInt("pageHeight")
         val width = header.getInt("width")
         val height = header.getInt("height")
         if (pageWidth !in 1..200_000 || pageHeight !in 1..200_000 || width !in 1..edge || height !in 1..edge ||
             width.toLong() * height > 4_194_304L) throw Failure("samsung_invalid_response")
+        Page(page, pageWidth, pageHeight).requireMatch(expectedPage)
         val png = wire.copyOfRange(4 + headerBytes, wire.size)
         val pngHeader = if (png.size in 33..MAX_PNG_BYTES) ByteBuffer.wrap(png) else
             throw Failure("samsung_invalid_response")
@@ -77,12 +82,12 @@ internal class JournalSamsungRenderer(
             pngHeader.int != width || pngHeader.int != height) throw Failure("samsung_invalid_response")
         JournalPageRenderer.checkEmbeddedPhoto(png)
         val paper = header.getJSONArray("paper")
-        if (paper.length() == 0) return@packet RenderedPage(png, "image/png", width, height)
+        if (paper.length() == 0) return@packet RenderedPage(png, "image/png", width, height, warning)
         if (paper.length() > 8) throw Failure("samsung_pdf_limits")
         val crop = RectF((region.left * pageWidth).toFloat(), (region.top * pageHeight).toFloat(),
             (region.right * pageWidth).toFloat(), (region.bottom * pageHeight).toFloat())
         val frame = Frame(crop, width, height)
-        composite(frame, header.getInt("background"), paper, png)
+        composite(frame, header.getInt("background"), paper, png).copy(warning = warning)
     }
 
     private fun composite(frame: Frame, background: Int, paper: JSONArray, png: ByteArray): RenderedPage {

@@ -12,6 +12,7 @@ _HINT_FIELDS = (_FIELDS - {"kind"}) | {"storage"}
 _PREVIEWS = {"filename_truncated", "mime_type_truncated"}
 _INVALID = "mobile.attachments.native_result_invalid"
 _BINDING_INVALID = "mobile.attachments.reference_binding_invalid"
+NOTE_ARCHIVE_FORMATS = frozenset({"sdocx", "hinote"})
 
 
 def _reference_fields(attachment_id, resource_ref, media_type, size_bytes):
@@ -54,6 +55,9 @@ def local_reference_hint(reference):
         "resource_ref": reference.resource_ref, "filename": reference.filename,
         "mime_type": reference.mime_type, "media_type": reference.media_type,
         "size_bytes": reference.size_bytes, "contents_included": False}
+    _, dot, extension = reference.filename.lower().rpartition(".")
+    if dot and extension in NOTE_ARCHIVE_FORMATS:
+        description["note_format"] = extension
     for key, limit in (("filename", 96), ("mime_type", 64)):
         value = description[key].encode("utf-8")
         description[key] = value[:limit].decode("utf-8", errors="ignore")
@@ -70,7 +74,7 @@ def local_reference_hint(reference):
     return _CODE + reference.attachment_id, message
 
 
-def native_local_references(event):
+def native_local_reference_hints(event):
     """Read only connector-owned preprocessing parts, never attachment-looking user prose."""
     if event.source.adapter != "native_frontend" or event.source.instance_id != "native-default":
         return ()
@@ -94,17 +98,26 @@ def native_local_references(event):
             value = json.loads(content)
         except ValueError:
             raise ValueError(_INVALID) from None
-        if (not isinstance(value, dict) or not _HINT_FIELDS <= set(value) or set(value) - _HINT_FIELDS - _PREVIEWS
+        if (not isinstance(value, dict) or not _HINT_FIELDS <= set(value)
+                or set(value) - _HINT_FIELDS - _PREVIEWS - {"note_format"}
                 or value["storage"] != KIND or value["contents_included"] is not False
                 or metadata["code"] != _CODE + str(value["attachment_id"])
                 or not _reference_fields(value["attachment_id"], value["resource_ref"], value["media_type"], value["size_bytes"])
                 or any(not isinstance(value[key], str) for key in ("filename", "mime_type"))
-                or any(value[key] is not True for key in _PREVIEWS & set(value))):
+                or any(value[key] is not True for key in _PREVIEWS & set(value))
+                or "note_format" in value and (not isinstance(value["note_format"], str)
+                    or value["note_format"] not in NOTE_ARCHIVE_FORMATS
+                    or not value.get("filename_truncated")
+                        and not value["filename"].lower().endswith("." + value["note_format"]))):
             raise ValueError(_INVALID)
-        references.append(value["resource_ref"])
-    if len(references) > 8 or len(set(references)) != len(references):
+        references.append(value)
+    if len(references) > 8 or len({value["resource_ref"] for value in references}) != len(references):
         raise ValueError(_INVALID)
     return tuple(references)
+
+
+def native_local_references(event):
+    return tuple(value["resource_ref"] for value in native_local_reference_hints(event))
 
 
 def reference_acceptance(owner, event, references):

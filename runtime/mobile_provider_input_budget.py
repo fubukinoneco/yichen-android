@@ -1,7 +1,7 @@
 """Read-only estimates of the provider input after continuation restoration.
 
 Use the actual installed payload builders, without dispatching a request or
-changing model parameters. Keep the existing bytes/3 + 256 budgeting policy.
+changing model parameters. Report actual bytes apart from local token estimates.
 """
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ from dataclasses import dataclass
 import json
 import math
 
-from core.beichen_hub.agent.messages import budget_request_context, estimate_request_tokens
 from core.llm_core.contracts import Operation
 from mobile_deepseek import MobileDeepSeekAdapter
+from mobile_image_token_budget import estimate_mobile_request_tokens, provider_image_adjustment
+from mobile_journal_compaction import budget_journal_request_context
 from mobile_minimax import MobileCompatibleReasoningAdapter
 from mobile_openai_adapter import MobileOpenAIAdapter
 from mobile_ollama import MobileOllamaAdapter
@@ -32,13 +33,19 @@ def preview_provider_input(gateway, request, *, context=None, invocation_id=None
     ordinary transient database diagnostics are not persistence or history writes.
     Provenance errors intentionally fail closed before reservation.
     """
+    payload, _ = _preview_provider_input(gateway, request, context=context, invocation_id=invocation_id)
+    return payload
+
+
+def _preview_provider_input(gateway, request, *, context, invocation_id):
     if request.operation != Operation.CHAT or request.stream:
-        return None
+        return None, None
     core = getattr(gateway, "_core", None)
     manager = getattr(core, "manager", None)
     adapter = getattr(manager, "_adapters", {}).get(request.route.channel_id)
     if type(adapter) is MobileDeepSeekAdapter:
         payload = adapter._chat_payload(request, stream=False)
+        api_variant = None
     elif type(adapter) in {MobileCompatibleReasoningAdapter, MobileOpenAIAdapter} and adapter.api_variant == "openai_chat_completions":
         if context is not None:
             # Bind only this synchronous preview; never mark the shared adapter
@@ -46,23 +53,26 @@ def preview_provider_input(gateway, request, *, context=None, invocation_id=None
             adapter = copy(adapter)
             adapter._mobile_reasoning_preview = (request, context, invocation_id)
         payload = adapter._chat_completions_payload(request, stream=False)
+        api_variant = "openai_chat_completions"
     elif type(adapter) is MobileOpenAIAdapter and adapter.api_variant == "responses":
         payload = adapter._responses_payload(request)
-        return {"messages": payload["input"], "tools": payload.get("tools", [])}
+        return {"messages": payload["input"], "tools": payload.get("tools", [])}, "responses"
     elif type(adapter) is MobileOllamaAdapter:
         payload = adapter._chat_payload(request, stream=False)
+        api_variant = "ollama"
     else:
-        return None
-    return {"messages": payload["messages"], "tools": payload.get("tools", [])}
+        return None, None
+    return {"messages": payload["messages"], "tools": payload.get("tools", [])}, api_variant
 
 
 def estimate_provider_input(gateway, request, *, context=None, invocation_id=None):
-    payload = preview_provider_input(gateway, request, context=context, invocation_id=invocation_id)
+    payload, api_variant = _preview_provider_input(gateway, request, context=context, invocation_id=invocation_id)
     if payload is None:
         return None
     size = len(json.dumps(payload, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"), allow_nan=False).encode("utf-8"))
-    return ProviderInputEstimate(tokens=math.ceil(size / 3) + 256, input_bytes=size)
+    tokens = math.ceil((size + provider_image_adjustment(payload["messages"], api_variant)) / 3) + 256
+    return ProviderInputEstimate(tokens=tokens, input_bytes=size)
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +102,7 @@ def budget_provider_input(gateway, manager, frozen, build_request, config, *, fo
         provider = (estimate_provider_input(gateway, request) if context is None else
                     estimate_provider_input(gateway, request, context=context, invocation_id=assembly.snapshot.invocation_id))
         return ProviderInputBudget(projected, request,
-            estimate_request_tokens(assembly.messages, assembly.snapshot.capability_catalog.tools),
+            estimate_mobile_request_tokens(assembly.messages, assembly.snapshot.capability_catalog.tools),
             provider, provider.tokens if provider else None)
 
     initial = preview(frozen)
@@ -106,7 +116,7 @@ def budget_provider_input(gateway, manager, frozen, build_request, config, *, fo
     # One pressure candidate and one minimal suffix bound the extra provider
     # reads. The original compactor always retains the newest complete group.
     for limit in pressure_limits:
-        budget = budget_request_context(fixed_messages=frozen.fixed_messages,
+        budget = budget_journal_request_context(fixed_messages=frozen.fixed_messages,
             transcript=transcript, tools=frozen.capability_catalog.tools,
             max_context_tokens=limit, reserved_output_tokens=config.reserved_output_tokens,
             max_transcript_bytes=config.max_transcript_bytes,
@@ -127,7 +137,7 @@ def budget_provider_input(gateway, manager, frozen, build_request, config, *, fo
             continue
         retained = [*projected.prior_messages, *projected.continuation_messages]
         projected = manager.trim_context_to_fit(projected,
-            lambda messages: estimate_request_tokens([*messages, *retained],
+            lambda messages: estimate_mobile_request_tokens([*messages, *retained],
                 projected.capability_catalog.tools) <= config.max_context_tokens)
         if (projected.fixed_messages == previous.fixed_messages
                 and projected.prior_messages == previous.prior_messages

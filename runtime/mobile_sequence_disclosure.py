@@ -35,7 +35,10 @@ def _check_complete_output(value, *, guide_id=None):
     if guide_id is not None:
         raise HubRuntimeError("mobile.sequence.disclosure.guide_result_too_large",
             "The complete release-owned guide definition exceeds the model output budget. "
-            "Use beichen_skill_read_guide with guide_id=" + skill_id_for_protocol(guide_id)
+            "Use the tool beichen_skill_read_guide directly, not beichen_skill_invoke. "
+            "If absent from current tools, use beichen_describe_capability with "
+            "target_kind=tool and name=" + GUIDANCE_READER_ID + ". "
+            "Call the reader with guide_id=" + skill_id_for_protocol(guide_id)
             + " and an exact purpose (omit purpose for its directory). "
             "No definition receipt or execution permission was issued.", retryable=False)
     raise HubRuntimeError("mobile.sequence.disclosure.definition_too_large",
@@ -244,7 +247,7 @@ class MobileSequenceDisclosureOwner:
         while len(self._pins) >= MAX_PINS:
             self._pins.popitem(last=False)
 
-    def _with_invocation_entry(self, projected, context, limit):
+    def _with_invocation_entry(self, projected, context, limit, *, guide_already_returned=False):
         from core.beichen_hub.capabilities.builtins import _DescribeCapabilityHandler
         from mobile_tool_navigation import _DescribeOperationGuide
 
@@ -256,8 +259,12 @@ class MobileSequenceDisclosureOwner:
         candidate = {**projected, "invocation_entry": entry,
             "invocation_guide": "使用 beichen_skill_invoke；skill_id 取此 Skill 的 ID，input 遵守其输入契约。"
             "如尚未精读依赖工具，先读取所需定义。"}
+        if guide_already_returned:
+            candidate["invocation_guide"] = "完整笔记指南已返回。直接按指南精读并调用取材工具；invoke 只会重复指南。"
         if serialized_output_bytes(candidate) <= limit:
             return candidate, pending
+        if guide_already_returned:
+            return projected, None
         fallback = {**projected, "invocation_guide":
             "本次未披露调用入口；执行前单独精读 beichen.skill.invoke 的完整工具定义。"}
         return (fallback if serialized_output_bytes(fallback) <= limit else projected), None
@@ -316,7 +323,10 @@ class MobileSequenceDisclosureOwner:
             projected = self.phone_entry(projected, arguments, context,
                 capability_id=capability_id, protocol=protocol, pending_disclosures=pending_disclosures)
             limit = _check_complete_output(projected, guide_id=identifier if _is_owned_navigable_guide(protocol) else None)
-            projected, pending = self._with_invocation_entry(projected, context, limit)
+            from mobile_journal_skill import SKILL_ID, note_organizing_protocol
+            projected, pending = self._with_invocation_entry(projected, context, limit,
+                guide_already_returned=detail["source"] == "official" and public_id == SKILL_ID
+                and bool(projected.get("package", {}).get("body")) and protocol == note_organizing_protocol())
             projected = _with_entry_prerequisites(projected, protocol, context, max_bytes=limit)
             self._issue_skill_pin(identifier, key, package_hash, context)
             if pending is not None:

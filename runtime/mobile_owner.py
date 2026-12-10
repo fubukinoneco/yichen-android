@@ -22,6 +22,7 @@ from core.beichen_hub.personality_model import PersonalityModelBinding, SwitchOu
 from core.beichen_hub.runtime import BeichenHubRuntime
 from core.beichen_hub.runtime_config import HubRuntimeConfig
 from mobile_notebook_guidance import MobileNotebookCapabilityProvider
+from mobile_run_terminal import native_run_terminal_reason
 from channel_call_queue import ChannelCallQueue
 from mobile_channels import MobileCoreRuntime, install_channel_queue
 
@@ -705,9 +706,10 @@ class MobileBeichenOwner:
             document_files = WorkspaceDocumentFiles(self.root / "documents", self.formal_host.identity.library_path,
                 getattr(self.device_read_port, "documents_port", None), self.formal_host.scope.auth_session_id,
                 self.formal_host.scope.auth_generation)
-            providers.append(MobileDocumentProvider(self.formal_host, self.root / "documents",
+            document_provider = MobileDocumentProvider(self.formal_host, self.root / "documents",
                 diagnostic=getattr(self.automatic_task_port, "recordDiagnosticJson", None),
-                files=document_files))
+                files=document_files)
+            providers.append(document_provider)
             from mobile_data_chart import MobileDataChartProvider, install_data_chart_metadata
             install_data_chart_metadata()
             self.data_charts = MobileDataChartProvider(self)
@@ -775,7 +777,9 @@ class MobileBeichenOwner:
             if supports_journal_port(journal_port):
                 from mobile_journal_skill import install_journal_note_metadata
                 install_journal_note_metadata()
-                self.journal_notes = MobileJournalNotesProvider(self, journal_port)
+                self.journal_notes = MobileJournalNotesProvider(self, journal_port,
+                    prepare_delivery=document_provider.prepare_saved_note_pair)
+                document_provider.journal_notes = self.journal_notes
                 providers.append(self.journal_notes)
             if (self.device_read_port is not None and self.channel_catalog is not None
                     and self.channel_projection is not None):
@@ -1668,8 +1672,10 @@ class MobileBeichenOwner:
             workspace = getattr(self, "workspace_runtime", None)
             external_workspace = workspace is not None and workspace.owns_record(record)
             scheduled = not external_workspace and self.native_outbound is not None and self.native_outbound.is_scheduled_run(record)
+            terminal_reason = None if external_workspace or scheduled else native_run_terminal_reason(record)
             states.append({**record.state.model_dump(mode="json"),
                            "session_id": record.root_event.session.session_id,
+                           **({"terminal_reason": terminal_reason} if terminal_reason is not None else {}),
                            **({"external_workspace": True} if external_workspace else {}),
                            **({"internal_automation": True} if scheduled else {})})
             if external_workspace:

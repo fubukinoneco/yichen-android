@@ -22,6 +22,7 @@ DRAFT_MIMES = {
 }
 MAX_DRAFT_BYTES = 60 * 1024
 MAX_BINARY_DRAFT_BYTES = 4 * 1024 * 1024
+PAGE_ID_PATTERN = "^[0-9a-f]{32}$"
 
 
 def _object(required=(), **properties):
@@ -58,11 +59,25 @@ _BLOCK = {"oneOf": [
 ]}
 _REVIEW_ITEM = _object(("kind", "location", "text"),
     kind={"enum": ["unclear", "conflict", "possible_error", "suggestion"]}, location=_string(200), text=_string(2048))
+_DRAFT_FIELDS = {"blocks": _array(_BLOCK, 100), "review_items": _array(_REVIEW_ITEM, 50)}
+_DRAFT_KINDS = [{"required": [name]} for name in _DRAFT_FIELDS]
 
 
 EXPORT_SCHEMA = {
-    **_object(("title",), title=_string(200), blocks=_array(_BLOCK, 100), review_items=_array(_REVIEW_ITEM, 50)),
-    "oneOf": [{"required": ["blocks"]}, {"required": ["review_items"]}],
+    **_object(("title",), title=_string(200), **_DRAFT_FIELDS),
+    "oneOf": _DRAFT_KINDS,
+}
+RETAIN_PAGE_SCHEMA = {
+    **_object(("page_id",), page_id={"type": "string", "pattern": PAGE_ID_PATTERN}, **_DRAFT_FIELDS),
+    "anyOf": _DRAFT_KINDS,
+}
+EXPORT_TOOL_SCHEMA = {
+    **_object(("title",), title=_string(200), **_DRAFT_FIELDS, retain=RETAIN_PAGE_SCHEMA,
+        retained_edition={"enum": ["final_notes", "review_checklist"]}),
+    "oneOf": [
+        {**branch, "not": {"anyOf": [{"required": ["retain"]}, {"required": ["retained_edition"]}]}}
+        for branch in _DRAFT_KINDS
+    ] + [{"required": ["retained_edition"], "not": {"anyOf": _DRAFT_KINDS}}],
 }
 
 
@@ -97,14 +112,30 @@ class NoteToolError(ValueError):
 def validate_draft(arguments):
     if not _NoteArguments(EXPORT_SCHEMA).is_valid(arguments):
         raise NoteToolError("note_arguments_invalid")
+    _validate_draft_size(arguments)
+    _validate_text(arguments["title"])
+    if not arguments["title"].strip():
+        raise NoteToolError("note_draft_text_invalid")
+    _validate_draft_content(arguments)
+
+
+def validate_retained_items(kind, items):
+    if not _NoteArguments(_DRAFT_FIELDS[kind]).is_valid(items):
+        raise NoteToolError("note_arguments_invalid")
+    arguments = {kind: items}
+    _validate_draft_size(arguments)
+    _validate_draft_content(arguments)
+
+
+def _validate_draft_size(arguments):
     try:
         if len(json.dumps(arguments, ensure_ascii=False).encode("utf-8")) > MAX_DRAFT_BYTES:
             raise NoteToolError("note_draft_limit")
     except UnicodeError as error:
         raise NoteToolError("note_draft_text_invalid") from error
-    _validate_text(arguments["title"])
-    if not arguments["title"].strip():
-        raise NoteToolError("note_draft_text_invalid")
+
+
+def _validate_draft_content(arguments):
     for item in arguments.get("review_items", ()):
         _validate_text(item["location"])
         _validate_text(item["text"])
@@ -212,8 +243,10 @@ def build_draft(arguments, fmt):
 def draft_filename(title, fmt, *, review):
     safe = re.sub(r'[\\/\x00-\x1f<>:"|?*]', "_", title).strip(" .")
     suffix = (" - 审阅单" if review else " - 整理稿") + "." + fmt
-    # Leave room for the storage owner's collision suffix even with UTF-16 names.
+    # Leave room for a collision suffix in the existing 120 UTF-8 byte document segment.
     stem = safe.encode("utf-16-le")[:176].decode("utf-16-le", errors="ignore").rstrip(" .") or "日志"
+    byte_limit = 120 - len((" (99)" + suffix).encode("utf-8"))
+    stem = stem.encode("utf-8")[:byte_limit].decode("utf-8", errors="ignore").rstrip(" .") or "日志"
     return stem + suffix
 
 

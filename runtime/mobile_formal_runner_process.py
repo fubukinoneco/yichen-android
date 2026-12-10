@@ -12,6 +12,9 @@ from core.llm_core.contracts import ChatOutput, Operation
 from core.beichen_hub.contracts import LLMInvocationOutcome
 from mobile_budget_feedback import project_run_budget
 from mobile_formal_context import formal_context_owner
+from mobile_image_token_budget import estimate_mobile_request_tokens
+from mobile_journal_compaction import (budget_journal_request_context, journal_page_projections,
+    journal_page_request_is_paired, minimum_recent_journal_transcript_tokens)
 from mobile_provider_input_budget import budget_provider_input
 from mobile_formal_tool_projection import project_formal_tools
 from mobile_formal_diagnostics import (
@@ -202,6 +205,7 @@ def process(self, context: RunContext) -> RunDirective:
                     if directive.kind == RunDirectiveKind.COMPLETE:
                         self._sessions.delete(lease)
                     return directive
+            pending_journal_pages = journal_page_projections(session.transcript)
             session = self._compact_session_transcript(lease, session)
             limit = self._check_limits(session, active_started)
             if limit is not None:
@@ -360,6 +364,15 @@ def process(self, context: RunContext) -> RunDirective:
             runner_formal_diagnostic(self, context, session, "provider_preview.end", invocation_id,
                 duration_ms=elapsed_ms(preview_started))
             frozen_prompt = provider_budget.frozen
+            if not journal_page_request_is_paired(provider_budget.request.input.messages,
+                    expected=pending_journal_pages, frozen=frozen_prompt, max_bytes=self.config.max_transcript_bytes,
+                    pending_deliveries=session.pending_tool_result_deliveries, run_id=session.run_id):
+                self._sessions.delete(lease)
+                return self._fail(
+                    HUB_AGENT_CONTEXT_LIMIT_EXCEEDED,
+                    "The newly read page and its tool results could not stay together in the model context.",
+                    "Read the same page again at a smaller size. Do not repeat tools that already ran.",
+                )
             # Only the selected view is persisted. Preview and dispatch retain
             # the same request ID/input; the original manager owns its snapshot.
             assembly = self._prompt_manager.assemble_frozen(frozen_prompt)
@@ -1096,6 +1109,11 @@ def bind_formal_process(original):
     namespace["project_run_budget"] = project_run_budget
     namespace["formal_context_owner"] = formal_context_owner
     namespace["budget_provider_input"] = budget_provider_input
+    namespace["budget_request_context"] = budget_journal_request_context
+    namespace["estimate_request_tokens"] = estimate_mobile_request_tokens
+    namespace["minimum_recent_transcript_tokens"] = minimum_recent_journal_transcript_tokens
+    namespace["journal_page_projections"] = journal_page_projections
+    namespace["journal_page_request_is_paired"] = journal_page_request_is_paired
     namespace["project_formal_tools"] = project_formal_tools
     namespace["runner_formal_diagnostic"] = runner_formal_diagnostic
     namespace["elapsed_ms"] = elapsed_ms

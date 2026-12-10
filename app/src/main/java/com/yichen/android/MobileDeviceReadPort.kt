@@ -22,7 +22,7 @@ class MobileDeviceReadPort internal constructor(context: Context,
     private val controls = MobileDeviceControlPort(authenticated, identitySession)
     private val charts = MobileChartRenderer(context, authenticated, identitySession)
     private val multimedia = MobileMultimediaPort(authenticated, identitySession)
-    private val workspaceStorage = MobileWorkspaceStorage(context, authenticated, identitySession, foreground)
+    private val workspaceStorage = MobileWorkspaceStorage(context, authenticated, identitySession, foreground, localFiles)
 
     init { backend.bindWorkspaceBinding(workspaceStorage::directoryUiBinding) }
 
@@ -125,8 +125,8 @@ class MobileDeviceReadPort internal constructor(context: Context,
     fun bindJournalOrganize(session: String, generation: Long, sourceRef: String, conversation: String, run: String): Boolean =
         workspaceStorage.bindJournalOrganize(session, generation, sourceRef, conversation, run)
 
-    fun bindChatNoteOrganizeJson(session: String, generation: Long, run: String, sourcesJson: String): String =
-        workspaceStorage.bindChatNoteOrganize(session, generation, run, sourcesJson)
+    fun bindChatNoteOrganizeJson(session: String, generation: Long, run: String, conversation: String, sourcesJson: String): String =
+        workspaceStorage.bindChatNoteOrganize(session, generation, run, conversation, sourcesJson)
 
     fun journalOrganizeManifest(session: String, generation: Long, sourceRef: String, run: String): String =
         workspaceStorage.journalOrganizeManifest(session, generation, sourceRef, run)
