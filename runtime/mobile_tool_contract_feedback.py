@@ -406,8 +406,10 @@ def _project_stock_prompt(manager, frozen):
 
 def install_mobile_prompt_contracts(manager):
     """Project stock sections before the manager seals/snapshots its real catalog."""
+    from mobile_prompt_disclosure_expiry import install_prompt_disclosure_expiry
     from mobile_provider_tool_descriptions import project_provider_tool_descriptions
 
+    install_prompt_disclosure_expiry(manager)
     original = manager._seal_frozen_context
     if getattr(original, "android_tool_contract_guidance", False):
         return

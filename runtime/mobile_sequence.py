@@ -129,10 +129,10 @@ def bundled_executable_protocols():
 
 def historical_executable_protocols():
     from mobile_data_chart_history import historical_data_chart_protocols
-    from mobile_journal_skill import previous_note_organizing_protocol
+    from mobile_journal_skill import historical_note_organizing_protocols
     from mobile_multimedia_history import historical_multimedia_protocols
     from mobile_phone_operation import historical_phone_operation_protocols
-    return (*historical_data_chart_protocols(), previous_note_organizing_protocol(),
+    return (*historical_data_chart_protocols(), *historical_note_organizing_protocols(),
         *historical_multimedia_protocols(), *historical_phone_operation_protocols())
 
 

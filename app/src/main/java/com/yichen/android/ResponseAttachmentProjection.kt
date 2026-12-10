@@ -2,6 +2,15 @@ package com.yichen.android
 
 import org.json.JSONObject
 
+private const val SAVED_NOTE_DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+internal fun savedNoteAttachmentProblem(code: String?): Int? = when (code) {
+    "mobile.response_attachment.saved_note_binding_changed" -> R.string.ui_saved_note_attachment_binding_changed
+    "mobile.response_attachment.saved_note_permission_lost" -> R.string.ui_saved_note_attachment_permission_lost
+    "mobile.response_attachment.saved_note_source_changed" -> R.string.ui_saved_note_attachment_source_changed
+    else -> null
+}
+
 /** Display references only. The original response outbox resolves every export. */
 internal data class ResponseAttachmentProjection(
     val responseId: String,
@@ -38,6 +47,12 @@ internal data class ResponseAttachmentProjection(
     fun documentMime(): String = mimeType?.let(ChatMediaMime::canonical)?.takeIf {
         it.matches(Regex("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+"))
     } ?: "application/octet-stream"
+
+    fun verifiedLegacyNoteMime(availability: JSONObject): String? = SAVED_NOTE_DOCX_MIME.takeIf {
+        exportableHint && mediaType == "file" && mimeType == "application/octet-stream" &&
+            filename.endsWith(".docx") && availability.opt("available") == true &&
+            availability.opt("verified_mime_type") == it
+    }
 
     fun previewable(): Boolean = exportableHint && sizeBytes != null && sizeBytes in 1..16L * 1024 * 1024 &&
         ChatMediaMime.preview(mimeType.orEmpty(), filename).let { it.startsWith("image/") || it.startsWith("audio/") }

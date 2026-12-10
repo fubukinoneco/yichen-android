@@ -27,12 +27,14 @@ from core.beichen_hub.errors import (
     HUB_INPUT_QUEUE_FULL, HUB_RUNTIME_DEGRADED_INGRESS_DENIED,
     HUB_RUNTIME_NOT_RUNNING, HubRuntimeError,
 )
-from core.beichen_hub.agent.messages import discard_unexecuted_tail_calls
+from core.beichen_hub.agent.messages import compact_transcript, discard_unexecuted_tail_calls, estimate_messages_tokens
 from core.beichen_hub.processor import RunCancelledError
 from core.beichen_hub.runtime import BeichenHubRuntime
 from core.beichen_hub.runtime_config import BEICHEN_LOGICAL_RUN_CONCURRENCY_LIMIT
 from core.beichen_hub.state_store.agent_session_repository import SQLiteAgentSessionRepository
 from mobile_formal_runner_process import bind_formal_process
+from mobile_image_token_budget import estimate_mobile_messages_tokens
+from mobile_journal_compaction import compact_journal_transcript
 
 
 _Reason = Literal["direct_user_interaction", "later_same_path_input",
@@ -103,6 +105,14 @@ def mobile_formal_session_repository(existing):
 
 class MobileFormalAgentRunner(AgentRunner):
     process = bind_formal_process(AgentRunner.process)
+    _compact_session_transcript = _method_template(AgentRunner._compact_session_transcript,
+        expected_parameters=("self", "lease", "session"),
+        replacements={"compact_transcript": (compact_transcript, compact_journal_transcript),
+            "estimate_messages_tokens": (estimate_messages_tokens, estimate_mobile_messages_tokens)})
+    _apply_frozen_history_compaction = _method_template(AgentRunner._apply_frozen_history_compaction,
+        expected_parameters=("self", "lease", "session", "context_token_budget"),
+        replacements={"compact_transcript": (compact_transcript, compact_journal_transcript),
+            "estimate_messages_tokens": (estimate_messages_tokens, estimate_mobile_messages_tokens)})
     _safe_boundary_checkpoint = staticmethod(_method_template(
         AgentRunner._safe_boundary_checkpoint,
         expected_parameters=("context", "session", "output", "reason"),

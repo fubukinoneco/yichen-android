@@ -20,4 +20,7 @@
     <string name="ui_response_attachment_partial">另存未完成，目标可能有部分内容</string>
     <string name="ui_response_attachment_destination_rejected">目标不是已确认的空新文件，未写入</string>
     <string name="ui_response_attachment_source_missing">原附件文件已不可用，未写入目标</string>
+    <string name="ui_saved_note_attachment_binding_changed">工作文件夹已更换，无法读取这份笔记文件</string>
+    <string name="ui_saved_note_attachment_permission_lost">原工作文件夹的读取权限已失效</string>
+    <string name="ui_saved_note_attachment_source_changed">笔记文件已移除或变更，无法从此卡片读取</string>
 </resources>

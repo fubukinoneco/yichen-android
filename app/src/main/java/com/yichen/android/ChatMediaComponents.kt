@@ -41,9 +41,10 @@ import java.util.concurrent.TimeUnit
 
 internal data class ChatMediaPayload(val mimeType: String, val bytes: ByteArray? = null, val file: File? = null)
 internal class ChatMediaExpiredException : IllegalStateException("mobile.chat_media.expired")
+internal data class ChatMediaAvailability(val available: Boolean, val verifiedMimeType: String? = null)
 internal data class ChatMediaItem(val descriptor: ChatMediaDescriptor,
-    val read: (((Result<ChatMediaPayload>) -> Unit) -> Unit)? = null, val save: (() -> Unit)? = null,
-    val availability: (((Result<Boolean>) -> Unit) -> Unit)? = null, val openInSystem: ChatMediaOpenReader? = null) {
+    val read: (((Result<ChatMediaPayload>) -> Unit) -> Unit)? = null, val save: ((String?) -> Unit)? = null,
+    val availability: (((Result<ChatMediaAvailability>) -> Unit) -> Unit)? = null, val openInSystem: ChatMediaOpenReader? = null) {
     fun hasInlineImage() = descriptor.automaticImage && read != null &&
         ChatMediaDecoder.supportsImage(descriptor.previewMime)
 }
@@ -181,30 +182,33 @@ internal class ChatMediaContentView(context: Context, private val profile: UiDis
     }
     private fun cancelAction() { action?.pending = false; action = null }
     private fun current(action: Action) = action.pending && canAct(action.item, action.scope)
-    private fun withAvailability(item: ChatMediaItem, ready: (Action) -> Unit) {
+    private fun withAvailability(item: ChatMediaItem, ready: (Action, String?) -> Unit) {
         val scope = currentScope() ?: return
         if (!canAct(item, scope) || action?.let { it.item === item && current(it) } == true) return
         cancelAction()
         val requested = Action(item, scope)
         action = requested
         var settled = false
-        fun settle(result: Result<Boolean>) {
+        fun settle(result: Result<ChatMediaAvailability>) {
             if (settled || !current(requested)) return
             settled = true
-            when (result.getOrNull()) {
-                true -> ready(requested)
-                false -> actionFailed(requested, ChatMediaExpiredException())
-                null -> actionFailed(requested, result.exceptionOrNull())
+            val receipt = result.getOrNull()
+            when {
+                receipt == null -> actionFailed(requested, result.exceptionOrNull())
+                !receipt.available -> actionFailed(requested, ChatMediaExpiredException())
+                else -> ready(requested, receipt.verifiedMimeType)
             }
         }
-        val availability = item.availability ?: run { settle(Result.success(true)); return }
+        val availability = item.availability ?: run { settle(Result.success(ChatMediaAvailability(true))); return }
         try { availability { result -> main.post { settle(result) } } }
         catch (error: Exception) { settle(Result.failure(error)) }
     }
     private fun actionFailed(requested: Action, error: Throwable?) {
         if (!current(requested)) return
         cancelAction()
-        toast(when {
+        val savedNoteProblem = generateSequence(error) { it.cause }.take(8)
+            .firstNotNullOfOrNull { savedNoteAttachmentProblem(it.message) }
+        toast(savedNoteProblem ?: when {
             requested.item.descriptor.localReference -> R.string.ui_chat_media_reference_expired
             generateSequence(error) { it.cause }.take(8).any { it is ChatMediaExpiredException ||
                 it is FileNotFoundException || it.message == "mobile.chat_media.expired" ||
@@ -214,13 +218,14 @@ internal class ChatMediaContentView(context: Context, private val profile: UiDis
     }
     private fun openInSystem(item: ChatMediaItem) {
         val read = item.openInSystem ?: return
-        withAvailability(item) { requested ->
+        withAvailability(item) { requested, verifiedMime ->
+            val descriptor = verifiedMime?.let { item.descriptor.copy(mimeType = it) } ?: item.descriptor
             try { read({ requested.pending }) { result -> main.post {
                 val source = result.getOrNull()
                 if (!current(requested)) { source?.close(); return@post }
                 if (source == null) { actionFailed(requested, result.exceptionOrNull()); return@post }
                 cancelAction()
-                try { ChatMediaOpenProvider.view(context, item.descriptor, source) }
+                try { ChatMediaOpenProvider.view(context, descriptor, source) }
                 catch (_: ActivityNotFoundException) { toast(R.string.ui_chat_media_no_viewer) }
                 catch (_: Exception) { toast(R.string.ui_chat_media_unavailable) }
             } } } catch (error: Exception) { actionFailed(requested, error) }
@@ -228,9 +233,9 @@ internal class ChatMediaContentView(context: Context, private val profile: UiDis
     }
     private fun save(item: ChatMediaItem) {
         val save = item.save ?: return
-        withAvailability(item) {
+        withAvailability(item) { _, verifiedMime ->
             cancelAction()
-            try { save() } catch (_: Exception) { toast(R.string.ui_chat_media_unavailable) }
+            try { save(verifiedMime) } catch (_: Exception) { toast(R.string.ui_chat_media_unavailable) }
         }
     }
     private fun toast(resource: Int) = Toast.makeText(context, resource, Toast.LENGTH_SHORT).show()
@@ -615,7 +620,7 @@ internal class ChatMediaDetailsDialog(context: Context, private val profile: UiD
             tag = "chat:media-save"
             setOnClickListener {
                 if (!current()) dismiss()
-                else checkAvailability { dismiss(); save() }
+                else checkAvailability { verifiedMime -> dismiss(); save(verifiedMime) }
             }
         }) }
         preview.addView(content)
@@ -686,25 +691,29 @@ internal class ChatMediaDetailsDialog(context: Context, private val profile: UiD
     private fun load() {
         checkAvailability { loadPreview() }
     }
-    private fun checkAvailability(ready: () -> Unit) {
-        val check = item.availability ?: run { ready(); return }
+    private fun checkAvailability(ready: (String?) -> Unit) {
+        val check = item.availability ?: run { ready(null); return }
         saveButton?.isEnabled = false
         state.text = "正在读取"
         val ticket = ++generation
         try { check { result -> main.post {
             if (!current() || ticket != generation) return@post
-            when (result.getOrNull()) {
-                true -> { saveButton?.isEnabled = true; state.text = ""; ready() }
-                false -> unavailable(ChatMediaExpiredException())
-                null -> unavailable(result.exceptionOrNull())
+            val receipt = result.getOrNull()
+            when {
+                receipt == null -> unavailable(result.exceptionOrNull())
+                !receipt.available -> unavailable(ChatMediaExpiredException())
+                else -> { saveButton?.isEnabled = true; state.text = ""; ready(receipt.verifiedMimeType) }
             }
         } } } catch (error: Exception) { unavailable(error) }
     }
     private fun unavailable(error: Throwable?) {
+        val savedNoteProblem = generateSequence(error) { it.cause }.take(8)
+            .firstNotNullOfOrNull { savedNoteAttachmentProblem(it.message) }
         val expired = generateSequence(error) { it.cause }.take(8).any {
             it is ChatMediaExpiredException || it.message == "mobile.chat_media.expired"
         }
-        state.text = if (item.descriptor.localReference) "原文件不可用或读取权限已失效，请重新选择"
+        state.text = if (savedNoteProblem != null) context.getString(savedNoteProblem)
+            else if (item.descriptor.localReference) "原文件不可用或读取权限已失效，请重新选择"
             else if (expired) "附件已过期或已清理" else "暂时无法读取附件"
         saveButton?.isEnabled = false
         (drawing as? AnimatedImageDrawable)?.stop(); drawing = null

@@ -6,11 +6,14 @@ use std::io::{self, Read, Write};
 
 use resvg::{tiny_skia, usvg};
 use roxmltree::{Document, Node, ParsingOptions};
-use sdocx::{DiagnosticCode, LayoutDocument, LayoutPage, ParsedDocument, PdfPaperRectangle};
+use sdocx::{DiagnosticCode, LayoutDocument, LayoutPage, ParsedDocument, PdfPaperRectangle, TextDiagnosticKind};
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const MAX_INPUT: u64 = 64 * 1024 * 1024;
+// Bound work before the upstream renderer allocates the SVG. A handwritten
+// page can have many samples but a compact path; keep the SVG/raster caps too.
+const MAX_PAGE_INK_POINTS: usize = 640_000;
 const MAX_PIXELS: f64 = 4_194_304.0;
 const MAX_PNG: usize = 12 * 1024 * 1024;
 const MAX_SVG: usize = 32 * 1024 * 1024;
@@ -63,7 +66,10 @@ fn parse() -> Result<ParsedDocument> {
         },
         ..Default::default()
     };
-    sdocx::parse_bytes_detailed_with_options(&source, &options).map_err(|_| "samsung_archive_unsupported")
+    sdocx::parse_bytes_detailed_with_options(&source, &options).map_err(|error| match error {
+        sdocx::Error::LimitExceeded { .. } => "render_limits_exceeded",
+        _ => "samsung_archive_unsupported",
+    })
 }
 
 fn inspect_pages(doc: &ParsedDocument, layout: &LayoutDocument) -> Value {
@@ -82,11 +88,7 @@ fn admit(doc: &ParsedDocument, layout: &LayoutDocument, page: &LayoutPage) -> Re
     if !(1..=200_000).contains(&w) || !(1..=200_000).contains(&h) {
         return Err("samsung_page_geometry");
     }
-    if page.page.strokes().try_fold(0usize, |n, s| n.checked_add(s.points.len()))
-        .is_none_or(|n| n > 260_000)
-    {
-        return Err("samsung_page_limits");
-    }
+    check_ink_budget(page.page.strokes().map(|stroke| stroke.points.len()))?;
     let Some(stored) = doc.stored_pages.get(page.source_page_index) else {
         return Err("samsung_unbound_page");
     };
@@ -111,6 +113,11 @@ fn admit(doc: &ParsedDocument, layout: &LayoutDocument, page: &LayoutPage) -> Re
         return Err("samsung_unbound_pdf");
     }
     Ok(())
+}
+
+fn check_ink_budget(mut points: impl Iterator<Item = usize>) -> Result<()> {
+    points.try_fold(MAX_PAGE_INK_POINTS, |left, count| left.checked_sub(count))
+        .map(|_| ()).ok_or("samsung_page_limits")
 }
 
 fn has_paper(page: &LayoutPage) -> bool {
@@ -164,12 +171,18 @@ fn render_request(args: &[String]) -> Result<(Value, Vec<u8>)> {
     let rendered = sdocx::render_layout_page_svg_with_fonts(&doc.document, &layout, source_page - 1,
         &sdocx::RenderOptions::default(), &fonts).ok_or("page_unavailable")?;
     if rendered.source_page_index != page.source_page_index || rendered.width != page.page.width
-        || rendered.height != page.page.height || !rendered.text_diagnostics.is_empty()
+        || rendered.height != page.page.height
         || !rendered.object_diagnostics.is_empty() || !rendered.geometry_diagnostics.is_empty()
         || !rendered.paint_diagnostics.is_empty()
     {
         return Err("samsung_incomplete_render");
     }
+    let warning = text_approximation(rendered.text_diagnostics.iter().map(|item| &item.kind))?;
+    let (page_width, page_height) = (rendered.width, rendered.height);
+    // The layout owns copies of parsed strokes. Neither is needed during
+    // SVG parsing/rasterization, which has its own memory peak.
+    drop(layout);
+    drop(doc);
     let (svg, background) = stage_svg(&rendered.svg, order == "ink-top", !paper.is_empty())?;
     let options = usvg::Options {
         font_resolver: sdocx::fonts::svg_font_resolver(&fonts.database()),
@@ -182,10 +195,12 @@ fn render_request(args: &[String]) -> Result<(Value, Vec<u8>)> {
         ..Default::default()
     };
     let tree = usvg::Tree::from_str(&svg, &options).map_err(|_| "samsung_render_failed")?;
-    let x = left * f64::from(rendered.width);
-    let y = top * f64::from(rendered.height);
-    let w = (right - left) * f64::from(rendered.width);
-    let h = (bottom - top) * f64::from(rendered.height);
+    drop(svg);
+    drop(rendered);
+    let x = left * f64::from(page_width);
+    let y = top * f64::from(page_height);
+    let w = (right - left) * f64::from(page_width);
+    let h = (bottom - top) * f64::from(page_height);
     let scale = (f64::from(edge) / w.max(h)).min((MAX_PIXELS / (w * h)).sqrt());
     let width = (w * scale).floor().max(1.) as u32;
     let height = (h * scale).floor().max(1.) as u32;
@@ -197,15 +212,32 @@ fn render_request(args: &[String]) -> Result<(Value, Vec<u8>)> {
     let png = pixmap.encode_png().map_err(|_| "samsung_render_failed")?;
     if png.len() > MAX_PNG { return Err("render_limits_exceeded"); }
     Ok((json!({
-        "width": width, "height": height, "pageWidth": rendered.width, "pageHeight": rendered.height,
-        "background": background, "paper": paper,
+        "width": width, "height": height, "pageWidth": page_width, "pageHeight": page_height,
+        "background": background, "paper": paper, "warning": warning,
     }), png))
+}
+
+fn text_approximation<'a>(kinds: impl IntoIterator<Item = &'a TextDiagnosticKind>) -> Result<Option<&'static str>> {
+    let mut warning = None;
+    for kind in kinds {
+        // These diagnostics accompany fallback text output. Other diagnostics
+        // can mean omitted objects/text or unrepresentable page geometry.
+        match kind {
+            TextDiagnosticKind::UnsupportedMeasurementStyle | TextDiagnosticKind::UnsupportedMeasurementFont
+            | TextDiagnosticKind::MissingGlyphs => warning = Some("samsung_text_approximation"),
+            _ => return Err("samsung_incomplete_render"),
+        }
+    }
+    Ok(warning)
 }
 
 fn stage_svg(svg: &str, ink_top: bool, remove_base: bool) -> Result<(Cow<'_, str>, u32)> {
     if svg.len() > MAX_SVG { return Err("render_limits_exceeded"); }
     let options = ParsingOptions { nodes_limit: 600_000, ..Default::default() };
-    let doc = Document::parse_with_options(svg, options).map_err(|_| "samsung_render_failed")?;
+    let doc = Document::parse_with_options(svg, options).map_err(|error| match error {
+        roxmltree::Error::NodesLimitReached => "render_limits_exceeded",
+        _ => "samsung_render_failed",
+    })?;
     let root = doc.root_element();
     if !root.has_tag_name((SVG, "svg")) { return Err("samsung_render_failed"); }
     for image in root.descendants().filter(|n| n.has_tag_name((SVG, "image"))) {
@@ -240,7 +272,9 @@ fn stage_svg(svg: &str, ink_top: bool, remove_base: bool) -> Result<(Cow<'_, str
     }
     paper.push_str(&pictures);
     paper.push_str(&foreground);
-    Ok((Cow::Owned(wrapper(root, svg, &paper, false)?), base))
+    let composite = wrapper(root, svg, &paper, false)?;
+    if composite.len() > MAX_SVG { return Err("render_limits_exceeded"); }
+    Ok((Cow::Owned(composite), base))
 }
 
 fn resource(node: Node<'_, '_>) -> bool {
@@ -313,6 +347,15 @@ mod tests {
     </svg>"##;
 
     #[test]
+    fn dense_compact_ink_is_admitted_but_staging_remains_bounded() {
+        assert_eq!(check_ink_budget(std::iter::repeat_n(119, 4_614)), Ok(()));
+        assert_eq!(check_ink_budget([MAX_PAGE_INK_POINTS].into_iter()), Ok(()));
+        assert_eq!(check_ink_budget([MAX_PAGE_INK_POINTS, 1].into_iter()), Err("samsung_page_limits"));
+        assert_eq!(check_ink_budget([usize::MAX].into_iter()), Err("samsung_page_limits"));
+        assert_eq!(stage_svg(&" ".repeat(MAX_SVG + 1), true, false).unwrap_err(), "render_limits_exceeded");
+    }
+
+    #[test]
     fn ink_top_moves_placed_media_but_keeps_group_coordinates() {
         let (source, _) = stage_svg(OVERLAP, false, false).unwrap();
         assert_eq!(source, OVERLAP);
@@ -331,5 +374,44 @@ mod tests {
             .unwrap_err(), "samsung_unsupported_picture");
         assert_eq!(stage_svg(&OVERLAP.replace("id=\"placed\"", "style=\"mix-blend-mode:darken\""), true, true)
             .unwrap_err(), "samsung_pdf_blend_unsupported");
+    }
+
+    #[test]
+    fn only_confirmed_text_fallbacks_are_reported_as_approximation() {
+        use TextDiagnosticKind::*;
+        assert_eq!(text_approximation([]), Ok(None));
+        assert_eq!(text_approximation([&UnsupportedMeasurementStyle, &UnsupportedMeasurementFont, &MissingGlyphs]),
+            Ok(Some("samsung_text_approximation")));
+        assert_eq!(text_approximation([&MissingGlyphs, &InvalidGeometry]), Err("samsung_incomplete_render"));
+        assert_eq!(text_approximation([&UnsupportedTextFrame]), Err("samsung_incomplete_render"));
+    }
+
+    #[test]
+    fn text_link_keeps_positioned_glyphs_in_both_layer_orders() {
+        const LINK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="40">
+          <rect width="96" height="40" fill="#ffffff"/>
+          <text font-family="Roboto" font-size="18"><a href="https://example.invalid/">
+            <tspan x="7" y="25" fill="#0055ff">Example</tspan>
+          </a></text>
+        </svg>"##;
+        let plain = LINK.replace(r#"<a href="https://example.invalid/">"#, "").replace("</a>", "");
+        let fonts = sdocx::fonts::FontBook::default();
+        let options = usvg::Options {
+            font_resolver: sdocx::fonts::svg_font_resolver(&fonts.database()),
+            fontdb: fonts.database(),
+            ..Default::default()
+        };
+        let pixels = |svg: &str, ink_top| {
+            let (svg, _) = stage_svg(svg, ink_top, false).unwrap();
+            let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+            let mut surface = tiny_skia::Pixmap::new(96, 40).unwrap();
+            resvg::render(&tree, tiny_skia::Transform::identity(), &mut surface.as_mut());
+            surface.take()
+        };
+        for ink_top in [false, true] {
+            let actual = pixels(LINK, ink_top);
+            assert!(actual.chunks_exact(4).any(|px| px[0] < 50 && px[2] > 230));
+            assert_eq!(actual, pixels(&plain, ink_top));
+        }
     }
 }

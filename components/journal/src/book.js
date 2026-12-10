@@ -3,6 +3,18 @@ import {makeViewer} from "./viewer.js";
 const kinds={text:"文本",photo:"照片",samsung:"三星笔记",huawei:"华为笔记"};
 const states={source_missing:"文件丢失",source_permission_required:"需要重新授权",source_unavailable:"来源暂不可读",
   source_changed:"原件已变化",page_unsupported:"此页格式暂不支持",source_not_found:"需要重新关联原件"};
+const resourceLimits=new Set(["render_limits_exceeded","samsung_page_limits","samsung_pdf_limits","huawei_pdf_page_limits"]);
+const textApproximation="字体或排版近似；需要原貌时请用三星笔记导出 PDF";
+const renderProblems={
+  samsung_renderer_timeout:"渲染超时，请重试",samsung_renderer_busy:"渲染程序正忙，请重试",
+  samsung_renderer_unavailable:"三星渲染程序不可用",samsung_renderer_failed:"三星渲染程序未完成",
+  samsung_render_failed:"未能渲染此页",
+};
+function unavailable(status,reason){
+  if(status!=="page_unsupported")return states[status]||"原页暂不可读";
+  const label=resourceLimits.has(reason)?"此页超出渲染资源上限":renderProblems[reason]||states[status];
+  return reason?label+" · "+reason:label;
+}
 const uid=()=>crypto.randomUUID().replaceAll("-","");
 export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,context,localDate,isBusy,isForeground,beganEditing}) {
   let book,revision,index=0,epoch=0,editing=null,draftIndex=0,prepared=null,rebind=null,copy=null;
@@ -24,8 +36,8 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
   const viewer=makeViewer({$,info:()=>({index,total:book.pages.length,title:book.title||"无标题日志"}),
     move:delta=>{void run(()=>turn(index+delta))},image,
     fullscreen:on=>call("journal.reader.fullscreen",{active:on}).catch(()=>{}),onClose:()=>{if(book&&!$("reader").hidden)void turn(index);}});
-  function missing(status,limitation){const node=document.createElement("div");node.className="page-missing";
-    const label=document.createElement("span");label.textContent=(states[status]||"原页暂不可读")+(limitation?" · "+limitation:"");node.append(label);
+  function missing(status,reason){const node=document.createElement("div");node.className="page-missing";
+    const label=document.createElement("span");label.textContent=unavailable(status,reason);node.append(label);
     if(!copy&&["source_missing","source_permission_required","source_changed","source_not_found","source_unavailable"].includes(status)){
       const button=document.createElement("button");button.textContent="重新关联此页";button.onclick=()=>void run(()=>pick(true));node.append(button);}
     return node;}
@@ -53,10 +65,13 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
       void previewVisible();
     }
   }
+  function readMeta(warning=""){
+    $("read-meta").textContent=[kinds[book.kind],book.date,copy==="current"?"当前稿":copy==="recovery"?"恢复副本":"",warning].filter(Boolean).join(" · ");
+  }
   async function turn(n){
     if(!book||n<0||n>=book.pages.length)return;index=n;
     const token=++epoch, p=page(),isText=book.kind==="text",whole=viewer.active;
-    $("read-page").value=String(n);controls();
+    $("read-page").value=String(n);readMeta();controls();
     if(whole){viewer.show(document.createTextNode("读取中…"),0,0,false);controls();}
     else $("read-stage").replaceChildren(document.createTextNode("读取中…"));
     let result;
@@ -64,22 +79,27 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
       await call("journal.entries.read_page",req())):await image(null);}
     catch(error){result={state:(error.code||error.message||"").split(".").pop()};}
     if(token!==epoch||whole!==viewer.active)return;
-    let node,w=0,h=0;
+    let node,w=0,h=0,warning="";
     if(result.state==="ready"&&isText){node=document.createElement("article");node.className="page-text";node.textContent=result.text;}
     else if(result.state==="ready"&&result.image_url){node=new Image();node.alt="原件第 "+p.source_page+" 页";node.src=result.image_url;
+      if(result.warning==="samsung_text_approximation"){warning=textApproximation;readMeta(warning);}
       w=p.width;h=p.height;node.onerror=()=>{if(token!==epoch)return;const warn=missing("source_unavailable");
+        readMeta();
         if(whole)viewer.show(warn,0,0,false);else $("read-stage").replaceChildren(warn);};}
-    else node=missing(result.state,result.limitation||p.limitation);
-    if(whole){viewer.show(node,w,h,isText);controls();}
+    else node=missing(result.state,result.reason||result.limitation);
+    if(whole){viewer.show(node,w,h,isText,warning);controls();}
     else { $("read-stage").replaceChildren(node);
       if(node.tagName==="IMG"||node.className==="page-text")node.onclick=()=>{if(!window.getSelection()?.toString())void run(expand);};}
   }
   async function expand(){viewer.enter();await turn(index);}
   async function read(entry,rev,at=0,which=null){copy=which;book={...entry,kind:entry.kind||"text",
     pages:entry.pages?.length?entry.pages:[{page_id:entry.id}]};revision=rev;editing=null;screen("reader");
-    $("read-meta").textContent=[kinds[book.kind],entry.date,which==="current"?"当前稿":which==="recovery"?"恢复副本":""].filter(Boolean).join(" · ");
     $("read-title").textContent=entry.title||"无标题日志";$("draft-format").value="docx";$("draft-options").open=false;
     options($("read-page"),book.pages,at);await turn(Math.min(at,book.pages.length-1));}
+  function refresh(entry,rev){
+    const pageId=page()?.page_id, at=entry.pages?.findIndex(p=>p.page_id===pageId)??-1;
+    return read(entry,rev,at<0?index:at);
+  }
   $("read-prev").onclick=()=>run(()=>turn(index-1));$("read-next").onclick=()=>run(()=>turn(index+1));
   $("read-page").onchange=()=>run(()=>turn(Number($("read-page").value)));$("expand").onclick=()=>run(expand);
   $("read-back").onclick=()=>run(()=>back());
@@ -238,7 +258,7 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
       const row=importNodes.get(p.page_id)||makeImportRow(p.page_id);
       row.name.textContent=(i+1)+". "+(p.filename||"原件")+" · 原页 "+p.source_page;
       row.limitation.hidden=!p.limitation;
-      row.limitation.textContent=p.limitation?"此页格式暂不支持 · "+p.limitation:"";
+      row.limitation.textContent=p.limitation?unavailable("page_unsupported",p.limitation):"";
       if(row.node!==at)list.insertBefore(row.node,at);
       at=row.node.nextElementSibling;
     });
@@ -274,8 +294,9 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
     if(prepared){const returning=!!rebind;await call("journal.sources.discard",{import_token:prepared.import_token});clearPrepared();
       if(returning){screen("reader");await turn(index);}else await leave();return true;}
     if(!$("reader").hidden){epoch++;if(copy){copy=null;screen("editor");}else await leave();return true;}return false;}
-  return {read,pick,edit,addPage,controls,back,dirtyKey,draftShape,clear(){epoch++;viewer.close(false);book=null;clearPrepared();editing=null;copy=null;
+  return {read,refresh,pick,edit,addPage,controls,back,dirtyKey,draftShape,clear(){epoch++;viewer.close(false);book=null;clearPrepared();editing=null;copy=null;
     $("body").hidden=$("body-label").hidden=false;options($("edit-page"),[{}],0);},
-    get editing(){return editing},get takesBack(){return viewer.active||!!prepared||!$("reader").hidden;},
+    get editing(){return editing},get readingEntry(){return !!book&&!copy&&!$("reader").hidden;},
+    get takesBack(){return viewer.active||!!prepared||!$("reader").hidden;},
     get isText(){return !editing||editing.kind==="text";}};
 }

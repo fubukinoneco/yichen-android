@@ -208,14 +208,18 @@ internal class MobileJournalSources(private val context: Context) {
         openSource(owner, uri, persisted).use { descriptor ->
             val before = fingerprint(owner, descriptor, budget)
             if (expected != null && expected != before.value) error("source_changed")
-            val result = use(before) {
-                owner.check()
-                ParcelFileDescriptor.dup(descriptor.fileDescriptor)
+            val result = try {
+                Result.success(use(before) {
+                    owner.check()
+                    ParcelFileDescriptor.dup(descriptor.fileDescriptor)
+                })
+            } catch (failure: JournalPageRenderer.Failure) {
+                Result.failure(failure)
             }
             if (fingerprint(owner, descriptor, budget) != before) error("source_changed")
             if (persisted && !MobilePersistedFileReads.hasRead(context, uri)) error("source_permission_required")
             owner.check()
-            result
+            result.getOrThrow()
         }
 
     fun readPrepared(owner: Owner, id: String, pageId: String, region: JournalPageRenderer.Region?, maxEdge: Int): JournalPageRead {
@@ -244,13 +248,13 @@ internal class MobileJournalSources(private val context: Context) {
 
     private fun render(page: MobileJournalDocuments.Page, number: Int,
         read: () -> JournalPageRenderer.RenderedPage): JournalPageRead {
-        val metadata = page.summary(number).put("kind", "image")
+        val metadata = page.summary(number).put("kind", "image").put("limitation", JSONObject.NULL)
         return try {
             val image = read()
-            JournalPageRead(metadata.put("state", "ready"), image)
+            JournalPageRead(metadata.put("state", "ready").put("warning", image.warning), image)
         } catch (failure: JournalDocumentFailure) {
             if (failure.code !in setOf("source_missing", "source_permission_required", "source_unavailable",
-                    "source_changed", "page_unsupported", "source_too_large", "source_empty", "source_non_seekable"))
+                    "source_changed", "source_too_large", "source_empty", "source_non_seekable"))
                 throw failure
             JournalPageRead(metadata.put("state", when (failure.code) {
                 "source_too_large", "source_empty", "source_non_seekable" -> "source_unavailable"
@@ -259,18 +263,22 @@ internal class MobileJournalSources(private val context: Context) {
         } catch (failure: JournalPageRenderer.Failure) {
             val state = when (failure.code) {
                 "source_changed" -> "source_changed"
-                "source_unavailable", "source_too_large", "source_non_seekable" -> "source_unavailable"
+                "source_unavailable", "source_unreadable", "source_too_large", "source_unseekable",
+                "source_not_readonly" -> "source_unavailable"
                 else -> "page_unsupported"
             }
-            JournalPageRead(metadata.put("state", state).put("reason", failure.code))
+            JournalPageRead(metadata.put("state", state).put("reason", failure.code)
+                .put("limitation", if (state == "page_unsupported") failure.code else JSONObject.NULL))
         }
     }
 
     private fun renderSource(owner: Owner, original: Original, source: MobileJournalDocuments.SourcePage,
         persisted: Boolean, region: JournalPageRenderer.Region?, maxEdge: Int): JournalPageRenderer.RenderedPage =
         verified(owner, original.uri, original.fingerprint, persisted) { _, open ->
-            if (source.limitation != null) error("page_unsupported")
-            JournalPageRenderer.read(open, source.number, original.samsungOrder, region, maxEdge)
+            // The record and SHA-256 bind the original and page. Its old
+            // capability assessment is only a hint, never a permanent veto.
+            val expected = JournalPageRenderer.Page(source.number, source.width, source.height)
+            JournalPageRenderer.read(open, source.number, original.samsungOrder, region, maxEdge, expectedPage = expected)
         }
 
     fun verify(owner: Owner, book: MobileJournalDocuments.Book, pages: List<MobileJournalDocuments.Page>) {

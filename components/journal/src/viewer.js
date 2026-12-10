@@ -35,8 +35,8 @@ export function makeViewer({$, move, info, image, fullscreen,onClose}) {
   function bump(direction){if(base){const b=stage.getBoundingClientRect();zoom(direction===0?1:scale*(direction>0?1.5:1/1.5),b.left+b.width/2,b.top+b.height/2)}
     else {font=direction===0?19:clamp(font+direction*3,12,48);stage.style.fontSize=font+"px";}}
   function reset(){generation++;detail++;clearTimeout(timer);fingers.clear();gesture=null;textPinch=null;base=null;measure=null;scale=1;x=0;y=0;stage.replaceChildren();stage.scrollTop=0;}
-  function show(node,w,h,isText){
-    reset();const {index,total,title}=info();$("full-title").textContent=title;$("full-page").textContent=(index+1)+" / "+total;
+  function show(node,w,h,isText,warning=""){
+    reset();const {index,total,title}=info();$("full-title").textContent=[title,warning].filter(Boolean).join(" · ");$("full-page").textContent=(index+1)+" / "+total;
     $("full-prev").disabled=index===0;$("full-next").disabled=index+1===total;
     stage.className=isText?"text":"";stage.style.fontSize=font+"px";
     if(w&&h){base=node;measure={w,h};}stage.append(node);if(base)requestAnimationFrame(fit);

@@ -646,6 +646,13 @@ internal class ComponentPageSource private constructor(
             "journal.entries.open", "journal.entries.save", "journal.entries.delete", "journal.entries.recover",
             "journal.entries.read_page", "journal.sources.pick", "journal.sources.discard", "journal.sources.order",
             "journal.sources.image", "journal.entries.organize", "journal.reader.fullscreen")
+        private val LOAD_ERROR = Regex("component\\.page\\.[a-z][a-z0-9_]{0,48}")
+
+        fun loadError(value: JSONObject): String? {
+            if (!value.has("_host_error")) return null
+            val code = value.optJSONObject("_host_error")?.opt("code") as? String
+            return code?.takeIf(LOAD_ERROR::matches) ?: "component.page.source_invalid"
+        }
 
         fun fromJson(value: JSONObject, scopeKey: String): ComponentPageSource {
             require(scopeKey.isNotBlank())

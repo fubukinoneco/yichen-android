@@ -27,6 +27,7 @@ _AUTHORIZATION = {"authorization_required", "write_authorization_required", "sys
 _EDIT_OPERATIONS = {"read_text_for_update", "update_text", "append_text"}
 _MUTATING = {"create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text"}
 _REVISION = re.compile(r"^[0-9a-f]{64}$")
+SAVED_NOTE_SOURCE = "android_saved_note_v1"
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,31 @@ class WorkspaceDeleteCandidate:
     snapshot_json: str
     sha256: str
     size_bytes: int
+
+
+@dataclass(frozen=True)
+class SavedWorkspaceDocument:
+    path: str
+    document_fingerprint: str
+    sha256: str
+
+    def attachment_origin(self, execution_id):
+        binding, _ = WorkspaceDocumentFiles._split(self.path)
+        return {"binding_id": binding, "document_fingerprint": self.document_fingerprint,
+            "delivery_execution_id": str(execution_id)}
+
+    @classmethod
+    def from_readback(cls, result):
+        name = result["filename"]
+        fingerprint, digest = result.get("document_fingerprint"), result.get("sha256")
+        if not all(isinstance(value, str) and _REVISION.fullmatch(value) for value in (fingerprint, digest)):
+            return None
+        try:
+            if len(relative_parts(name)) == 1:
+                return cls(WorkspaceDocumentFiles._reference(result.get("binding_id"), name), fingerprint, digest)
+        except DocumentFileError:
+            pass
+        return None
 
 
 class WorkspaceDocumentFiles:
@@ -273,11 +299,45 @@ class WorkspaceDocumentFiles:
         self._reference(binding, relative)
         return binding, relative
 
+    @staticmethod
+    def _match_saved_document(frozen, saved_document, *, expected_size=None):
+        uri = frozen.get("uri")
+        if (not isinstance(uri, str)
+                or hashlib.sha256(uri.encode("utf-8")).hexdigest() != saved_document.document_fingerprint
+                or (expected_size is not None and
+                    (type(frozen.get("size_bytes")) is not int or frozen["size_bytes"] != expected_size))):
+            raise DocumentFileError("delivery_source_changed", known_no_effect=True,
+                details={"delivery_check": "saved_document_changed"},
+                message="已校验保存的文件现已变更，未发送附件。请用户核对保存位置，不要改找同名文件。")
+
+    def check_saved_note(self, document, expected_size, *, cancelled):
+        binding, path = self._split(document.path)
+        frozen = self._call("describe", {"binding_id": binding, "path": path}, cancelled=cancelled)
+        self._match_saved_document(frozen, document, expected_size=expected_size)
+
+    def read_saved_note(self, document, expected_size, *, cancelled):
+        from mobile_note_drafts import MAX_BINARY_DRAFT_BYTES
+        if type(expected_size) is not int or not 0 < expected_size <= MAX_BINARY_DRAFT_BYTES:
+            raise DocumentFileError("delivery_source_changed", known_no_effect=True)
+        binding, path = self._split(document.path)
+        with self._source(binding, path, cancelled, cancellable_open=True, for_delivery=True,
+                saved_document=document, expected_size=expected_size) as (stream, unchanged):
+            if os.fstat(stream.fileno()).st_size != expected_size:
+                raise DocumentFileError("delivery_source_changed", known_no_effect=True)
+            content = stream.read(expected_size + 1)
+            if (len(content) != expected_size or hashlib.sha256(content).hexdigest() != document.sha256
+                    or not unchanged()):
+                raise DocumentFileError("delivery_source_changed", known_no_effect=True)
+            return content
+
     @contextmanager
-    def _source(self, binding, path, cancelled, *, cancellable_open=False, for_delivery=False):
+    def _source(self, binding, path, cancelled, *, cancellable_open=False, for_delivery=False,
+            saved_document=None, expected_size=None):
         cancel = cancelled if cancelled is not None else lambda: False
         describe_arguments = {"binding_id": binding, "path": path}
         frozen = self._call("describe", describe_arguments, cancelled=cancelled)
+        if saved_document is not None:
+            self._match_saved_document(frozen, saved_document, expected_size=expected_size)
         descriptor = None
         opener = None
         try:
@@ -361,11 +421,14 @@ class WorkspaceDocumentFiles:
             if not for_delivery and not unchanged():
                 raise DocumentFileError("document_source_changed", known_no_effect=True)
 
-    def invoke(self, operation, arguments, *, cancelled=None):
+    def invoke(self, operation, arguments, *, cancelled=None, saved_document=None):
         cancel = cancelled if cancelled is not None else lambda: False
         if not isinstance(arguments, dict) or "path" not in arguments:
             raise DocumentFileError("arguments_invalid", known_no_effect=True)
         path = arguments["path"]
+        if saved_document is not None and (operation != "deliver_file" or path != saved_document.path
+                or self._split(path) is None):
+            raise DocumentFileError("arguments_invalid", known_no_effect=True)
         if operation in _EDIT_OPERATIONS:
             if cancel():
                 raise DocumentFileError("cancelled", known_no_effect=True)
@@ -426,10 +489,11 @@ class WorkspaceDocumentFiles:
         try:
             for_delivery = operation == "deliver_file"
             with self._source(binding, relative, cancelled, cancellable_open=for_delivery,
-                    for_delivery=for_delivery) as (stream, unchanged):
+                    for_delivery=for_delivery, saved_document=saved_document) as (stream, unchanged):
                 if for_delivery:
                     result = self.legacy.deliver_stream(arguments, relative_parts(relative), stream,
-                        cancelled=cancel, unchanged=unchanged)
+                        cancelled=cancel, unchanged=unchanged,
+                        expected_sha256=saved_document.sha256 if saved_document is not None else None)
                     completed = True
                     return result
                 if operation == "read_text":

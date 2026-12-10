@@ -12,6 +12,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -32,9 +33,16 @@ internal object JournalPageRenderer {
     private const val MAX_SOURCE_PAGES = 500
 
     data class Inspection(val kind: String, val sourceStamp: String, val pages: List<Page>)
-    data class Page(val sourcePage: Int, val width: Int, val height: Int, val limitation: String? = null)
+    data class Page(val sourcePage: Int, val width: Int, val height: Int, val limitation: String? = null) {
+        fun requireMatch(expected: Page?) {
+            if (expected != null &&
+                (sourcePage != expected.sourcePage || width != expected.width || height != expected.height))
+                throw Failure("source_changed")
+        }
+    }
     data class Region(val left: Double, val top: Double, val right: Double, val bottom: Double)
-    data class RenderedPage(val bytes: ByteArray, val mime: String, val width: Int, val height: Int)
+    data class RenderedPage(val bytes: ByteArray, val mime: String, val width: Int, val height: Int,
+        val warning: String? = null)
     class Failure(val code: String) : IllegalArgumentException(code)
 
     @Synchronized
@@ -61,6 +69,7 @@ internal object JournalPageRenderer {
         region: Region? = null,
         maxEdge: Int = 1536,
         expectedSourceStamp: String? = null,
+        expectedPage: Page? = null,
     ): RenderedPage {
         checkOrder(samsungOrder)
         if (sourcePage !in 1..MAX_SOURCE_PAGES) throw Failure("page_unavailable")
@@ -71,11 +80,12 @@ internal object JournalPageRenderer {
             val format = sourceFormat(source.fileDescriptor)
             if (format == "zip") {
                 JournalArchiveSource(source).use { archive ->
-                    archive.read(sourcePage, samsungOrder, crop, maxEdge)
+                    archive.read(sourcePage, samsungOrder, crop, maxEdge, expectedPage)
                 }
             } else {
-                if (sourcePage != 1) throw Failure("page_unavailable")
+                if (sourcePage != 1) throw Failure(if (expectedPage == null) "page_unavailable" else "source_changed")
                 val page = photoSize(source.fileDescriptor, snapshot.size, format)
+                page.requireMatch(expectedPage)
                 readPhoto(source, page, crop, maxEdge)
             }
         }
@@ -94,6 +104,84 @@ internal object JournalPageRenderer {
         }
     }
 
+    // Keep one checked archive index per selected original, not a persisted copy
+    // or a second parser. A new read must still reopen the original SAF grant.
+    internal class ChatArchive(
+        private val source: ParcelFileDescriptor,
+        private val archive: JournalArchiveSource,
+        val inspection: Inspection,
+    ) : Closeable {
+        private val lifecycle = Any()
+        private var active = false
+        private var retired = false
+
+        private fun <T> useCurrent(open: () -> ParcelFileDescriptor, action: () -> T): T {
+            synchronized(lifecycle) {
+                if (retired || active) throw Failure("source_unavailable")
+                active = true
+            }
+            try {
+                return synchronized(JournalPageRenderer) {
+                    withSource(open, inspection.sourceStamp) { _, _ ->
+                        checkedSource(source, inspection.sourceStamp) { _, _ -> action() }
+                    }
+                }
+            } finally {
+                val shouldDispose = synchronized(lifecycle) { active = false; retired }
+                if (shouldDispose) dispose()
+            }
+        }
+
+        fun verify(open: () -> ParcelFileDescriptor) = useCurrent(open) { Unit }
+
+        fun read(open: () -> ParcelFileDescriptor, page: Page, region: Region?, maxEdge: Int): RenderedPage {
+            if (maxEdge !in 256..2048) throw Failure("invalid_resolution")
+            val crop = region ?: Region(0.0, 0.0, 1.0, 1.0)
+            checkRegion(crop)
+            return useCurrent(open) {
+                if (inspection.pages.getOrNull(page.sourcePage - 1) != page) throw Failure("page_unavailable")
+                page.limitation?.let { throw Failure(it) }
+                archive.read(page.sourcePage, "ink-top", crop, maxEdge, page)
+            }
+        }
+
+        override fun close() {
+            val shouldDispose = synchronized(lifecycle) {
+                if (retired) return
+                retired = true
+                !active
+            }
+            if (shouldDispose) dispose()
+        }
+
+        private fun dispose() {
+            try { runCatching { archive.close() } } finally { runCatching { source.close() } }
+        }
+    }
+
+    @Synchronized
+    fun openChatArchive(open: () -> ParcelFileDescriptor, kind: String, pageBudget: Int): ChatArchive {
+        val source = open()
+        var archive: JournalArchiveSource? = null
+        try {
+            val inspection = checkedSource(source, null) { _, snapshot ->
+                if (sourceFormat(source.fileDescriptor) != "zip") throw Failure("unsupported_format")
+                val opened = JournalArchiveSource(source)
+                archive = opened
+                if (opened.kind != kind) throw Failure("unsupported_format")
+                val pages = opened.inspect()
+                if (pages.size !in 1..pageBudget) throw Failure("source_page_limit")
+                if (pages.indices.any { pages[it].sourcePage != it + 1 }) throw Failure("bad_archive")
+                Inspection(opened.kind, snapshot.stamp, pages)
+            }
+            return ChatArchive(source, checkNotNull(archive), inspection)
+        } catch (error: Throwable) {
+            runCatching { archive?.close() }
+            runCatching { source.close() }
+            throw error
+        }
+    }
+
     private data class Snapshot(val size: Long, val stamp: String)
 
     private fun <T> withSource(
@@ -103,15 +191,22 @@ internal object JournalPageRenderer {
     ): T {
         // Let the grant owner distinguish failure to reopen a URI from a bad file.
         val opened = open()
+        return try {
+            opened.use { source -> checkedSource(source, expected, action) }
+        } catch (_: IOException) {
+            throw Failure("source_unreadable")
+        }
+    }
+
+    private fun <T> checkedSource(source: ParcelFileDescriptor, expected: String?,
+        action: (ParcelFileDescriptor, Snapshot) -> T): T {
         try {
-            return opened.use { source ->
-                val fd = source.fileDescriptor
-                val before = snapshot(fd)
-                if (expected != null && before.stamp != expected) throw Failure("source_changed")
-                val result = action(source, before)
-                if (snapshot(fd) != before) throw Failure("source_changed")
-                result
-            }
+            val fd = source.fileDescriptor
+            val before = snapshot(fd)
+            if (expected != null && before.stamp != expected) throw Failure("source_changed")
+            val result = action(source, before)
+            if (snapshot(fd) != before) throw Failure("source_changed")
+            return result
         } catch (_: ErrnoException) {
             throw Failure("source_unreadable")
         } catch (_: IOException) {
@@ -132,7 +227,7 @@ internal object JournalPageRenderer {
         Os.lseek(fd, 0, OsConstants.SEEK_SET)
         if (size <= 0 || size != stat.st_size) throw Failure("source_unreadable")
         if (size > MAX_SOURCE_BYTES) throw Failure("source_too_large")
-        // Not a content digest. The owner still verifies the selected source's SHA-256.
+        // Live descriptor version, not a durable digest. Journal entries still verify SHA-256.
         val stamp = "${stat.st_dev}:${stat.st_ino}:$size:${stat.st_mtim.tv_sec}:${stat.st_mtim.tv_nsec}:" +
             "${stat.st_ctim.tv_sec}:${stat.st_ctim.tv_nsec}"
         return Snapshot(size, stamp)

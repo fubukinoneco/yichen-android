@@ -138,13 +138,12 @@ def cached_crate(name: str, row: dict, stage: Path, incoming: Path, fetch: bool,
         archive = incoming / name
         if archive.is_file():
             data = archive.read_bytes()
+        elif fetch:
+            url = f"https://static.crates.io/crates/{row['name']}/{name}"
+            with urllib.request.urlopen(url, timeout=60) as remote:
+                data = remote.read(32 * 1024 * 1024 + 1)
         else:
-            if fetch:
-                url = f"https://static.crates.io/crates/{row['name']}/{name}"
-                with urllib.request.urlopen(url, timeout=60) as remote:
-                    data = remote.read(32 * 1024 * 1024 + 1)
-            else:
-                raise FileNotFoundError(f"Missing {name}; use supplied source crates or --fetch-missing")
+            raise FileNotFoundError(f"Missing {name}; use supplied source crates or --fetch-missing")
         require(len(data) <= 32 * 1024 * 1024 and sha(data) == digest, f"crate archive pin mismatch: {name}")
         owned(seed).write_bytes(data)
     else:
@@ -285,7 +284,6 @@ def build(args: argparse.Namespace) -> None:
                          sorted(crates.items())))
     print(f"Prepared {len(crates)} pinned dependency archives", flush=True)
 
-    require(args.toolchain is not None and args.ndk is not None, "specify --toolchain and --ndk")
     cargo = args.toolchain / "bin/cargo.exe"
     rustc = args.toolchain / "bin/rustc.exe"
     llvm = args.ndk / "toolchains/llvm/prebuilt/windows-x86_64/bin"
@@ -363,7 +361,10 @@ if __name__ == "__main__":
     parser.add_argument("--crates", type=Path)
     parser.add_argument("--fetch-missing", action="store_true", help="fetch only checksum-locked public crates")
     parser.add_argument("--fetch-only", action="store_true", help="prepare pinned archives without compiling")
-    parser.add_argument("--toolchain", type=Path, help="Windows Rust 1.95.0 toolchain directory")
-    parser.add_argument("--ndk", type=Path, help="Android NDK r27c directory")
+    parser.add_argument("--toolchain", type=Path, help="installed Windows Rust toolchain root")
+    parser.add_argument("--ndk", type=Path, help="installed Android NDK r27c root")
     parser.add_argument("--sysroot", type=Path, default=ROOT / ".cache/native-deps/rust-sysroot")
-    build(parser.parse_args())
+    args = parser.parse_args()
+    if not args.fetch_only and (args.toolchain is None or args.ndk is None):
+        parser.error("--toolchain and --ndk are required when building")
+    build(args)
