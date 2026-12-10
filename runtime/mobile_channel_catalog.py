@@ -17,9 +17,10 @@ import json
 from pathlib import Path
 import re
 import threading
+from typing import Annotated
 from uuid import uuid4
 
-from pydantic import SecretStr, ValidationError
+from pydantic import Field, SecretStr, ValidationError, model_validator
 
 from channel_call_queue import ChannelCallQueue
 from mobile_channel_defaults import (
@@ -38,8 +39,9 @@ from core.yichen_llm_workbench.v2.credential_store import (
 )
 from core.yichen_llm_workbench.v2.production_config import _model_option_ref
 from core.yichen_llm_workbench.v2.provider_management import (
-    ProviderCatalogApplyRequest, ProviderChannelDraft, provider_catalog_request_sha256,
-    provider_request_error_code,
+    ProviderCatalogApplyRequest, ProviderCatalogClearCredentialMutation, ProviderCatalogPutChannelMutation,
+    ProviderCatalogRemoveChannelMutation, ProviderCatalogSetCredentialMutation, ProviderCatalogSetEnabledMutation,
+    ProviderChannelDraft, provider_catalog_request_sha256, provider_request_error_code,
 )
 from xingshi_sqlite import XingshiSqliteDatabase
 from mobile_speech import (BUILTIN_SPEECH_CHANNEL_ID, BUILTIN_SPEECH_MODELS,
@@ -92,13 +94,35 @@ def _request_json(value):
         raise MobileChannelError("mobile.channels.request_json_invalid") from None
 
 
+class _BeichenChannelDraft(ProviderChannelDraft):
+    @model_validator(mode="after")
+    def validate_as_secret_free_channel(self):
+        if self.channel_role != "vision":
+            return super().validate_as_secret_free_channel()
+        # The real transport contract is Chat even in a dedicated Beichen
+        # vision role. Preserve the saved role, and do not manufacture a tag.
+        value = self.model_dump(mode="json")
+        value["channel_role"] = "chat"
+        ProviderChannelDraft.model_validate_json(_request_json(value))
+        return self
+
+
+class _BeichenPutChannel(ProviderCatalogPutChannelMutation):
+    channel: _BeichenChannelDraft
+
+
+class _BeichenApplyRequest(ProviderCatalogApplyRequest):
+    mutation: Annotated[_BeichenPutChannel | ProviderCatalogSetEnabledMutation | ProviderCatalogRemoveChannelMutation
+        | ProviderCatalogSetCredentialMutation | ProviderCatalogClearCredentialMutation, Field(discriminator="mutation_kind")]
+
+
 def _core_definition(draft):
     value = draft.model_dump(mode="json", exclude={"system_managed", "native_web_search_enabled"})
     value["channel_role"] = {"speech_to_text": "stt", "text_to_speech": "tts"}.get(draft.channel_role, draft.channel_role)
-    # Only the existing Volcengine adapter handles the specialist operation.
-    # Other adapters keep their declared direct chat/vision capabilities.
+    # Volcengine implements the native specialist operation as well as Chat.
+    # Other explicit Android caption routes use their real Chat operation.
     for model in value["models"]:
-        if draft.adapter == "volcengine" and "chat" in model["operations"] and "vision_input" in model["capabilities"]:
+        if draft.adapter == "volcengine" and "chat" in model["operations"]:
             model["operations"] = sorted(set(model["operations"]) | {"image_understanding"})
     return value
 
@@ -392,10 +416,11 @@ class MobileChannelCatalog:
         if type(expected) is not int or expected != state["revision"]:
             raise MobileChannelError("mobile.channels.revision_conflict")
 
-    @staticmethod
-    def _validate_definition(value):
+    def _validate_definition(self, value):
         try:
-            draft = value if type(value) is ProviderChannelDraft else ProviderChannelDraft.model_validate_json(_request_json(value))
+            schema = _BeichenChannelDraft if self.owner == "beichen" else ProviderChannelDraft
+            draft = value if type(value) is schema else schema.model_validate_json(_request_json(
+                value.model_dump(mode="json") if isinstance(value, ProviderChannelDraft) else value))
             if (draft.adapter not in _REMOTE_ADAPTERS or draft.system_managed
                     or draft.channel_role not in _CHANNEL_ROLES or draft.native_web_search_enabled
                     or draft.max_concurrent != 1 or draft.channel_id == BUILTIN_SPEECH_CHANNEL_ID):
@@ -590,7 +615,8 @@ class MobileChannelCatalog:
         if remember_credential is not None and type(remember_credential) is not bool:
             raise MobileChannelError("mobile.channels.remember_credential_invalid")
         try:
-            request = ProviderCatalogApplyRequest.model_validate_json(_request_json(payload))
+            schema = _BeichenApplyRequest if self.owner == "beichen" else ProviderCatalogApplyRequest
+            request = schema.model_validate_json(_request_json(payload))
         except ValidationError as error:
             raise MobileChannelError(provider_request_error_code(error)) from None
         mutation = request.mutation
@@ -716,15 +742,15 @@ class MobileChannelCatalog:
             raise MobileChannelError("mobile.channels.binding_role_invalid")
         restriction = {"owner": owner, "role": role, "model_id": model_id}
         model = next((item for item in _core_definition(draft)["models"] if item["model_id"] == model_id), None)
-        operation = "chat" if owner == "workbench" else MODEL_ROLE_OPERATIONS[role]
+        operation = "chat" if owner == "workbench" or role == "vision" else MODEL_ROLE_OPERATIONS[role]
         if model is None:
             return {**restriction, "reason": "model_missing"}
         if operation not in model["operations"]:
             return {**restriction, "reason": "operation_required", "required_operation": operation}
         if owner == "workbench" and draft.channel_role != "chat":
             return {**restriction, "reason": "channel_role_required", "required_channel_role": "chat"}
-        if role == "vision" and "vision_input" not in model["capabilities"]:
-            return {**restriction, "reason": "capability_required", "required_capability": "vision_input"}
+        if role == "vision" and draft.adapter not in _REMOTE_ADAPTERS:
+            return {**restriction, "reason": "operation_required", "required_operation": "chat"}
         return None
 
     @staticmethod

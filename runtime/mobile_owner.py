@@ -249,6 +249,8 @@ class MobileBeichenOwner:
                 speech_text=lambda response, attachment: trusted_synthesized_text(self, response, attachment))
             from mobile_user_attachments import install_framework_sticker_materializer
             install_framework_sticker_materializer(self.app.prompt_manager.content_adapter, self.root)
+            from mobile_voice_messages import NativeVoiceMessages
+            self.voice_messages = NativeVoiceMessages(self)
             if formal_host is not None:
                 from mobile_workspace.inbound_media import install_workspace_media_materializer
                 install_workspace_media_materializer(self.app, self.root)
@@ -263,6 +265,8 @@ class MobileBeichenOwner:
             install_mobile_runtime_settings(self.app)
             from mobile_model_roles import install_mobile_model_role_projection
             install_mobile_model_role_projection(self.app.model_role_settings)
+            from mobile_visual_input import install_mobile_visual_input
+            install_mobile_visual_input(self)
             if formal_host is not None:
                 formal_host.bind(self.app)
                 from mobile_deepseek import bind_mobile_deepseek_continuation
@@ -295,7 +299,7 @@ class MobileBeichenOwner:
                 channel_enabled = {channel.channel_id: channel.enabled for channel in channel_projection.core_channels.channels}
                 project_specialist_roles(self.app.model_role_settings, {
                     role: None if binding is None else {**binding, "enabled":
-                        channel_enabled.get(binding["channel_id"], False)}
+                        role == "vision" or channel_enabled.get(binding["channel_id"], False)}
                     for role, binding in channel_projection.bindings["beichen"].items()
                     if role != "primary_chat"
                 })
@@ -487,7 +491,7 @@ class MobileBeichenOwner:
                     enabled = {channel.channel_id: channel.enabled for channel in projection.core_channels.channels}
                     project_specialist_roles(self.app.model_role_settings, {
                         role: None if selected is None else {**selected,
-                            "enabled": enabled.get(selected["channel_id"], False)}
+                            "enabled": role == "vision" or enabled.get(selected["channel_id"], False)}
                         for role, selected in projection.bindings["beichen"].items() if role != "primary_chat"})
                     if self._device_provider is not None and self.device_read_port is not None:
                         from mobile_device_read_tools import install_device_read_image_projection
@@ -1576,7 +1580,8 @@ class MobileBeichenOwner:
                 self._claims.pop(response_id, None)
         self._settle_media_payloads()
 
-    def submit(self, text, session_id, work_mode_override=None, *, input_modality=None, attachments=None):
+    def submit(self, text, session_id, work_mode_override=None, *, input_modality=None, attachments=None,
+               voice_attachment=None):
         self.require_beichen_route()
         from mobile_work_modes import ANDROID_GLOBAL_WORK_MODE_SESSION_ID, resolve_mode
         from mobile_user_attachments import local_attachment_input
@@ -1588,6 +1593,12 @@ class MobileBeichenOwner:
         if self.formal_host is not None:
             self.formal_host.catch_up()
         model_attachments, internal_hints = local_attachment_input(attachments, self.root)
+        if voice_attachment is not None:
+            from mobile_voice_messages import voice_reference
+            if attachments or text or input_modality != "voice":
+                raise ValueError("mobile.speech.input_modality_invalid")
+            voice_reference(voice_attachment, self.root)
+            model_attachments = [voice_attachment]
         result = self.adapter.submit_message(
             text=text, session_id=session_id, channel_id=self.channel_id, model_id=self.model_id,
             work_mode_id=work_mode_id,

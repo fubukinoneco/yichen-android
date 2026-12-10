@@ -10,7 +10,11 @@
     <string name="ui_speech_preferences_summary">语音输入、回复与播放</string>
     <string name="ui_speech_saving">正在同步语音设置</string>
     <string name="ui_speech_settings_failed">无法同步语音设置，请返回后重试</string>
-    <string name="ui_speech_microphone">按住说话</string>
+    <string name="ui_speech_microphone">录制语音消息</string>
+    <string name="ui_voice_message">语音消息</string>
+    <string name="ui_voice_message_unsupported">当前聊天渠道不能接收语音消息，录音未发送。请选择支持音频的聊天渠道，或输入文字。</string>
+    <string name="ui_voice_message_route_changed">聊天渠道已更改，录音未发送。请重新录制。</string>
+    <string name="ui_voice_message_text_required">此处需要文字回答，录音未发送。请输入文字。</string>
     <string name="ui_speech_recording">正在录音</string>
     <string name="ui_speech_transcribing">正在识别语音</string>
     <string name="ui_speech_input_failed">语音输入失败，未发送消息</string>

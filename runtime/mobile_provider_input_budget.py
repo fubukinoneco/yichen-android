@@ -17,6 +17,7 @@ from mobile_journal_compaction import budget_journal_request_context
 from mobile_minimax import MobileCompatibleReasoningAdapter
 from mobile_openai_adapter import MobileOpenAIAdapter
 from mobile_ollama import MobileOllamaAdapter
+from mobile_voice_messages import NativeVoiceChatWire, project_voice_preview, provider_voice_adjustment, voice_wire_adapter
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,7 +30,8 @@ def preview_provider_input(gateway, request, *, context=None, invocation_id=None
     """Return exact messages/tools for the Android continuation adapters.
 
     Neither builder performs HTTP, creates receipts, consumes history, nor changes
-    the request. Authenticated continuation reads still run on each call; their
+    the request. Voice bytes are represented by a length-equivalent placeholder.
+    Authenticated continuation reads still run on each call; their
     ordinary transient database diagnostics are not persistence or history writes.
     Provenance errors intentionally fail closed before reservation.
     """
@@ -43,18 +45,23 @@ def _preview_provider_input(gateway, request, *, context, invocation_id):
     core = getattr(gateway, "_core", None)
     manager = getattr(core, "manager", None)
     adapter = getattr(manager, "_adapters", {}).get(request.route.channel_id)
+    request, has_voice = project_voice_preview(core, manager, request)
+    if has_voice:
+        adapter = copy(voice_wire_adapter(adapter))
+        adapter._mobile_voice_preview = True
     if type(adapter) is MobileDeepSeekAdapter:
         payload = adapter._chat_payload(request, stream=False)
         api_variant = None
-    elif type(adapter) in {MobileCompatibleReasoningAdapter, MobileOpenAIAdapter} and adapter.api_variant == "openai_chat_completions":
-        if context is not None:
+    elif (type(adapter) in {MobileCompatibleReasoningAdapter, MobileOpenAIAdapter}
+            or has_voice and isinstance(adapter, NativeVoiceChatWire)) and adapter.api_variant == "openai_chat_completions":
+        if context is not None and isinstance(adapter, MobileCompatibleReasoningAdapter):
             # Bind only this synchronous preview; never mark the shared adapter
             # or add preview authority to the model request/wire payload.
             adapter = copy(adapter)
             adapter._mobile_reasoning_preview = (request, context, invocation_id)
         payload = adapter._chat_completions_payload(request, stream=False)
         api_variant = "openai_chat_completions"
-    elif type(adapter) is MobileOpenAIAdapter and adapter.api_variant == "responses":
+    elif (type(adapter) is MobileOpenAIAdapter or has_voice and isinstance(adapter, NativeVoiceChatWire)) and adapter.api_variant == "responses":
         payload = adapter._responses_payload(request)
         return {"messages": payload["input"], "tools": payload.get("tools", [])}, "responses"
     elif type(adapter) is MobileOllamaAdapter:
@@ -71,7 +78,8 @@ def estimate_provider_input(gateway, request, *, context=None, invocation_id=Non
         return None
     size = len(json.dumps(payload, ensure_ascii=False, sort_keys=True,
         separators=(",", ":"), allow_nan=False).encode("utf-8"))
-    tokens = math.ceil((size + provider_image_adjustment(payload["messages"], api_variant)) / 3) + 256
+    adjustment = provider_image_adjustment(payload["messages"], api_variant) + provider_voice_adjustment(payload["messages"])
+    tokens = math.ceil((size + adjustment) / 3) + 256
     return ProviderInputEstimate(tokens=tokens, input_bytes=size)
 
 

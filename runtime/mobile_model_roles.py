@@ -24,8 +24,20 @@ def _configured_personality_binding(settings, roles, routes):
 
 
 def install_mobile_model_role_projection(settings):
+    from mobile_channel_catalog import _REMOTE_ADAPTERS
+
     with settings._lock:
         settings._with_personality_binding = MethodType(_configured_personality_binding, settings)
+        original = settings._route_provider
+
+        def role_routes():
+            # The Android role sends a real Chat request for these adapters;
+            # don't advertise a new standalone operation to LLMCore or Workbench.
+            return [{**route, "operations": sorted({*route["operations"], "image_understanding"})}
+                if route.get("adapter") in _REMOTE_ADAPTERS and "chat" in route.get("operations", ()) else route
+                for route in original()]
+
+        settings._route_provider = role_routes
 
 
 def project_specialist_roles(settings, bindings):
@@ -42,5 +54,8 @@ def project_specialist_roles(settings, bindings):
                 # Catalog eligibility is not the user's feature switch. A
                 # metadata refresh keeps the saved enable flag and role options.
                 continue
-            roles[role] = settings._validate_binding(role, binding, routes, require_runnable=True)
+            # An explicitly chosen vision role remains enabled if its channel
+            # becomes unavailable; do not turn that into consent to send pixels
+            # to the primary model instead.
+            roles[role] = settings._validate_binding(role, binding, routes, require_runnable=role != "vision")
         return settings._commit_update({"roles": bindings}, roles)

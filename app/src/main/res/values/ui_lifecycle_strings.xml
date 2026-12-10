@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="ui_microphone_start">开始录音</string>
-    <string name="ui_microphone_complete">停止录音并发送</string>
+    <string name="ui_microphone_complete">停止录音并发送原声</string>
     <string name="ui_microphone_preparing">准备录音…</string>
     <string name="ui_microphone_sending">正在识别并发送…</string>
     <string name="ui_microphone_elapsed">正在录音 %1$s</string>

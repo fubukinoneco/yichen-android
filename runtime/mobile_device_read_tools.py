@@ -1789,8 +1789,6 @@ class MobileDeviceReadProvider:
                     else:
                         output.append(message)
                 return output
-            # The pinned Runner rebinds raw compacted history after captioning.
-            # Preserve only this admitted phone image's original frozen rendition.
             return original_bind(frozen, model_history(prior_messages), model_history(continuation_messages))
 
         freeze.android_device_read_image = True

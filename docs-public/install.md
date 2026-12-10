@@ -13,14 +13,16 @@
 
 ## 获取安装包
 
-查看本仓库的 [GitHub 发行页](https://github.com/fubukinoneco/yichen-android/releases)，仅下载维护者正式发布的 APK。发行页尚未提供 0.2.6 时，请继续使用[已发布的 0.2.5](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.5)。请勿下载 GitHub 自动生成的 `Source code` 压缩包充当安装包。
+查看本仓库的 [GitHub 发行页](https://github.com/fubukinoneco/yichen-android/releases)，仅下载维护者正式发布的 APK。发行页尚未提供 0.2.7 时，请继续使用[已发布的 0.2.6](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.6)。请勿下载 GitHub 自动生成的 `Source code` 压缩包充当安装包。
 
-| 0.2.6 / code89 对应文件 | 字节数 | SHA-256 |
+| 0.2.7 / code90 对应文件 | 字节数 | SHA-256 |
 | --- | ---: | --- |
-| `yichen0.2.6.apk`（Android 14 及以上 / arm64-v8a） | 381,481,165 | `4f9a0f4df5f800309a809dddd2fee22550058934d4b9eb0e5309e47552b3d15b` |
-| `yichen-journal-sdocx-0.2.6-corresponding-source.zip` | 18,413,608 | `b059f6dba5aa05bc115660e899d64796916a8a103c74381b8c456a7785913862` |
+| `yichen0.2.7.apk`（Android 14 及以上 / arm64-v8a） | 381,501,645 | `9fff93b0fe68d8319fb6b7f90259fd24462b185dd5ed744305a469d6d48289ba` |
+| `yichen-journal-sdocx-0.2.7-corresponding-source.zip` | 18,413,608 | `b059f6dba5aa05bc115660e899d64796916a8a103c74381b8c456a7785913862` |
 
 上表用于校验发行页实际提供的文件，不代表已上架。若 APK 的大小或摘要不同，请不要安装。
+
+0.2.6 / code89 历史发行：`yichen0.2.6.apk`，381,481,165 字节，SHA-256 `4f9a0f4df5f800309a809dddd2fee22550058934d4b9eb0e5309e47552b3d15b`。
 
 | 项目 | 0.2.5 历史发行信息 |
 | --- | --- |
@@ -61,6 +63,7 @@
 正常启动后按应用的身份入口注册或登录，随后进入本机北辰对话。模型、文件和设备权限不是登录后自动全部开放的。
 
 - **北辰与工作台渠道**：在各自的渠道设置中配置所需服务地址、模型与凭据。北辰普通聊天和工作台父任务是独立入口和模型角色；单独配置或验证其中一个，不代表另一个就绪。APK 内的离线语音模型不是可替代网络大模型的本地文字模型。
+- **图片和录音**：北辰聊天默认把当前已发送的图片和新录音分别交给所选聊天模型，前提是服务支持对应输入。开启视觉转述后，图片改由选定的视觉辅助模型读取，录音仍走当前聊天模型。录音直发不要求先配置转写服务；要把语音转成文字时仍可单独选转写功能。看图、转述或录音发送失败时请查看当前回执，不要把连接测试当作多模态验收。
 - **文件目录**：需要处理外部材料时，通过 Android 系统选择器授权实际目录或文件，不用手填路径代替授权。
 - **麦克风、悬浮窗、截图及无障碍**：仅按所需功能逐项授权；系统权限和应用内业务批准不能互相代替。
 

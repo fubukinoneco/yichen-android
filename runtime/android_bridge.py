@@ -772,6 +772,31 @@ def submit(text: str, session_id: str, work_mode_override: str = "", input_modal
             int(work_mode_override) if work_mode_override else None, **kwargs))
 
 
+def _voice_submission_scope(snapshot, auth_session_id, auth_generation):
+    if (not isinstance(auth_session_id, str) or type(auth_generation) is not int
+            or (auth_session_id, auth_generation) != (snapshot["auth_session_id"], snapshot["generation"])):
+        raise ValueError("mobile.speech.identity_changed")
+
+
+@_backup_admission.entry
+def submit_voice_message(capture_ticket: str, session_id: str, work_mode_override: str,
+                         auth_session_id: str, auth_generation: int) -> str:
+    if not isinstance(session_id, str) or not 1 <= len(session_id) <= 128:
+        raise ValueError("Invalid message or session.")
+    if not isinstance(work_mode_override, str) or (work_mode_override and (
+        len(work_mode_override) > 4096 or not work_mode_override.isascii()
+        or not work_mode_override.isdecimal() or work_mode_override[0] == "0"
+    )):
+        raise ValueError("mobile.work_mode.selection_invalid")
+    with _lock, _require_identity().authenticated_operation() as snapshot:
+        _voice_submission_scope(snapshot, auth_session_id, auth_generation)
+        owner = _require_owner()
+        owner.trusted_submission_scope(session_id)
+        with owner.voice_messages.capture(capture_ticket, session_id) as attachment:
+            return _json(owner.submit("", session_id, int(work_mode_override) if work_mode_override else None,
+                input_modality="voice", voice_attachment=attachment))
+
+
 @_backup_admission.entry
 def submit_journal_organize(source_ref: str, session_id: str, output_format: str,
                             auth_session_id: str, auth_generation: int) -> str:
@@ -834,7 +859,10 @@ def frontend_delegate(run_id: str, interaction_id: str, session_id: str) -> str:
 
 
 @_backup_admission.entry
-def interact(run_id: str, interaction_id: str, kind: str, text: str, session_id: str, decision: str = "", input_modality: str = "", attachment_tokens: str = "") -> str:
+def interact(run_id: str, interaction_id: str, kind: str, text: str, session_id: str, decision: str = "",
+             input_modality: str = "", attachment_tokens: str = "", voice_ticket: str = "",
+             auth_session_id: str = "", auth_generation: int = 0) -> str:
+    from contextlib import nullcontext
     from core.beichen_hub.contracts import InteractionDecision, InteractionKind
     from mobile_device_approval import phone_interaction_authority
     from mobile_document_delete import document_delete_interaction_authority
@@ -847,7 +875,11 @@ def interact(run_id: str, interaction_id: str, kind: str, text: str, session_id:
         raise ValueError("mobile.speech.input_modality_invalid")
     if attachment_tokens and (modality is not None or kind != InteractionKind.INPUT.value):
         raise ValueError("mobile.attachments.input_kind_invalid")
+    if voice_ticket and (modality != "voice" or kind != InteractionKind.INPUT.value or text or decision):
+        raise ValueError("mobile.speech.input_modality_invalid")
     with _lock, _require_identity().authenticated_operation() as snapshot:
+        if voice_ticket:
+            _voice_submission_scope(snapshot, auth_session_id, auth_generation)
         owner = _require_owner()
         if run_id not in owner.runs:
             raise ValueError("Run does not belong to this local entry.")
@@ -863,6 +895,8 @@ def interact(run_id: str, interaction_id: str, kind: str, text: str, session_id:
             if isinstance(pending, AgentPendingInput) and pending.interaction.interaction_id == interaction_id:
                 cursor = owner.app.sequence_runtime.pending_cursor(pending.tool_result)
                 if cursor is not None:
+                    if voice_ticket:
+                        raise ValueError("mobile.speech.voice_message_text_required")
                     schema = _input_leaf(cursor).question.spec["expected_format"]
                     if schema.get("type") != "string":
                         from jsonschema import Draft202012Validator
@@ -879,7 +913,8 @@ def interact(run_id: str, interaction_id: str, kind: str, text: str, session_id:
         from mobile_user_attachments import consume_user_attachments, local_attachment_input
         attachments = consume_user_attachments(_user_attachment_port, attachment_tokens, session_id, snapshot, owner.root) if attachment_tokens else None
         model_attachments, internal_hints = local_attachment_input(attachments, owner.root)
-        with phone_interaction_authority(owner, run_id=run_id, interaction_id=interaction_id,
+        with (owner.voice_messages.capture(voice_ticket, session_id) if voice_ticket else nullcontext()) as voice, \
+                phone_interaction_authority(owner, run_id=run_id, interaction_id=interaction_id,
                 kind=kind, session_id=session_id, decision=decision), \
                 document_delete_interaction_authority(owner, run_id=run_id, interaction_id=interaction_id,
                     kind=kind, session_id=session_id, decision=decision), \
@@ -897,7 +932,7 @@ def interact(run_id: str, interaction_id: str, kind: str, text: str, session_id:
                 channel_id=owner.channel_id, model_id=owner.model_id,
                 work_mode_id=original.execution.work_mode_id,
                 input_modality=modality,
-                attachments=model_attachments,
+                attachments=[voice] if voice is not None else model_attachments,
                 internal_hints=internal_hints,
                 **owner.trusted_submission_scope(session_id),
             )

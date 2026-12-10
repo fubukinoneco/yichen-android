@@ -639,12 +639,17 @@ class MobileSpeechPort internal constructor(context: Context,
         }
     }
 
-    fun consumeMicrophoneCaptureJson(ticket: String): String = try {
+    fun consumeMicrophoneCaptureJson(ticket: String): String = consumeCaptureJson(ticket, foregroundOnly = false)
+
+    fun consumeVoiceMessageCaptureJson(ticket: String): String = consumeCaptureJson(ticket, foregroundOnly = true)
+
+    private fun consumeCaptureJson(ticket: String, foregroundOnly: Boolean): String = try {
         check(ticket.matches(Regex("[0-9a-f]{32}"))) { "mobile.speech.capture_ticket_invalid" }
         synchronized(captureLock) {
             val item = checkNotNull(tickets.remove(ticket)) { "mobile.speech.capture_ticket_invalid" }
             try {
                 requireSession(item.session)
+                check(!foregroundOnly || item.wakePermit == null) { "mobile.speech.capture_owner_mismatch" }
                 check(item.generation == captureGeneration && captureAllowed(item.wakePermit)) { "mobile.speech.microphone_cancelled" }
                 check(microphonePermission()) { "mobile.speech.microphone_permission_required" }
                 check(item.file.isFile && item.file.parentFile.canonicalFile == File(root(), "uploads/microphone").canonicalFile) {
@@ -666,7 +671,10 @@ class MobileSpeechPort internal constructor(context: Context,
     }
 
     fun releaseMicrophoneCapture(ticket: String) {
-        synchronized(captureLock) { microphoneInputs.remove(ticket)?.file?.delete() }
+        synchronized(captureLock) {
+            tickets.remove(ticket)?.file?.delete()
+            microphoneInputs.remove(ticket)?.file?.delete()
+        }
     }
 
     fun cancelMicrophoneCapture() {

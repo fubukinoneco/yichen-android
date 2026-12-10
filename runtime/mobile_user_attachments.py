@@ -99,7 +99,7 @@ def consume_user_attachments(port, tokens_json, session_id, identity_snapshot, r
 
 
 def local_attachment_input(attachments, root):
-    """Only dedicated native sticker handles become actual image inputs."""
+    """Keep ordinary file hints; current sent image bytes resolve at prompt time."""
     if not attachments:
         return None, None
     if not isinstance(attachments, list) or not 1 <= len(attachments) <= 8:

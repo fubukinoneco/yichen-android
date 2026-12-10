@@ -9611,32 +9611,35 @@ private class HubOwner private constructor(private val context: Context) {
                 !closing && requestScopeFence.accepts(ticket) && manualMicrophoneCurrent(target)
         }
         microphoneTarget = null
-        status = text(R.string.ui_speech_transcribing)
+        status = text(R.string.status_submitting)
         publish()
-        enqueue(lane = MobileBridgeLane.SPEECH_INPUT, task = {
+        val finalized = java.util.concurrent.atomic.AtomicReference<String>()
+        enqueue(lane = MobileBridgeLane.SPEECH_INPUT, onDiscarded = {
+            finalized.get()?.let { speechPort.releaseMicrophoneCapture(it) }
+        }, task = {
+            check(stillCurrent()) { "mobile.speech.microphone_cancelled" }
             val capture = JSONObject(speechPort.finishMicrophoneCaptureJson())
             check(capture.optBoolean("ok")) { capture.optString("error_code", "mobile.speech.capture_failed") }
-            check(target.authSessionId == deviceReadSession) { "mobile.speech.identity_changed" }
-            val captureTicket = capture.getJSONObject("data").getString("capture_ticket")
-            call("component_invoke", "speech", "transcribe_microphone", JSONObject()
-                .put("capture_ticket", captureTicket).toString()).also { result ->
-                if (!result.has("_host_error")) microphoneTranscript(result, captureTicket)
-            }
-        }, success = { result ->
+            finalized.set(capture.getJSONObject("data").getString("capture_ticket"))
+            capture
+        }, success = {
+            val captureTicket = checkNotNull(finalized.get())
             voiceWake.resumeAfterForegroundMicrophone()
-            if (generation != microphoneGeneration) return@enqueue
+            if (generation != microphoneGeneration) {
+                speechPort.releaseMicrophoneCapture(captureTicket)
+                return@enqueue
+            }
             microphoneBusy = false
             if (!stillCurrent()) {
+                speechPort.releaseMicrophoneCapture(captureTicket)
                 status = text(R.string.ui_speech_input_failed); publish(); return@enqueue
             }
-            val failure = result.optJSONObject("_host_error")
-            val recognized = result.optString("text").trim()
-            if (failure != null || recognized.isBlank()) {
-                showMicrophoneFailure(failure?.optString("code") ?: text(R.string.ui_speech_input_failed),
-                    target, generation, ticket, activity)
-            } else if (target.interactionId != null) interact(recognized, "", inputModality = VOICE_INPUT_MODALITY,
-                stillCurrent = stillCurrent)
-            else submit(recognized, inputModality = VOICE_INPUT_MODALITY, stillCurrent = stillCurrent)
+            val release: (String?, String?) -> Unit = { _, _ -> speechPort.releaseMicrophoneCapture(captureTicket) }
+            val label = text(R.string.ui_voice_message)
+            if (target.interactionId != null) interact(label, "", inputModality = VOICE_INPUT_MODALITY,
+                stillCurrent = stillCurrent, admitted = release, voiceTicket = captureTicket)
+            else submit(label, inputModality = VOICE_INPUT_MODALITY, stillCurrent = stillCurrent,
+                admitted = release, voiceTicket = captureTicket)
         }, failure = {
             voiceWake.resumeAfterForegroundMicrophone()
             if (generation == microphoneGeneration) {
@@ -9686,10 +9689,12 @@ private class HubOwner private constructor(private val context: Context) {
 
     fun submit(value: String, inputModality: String? = null, accepted: () -> Unit = {},
         stillCurrent: () -> Boolean = { true }, admitted: ((String?, String?) -> Unit)? = null,
-        attachmentTokens: List<String> = emptyList(), preserveComposerDraft: Boolean = false, journal: JournalSubmission? = null) {
+        attachmentTokens: List<String> = emptyList(), preserveComposerDraft: Boolean = false,
+        journal: JournalSubmission? = null, voiceTicket: String? = null) {
         MobileDiagnosticLog.record("submit.requested", "ready=$ready recovery=$recoveryRequired voice=${inputModality != null}")
         require(inputModality == null || inputModality == VOICE_INPUT_MODALITY)
         require(attachmentTokens.isEmpty() || inputModality == null)
+        require(voiceTicket == null || (inputModality == VOICE_INPUT_MODALITY && journal == null))
         val samePathInsertion = activeRunSessionId == selectedProjection.metadata.sessionId &&
             waitingInteractionRunId != activeRunId && pendingInteraction == null && ready && !recoveryRequired
         if (busy || identityBusy || channelMutationPending || executionDemand != null || microphoneBusy ||
@@ -9740,7 +9745,8 @@ private class HubOwner private constructor(private val context: Context) {
         }
         val submissionCurrent = { originalScope() && waitRevision == interactionWaitRevision }
         val proceed = { submitPrepared(value, inputModality, accepted, submissionCurrent, admitted,
-            attachmentTokens, submittedSessionId, submittedWorkMode, inputAttachments, previewAccepted, restoreDraft, journal) }
+            attachmentTokens, submittedSessionId, submittedWorkMode, inputAttachments, previewAccepted, restoreDraft,
+            journal, voiceTicket, scope, generation) }
         submittedAttachmentBinding = attachmentBinding
         if (previewAccepted) publish()
         if (!ready || recoveryRequired) {
@@ -9755,14 +9761,15 @@ private class HubOwner private constructor(private val context: Context) {
                         publish()
                     } else showFailure(error, submittedSessionId)
                 }
-            }, voiceWakeInput = inputModality == VOICE_INPUT_MODALITY && admitted != null)
+            }, voiceWakeInput = inputModality == VOICE_INPUT_MODALITY && admitted != null && voiceTicket == null)
         } else proceed()
     }
 
     private fun submitPrepared(value: String, inputModality: String?, accepted: () -> Unit,
         stillCurrent: () -> Boolean, admitted: ((String?, String?) -> Unit)?, attachmentTokens: List<String>,
         submittedSessionId: String, submittedWorkMode: String, inputAttachments: List<MobileUserAttachmentPort.Prepared>,
-        previewAccepted: Boolean = false, restoreDraft: () -> Unit = {}, journal: JournalSubmission? = null) {
+        previewAccepted: Boolean, restoreDraft: () -> Unit, journal: JournalSubmission?, voiceTicket: String?,
+        authSessionId: String, authGeneration: Long) {
         val samePathInsertion = activeRunSessionId == submittedSessionId &&
             waitingInteractionRunId != activeRunId && pendingInteraction == null
         if (!stillCurrent() || !ready || recoveryRequired || busy || microphoneBusy ||
@@ -9778,6 +9785,7 @@ private class HubOwner private constructor(private val context: Context) {
         publish()
         enqueue(
             onDiscarded = {
+                if (voiceTicket != null) admitted?.invoke(null, "component.scope_changed")
                 if (journal != null) {
                     val owned = finishJournalPreparation(journal.ticket)
                     val clearWait = owned && !closing && journal.session == identityState.optString("auth_session_id") &&
@@ -9798,6 +9806,8 @@ private class HubOwner private constructor(private val context: Context) {
             task = {
                 check(stillCurrent()) { "mobile.wake.capture_scope_changed" }
                 if (journal != null) call("submit_journal_organize", journal.ref, submittedSessionId, journal.format, journal.session, journal.generation)
+                else if (voiceTicket != null) call("submit_voice_message", voiceTicket, submittedSessionId,
+                    submittedWorkMode, authSessionId, authGeneration)
                 else if (attachmentTokens.isEmpty()) call("submit", value, submittedSessionId, submittedWorkMode, inputModality.orEmpty())
                 else call("submit_with_attachments", value, submittedSessionId, submittedWorkMode, JSONArray(attachmentTokens).toString())
             },
@@ -9875,7 +9885,8 @@ private class HubOwner private constructor(private val context: Context) {
 
     fun interact(value: String, decision: String, inputModality: String? = null, accepted: () -> Unit = {},
         stillCurrent: () -> Boolean = { true }, admitted: ((String?, String?) -> Unit)? = null,
-        attachmentTokens: List<String> = emptyList(), delegateFrontend: Boolean = false, preserveComposerDraft: Boolean = false) {
+        attachmentTokens: List<String> = emptyList(), delegateFrontend: Boolean = false,
+        preserveComposerDraft: Boolean = false, voiceTicket: String? = null) {
         val pending = pendingInteraction
         val interactionSessionId = activeRunSessionId
         if (pending == null || interactionSessionId == null || !stillCurrent()) {
@@ -9883,6 +9894,7 @@ private class HubOwner private constructor(private val context: Context) {
         }
         require(inputModality == null || (inputModality == VOICE_INPUT_MODALITY && pending.kind == "input"))
         require(attachmentTokens.isEmpty() || (inputModality == null && pending.kind == "input"))
+        require(voiceTicket == null || inputModality == VOICE_INPUT_MODALITY)
         if (delegateFrontend && (pending.kind != "input" || !pending.sequenceDelegateAvailable ||
                 value.isNotEmpty() || decision.isNotEmpty() || inputModality != null || attachmentTokens.isNotEmpty())) return
         if (!ready || busy || closing || userAttachmentBusy || (voiceWakeInputBusy && admitted == null) ||
@@ -9895,13 +9907,19 @@ private class HubOwner private constructor(private val context: Context) {
         status = text(R.string.status_submitting)
         hasError = false
         val inputAttachments = userAttachmentPort.snapshot().filter { it.token in attachmentTokens }
+        val authSessionId = identityState.optString("auth_session_id")
+        val authGeneration = identityState.optLong("generation")
         require(!preserveComposerDraft || value.isEmpty() && inputModality == null && inputAttachments.size == 1 && inputAttachments.single().isSticker)
         publish()
         enqueue(
+            onDiscarded = { if (voiceTicket != null) admitted?.invoke(null, "component.scope_changed") },
             task = {
                 check(stillCurrent()) { "mobile.wake.capture_scope_changed" }
                 if (delegateFrontend) {
                     call("frontend_delegate", pending.runId, pending.interactionId, interactionSessionId)
+                } else if (voiceTicket != null) {
+                    call("interact", pending.runId, pending.interactionId, pending.kind, "", interactionSessionId,
+                        "", VOICE_INPUT_MODALITY, "", voiceTicket, authSessionId, authGeneration)
                 } else {
                     call("interact", pending.runId, pending.interactionId, pending.kind, value,
                         interactionSessionId, decision, inputModality.orEmpty(),
@@ -10625,7 +10643,14 @@ private class HubOwner private constructor(private val context: Context) {
     private fun showFailure(message: String, sessionId: String = selectedProjection.metadata.sessionId) {
         status = text(R.string.status_bridge_error)
         hasError = true
-        try { addNonempty(MessageRole.SYSTEM, scrub(message).take(3000), true, sessionId) }
+        val failure = when (identityFailureCode(message)) {
+            "mobile.speech.voice_message_route_unsupported" -> text(R.string.ui_voice_message_unsupported)
+            "mobile.speech.voice_message_route_changed" -> text(R.string.ui_voice_message_route_changed)
+            "mobile.speech.voice_message_unavailable" -> text(R.string.ui_speech_input_failed)
+            "mobile.speech.voice_message_text_required" -> text(R.string.ui_voice_message_text_required)
+            else -> scrub(message).take(3000)
+        }
+        try { addNonempty(MessageRole.SYSTEM, failure, true, sessionId) }
         catch (_: Exception) { status = text(R.string.ui_conversation_storage_error) }
         publish()
     }

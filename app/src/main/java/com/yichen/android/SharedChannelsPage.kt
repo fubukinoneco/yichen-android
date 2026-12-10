@@ -452,13 +452,11 @@ internal class SharedChannelsPage(
                 for (j in 0 until models.length()) {
                     val model = models.getJSONObject(j)
                     val supported = model.getJSONArray("operations").strings()
-                    val capability = model.getJSONArray("capabilities").strings()
                     val required = when (role) {
                         "vision" -> "chat"; "tts" -> "text_to_speech"; "stt" -> "speech_to_text"
                         "embedding" -> "embedding"; "rerank" -> "rerank"; else -> "chat"
                     }
-                    if (required !in supported || (owner == "workbench" && channel.getString("channel_role") != "chat") || (role == "vision" &&
-                        (channel.getString("adapter") != "volcengine" || "vision_input" !in capability))) continue
+                    if (required !in supported || (owner == "workbench" && channel.getString("channel_role") != "chat")) continue
                     labels.add(channelName(channel) + " / " + model.getString("model_id"))
                     choices.add(channel.getString("channel_id") to model.getString("model_id"))
                 }
