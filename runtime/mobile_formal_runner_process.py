@@ -65,7 +65,11 @@ def process(self, context: RunContext) -> RunDirective:
     )
     active_started = time.monotonic()
     candidate_output: Any | None = None
+    close_visual_slice = None
     try:
+        open_visual_slice = getattr(self._prompt_manager, "android_open_visual_slice", None)
+        if open_visual_slice is not None:
+            close_visual_slice = open_visual_slice()
         session = lease.session
         formal_owner = formal_context_owner(self, context)
         if formal_owner is not None:
@@ -364,9 +368,12 @@ def process(self, context: RunContext) -> RunDirective:
             runner_formal_diagnostic(self, context, session, "provider_preview.end", invocation_id,
                 duration_ms=elapsed_ms(preview_started))
             frozen_prompt = provider_budget.frozen
+            captions = getattr(self._prompt_manager, "android_journal_captions", None)
             if not journal_page_request_is_paired(provider_budget.request.input.messages,
                     expected=pending_journal_pages, frozen=frozen_prompt, max_bytes=self.config.max_transcript_bytes,
-                    pending_deliveries=session.pending_tool_result_deliveries, run_id=session.run_id):
+                    pending_deliveries=session.pending_tool_result_deliveries, run_id=session.run_id,
+                    captioned=None if captions is None or not pending_journal_pages else
+                        captions(session.run_id, invocation_id)):
                 self._sessions.delete(lease)
                 return self._fail(
                     HUB_AGENT_CONTEXT_LIMIT_EXCEEDED,
@@ -1097,7 +1104,11 @@ def process(self, context: RunContext) -> RunDirective:
             f"{type(exc).__name__}: {exc}",
         )
     finally:
-        self._sessions.release(lease)
+        try:
+            self._sessions.release(lease)
+        finally:
+            if close_visual_slice is not None:
+                close_visual_slice()
 
 
 def bind_formal_process(original):

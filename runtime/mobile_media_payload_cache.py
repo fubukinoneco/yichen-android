@@ -70,6 +70,9 @@ def scope_for_record(record):
 
 def _native_references(event, root):
     """Only the original connector's typed upload references, never user prose."""
+    from core.beichen_hub.contracts import AttachmentReference
+    from mobile_voice_messages import VOICE_SOURCE, voice_reference
+
     if event.source.adapter != "native_frontend" or event.source.instance_id != "native-default":
         return []
     standard = event.metadata.get("standard_information", {})
@@ -85,6 +88,9 @@ def _native_references(event, root):
         attachment = part.get("attachment")
         metadata = attachment.get("metadata") if isinstance(attachment, dict) else None
         part_metadata = part.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("source") == VOICE_SOURCE:
+            references.append(voice_reference(AttachmentReference.model_validate(attachment), root))
+            continue
         if isinstance(metadata, dict) and metadata.get("source") == "android_framework_sticker":
             locators = attachment.get("locators", [])
             if (not isinstance(locators, list) or len(locators) != 1 or not isinstance(locators[0], dict)
@@ -132,6 +138,21 @@ def submit_native_event(owner, event):
     references = _native_references(event, owner.root) if cache is not None else []
     if not references:
         return submit()
+    if len(references) == 1 and references[0]["path"].startswith("artifacts/speech-"):
+        # Private recording artifacts are not SAF uploads. Keep their existing
+        # prepared lease until the original native event has been admitted.
+        voice = references[0]
+        with runtime._lock:
+            result = submit()
+            if result.accepted:
+                try:
+                    cache.bind(voice["path"], "prepared:" + voice["token"], "run:" + str(result.run_id),
+                        "local:" + event.session.session_id)
+                except Exception:
+                    # Accepted work is not resubmitted. Dead process cleanup
+                    # reclaims an interrupted prepared lease.
+                    pass
+        return result
     operation = uuid4().hex
     lease = "admission:" + operation
     scope = "local:" + event.session.session_id

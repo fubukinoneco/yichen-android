@@ -3,7 +3,7 @@
 import base64
 from collections import OrderedDict
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -39,7 +39,7 @@ _TEXT_APPROXIMATION = "samsung_text_approximation"
 _MODEL_IMAGE_BYTES = 224 * 1024
 _IMAGE_RECEIPT_TTL = 90
 _READ_AGAIN_GUIDANCE = (
-    "这组像素之前已成功送达，本次没有新图。优先使用已归纳的信息继续；"
+    "本页的相同范围已有送达回执（见 delivery_kind），本次不再发送。优先使用已核实的信息继续；"
     "看不清用更精确的 region，确需同图核对或对照时用 reread:true。"
 )
 _REQUEST_FIELDS = ("execution_id", "run_id", "invocation_id", "tool_call_id", "provider_call_id", "item_index",
@@ -203,6 +203,7 @@ class _ImageRead:
     full_page: bool
     variant: tuple
     issued_at: float
+    caption: tuple | None = None
 
 
 class _Handler:
@@ -493,19 +494,6 @@ class MobileJournalNotesProvider:
         if not self._vision_installed:
             reject("vision_projection_unavailable", "暂不能向当前北辰投影日志原页；不要以 OCR 顶替。")
         self.owner._device_provider._assert_image_model_permission()
-        snapshot = self.owner.app.model_role_settings.get()
-        # Vision captioning replaces pixels with text before the main request.
-        # This task requires the main model to get the page itself.
-        if (snapshot["roles"].get("vision") or {}).get("enabled") is True:
-            reject("visual_captioning_enabled", "本任务需要北辰直接接收像素。请关闭视觉转述，再使用支持视觉输入的主对话模型。")
-        primary = snapshot["roles"].get("primary_chat")
-        if not primary or not any(
-                route.get("selectable") is True
-                and all(route.get(key) == primary.get(key) for key in ("channel_id", "model_id"))
-                and "chat" in route.get("operations", ()) and "vision_input" in route.get("capabilities", ())
-                for route in snapshot["routes"]):
-            reject("primary_vision_unavailable",
-                "当前北辰主对话模型未声明直接视觉输入；没有读到该页像素。请启用获准的视觉主模型，或补充可读文字。")
 
     def _manifest(self, grant):
         if grant.chat_pages is not None:
@@ -648,7 +636,8 @@ class MobileJournalNotesProvider:
         with self._lock:
             prior = grant.visual_variants.get(variant)
             attempts = tuple(prior.attempts) if prior is not None else ()
-        if not any(self._image_delivered(grant, *attempt) for attempt in reversed(attempts)):
+        delivered = next((attempt for attempt in reversed(attempts) if self._image_delivered(grant, *attempt)), None)
+        if delivered is None:
             return None
         # Check the original now even though the prior receipt is valid. If the
         # source is unavailable, the normal read returns the native reason.
@@ -657,7 +646,8 @@ class MobileJournalNotesProvider:
         if self._live_grant(context) is not grant:
             reject("run_binding_changed")
         output = {"state": "already_delivered", "page_id": page["page_id"], "page_number": page["page_number"],
-            "region": region, "max_edge": variant[2], "new_image": False, "next_action": _READ_AGAIN_GUIDANCE, **extra}
+            "region": region, "max_edge": variant[2], "new_image": False, "next_action": _READ_AGAIN_GUIDANCE,
+            "delivery_kind": "vision_caption" if delivered[3] is not None else "primary_pixels", **extra}
         with self._lock:
             if self._grants.get(grant.run_id) is not grant or grant.visual_variants.get(variant) is not prior:
                 reject("run_binding_changed")
@@ -666,7 +656,7 @@ class MobileJournalNotesProvider:
                 # Use the ordinary failed-batch limit; do not reward no new
                 # work as progress or block an explicit read.
                 raise HubRuntimeError("mobile.journal.organize.already_delivered",
-                    "同一规格没有新图；有比较或辨认需要时可用 reread:true。", details=output)
+                    "同一规格没有新取材；有比较或辨认需要时可用 reread:true。", details=output)
             prior.advised = True
         return output
 
@@ -804,6 +794,24 @@ class MobileJournalNotesProvider:
         self._check_image(proof)
         return True
 
+    def record_page_caption(self, raw, rendered, run_id, invocation_id, succeeded):
+        # A matching digest of the host's actual rendition is needed as well
+        # as the normal tool receipt. User/model text cannot mint this proof.
+        key = canonical_json_hash(raw.model_dump(mode="json"))
+        with self._lock:
+            proof = self._projected.get(key)
+            if proof is None or proof.grant.run_id != str(run_id):
+                reject("image_projection_binding_changed")
+            caption = (str(invocation_id), canonical_json_hash(rendered.model_dump(mode="json")), succeeded)
+            self._projected[key] = replace(proof, caption=caption)
+
+    def projected_page_captions(self, run_id, invocation_id):
+        with self._lock:
+            self._prune_images()
+            return {proof.caption[1]: (proof.receipt["page_id"], proof.receipt["image_sha256"])
+                for proof in self._projected.values() if proof.grant.run_id == str(run_id)
+                and proof.caption is not None and proof.caption[0] == str(invocation_id)}
+
     def _consume_projected_images(self, messages):
         # Original Runner consumes after request assembly, before provider
         # execution. This is only a candidate, not proof of delivery.
@@ -816,7 +824,12 @@ class MobileJournalNotesProvider:
                 proof = self._projected.pop(message_hash, None)
                 if proof is None or self._grants.get(proof.grant.run_id) is not proof.grant:
                     continue
-                attempt = (proof.request, proof.output_hash, message_hash)
+                caption_invocation = None
+                if proof.caption is not None:
+                    caption_invocation, message_hash, succeeded = proof.caption
+                    if not succeeded:
+                        continue
+                attempt = (proof.request, proof.output_hash, message_hash, caption_invocation)
                 if proof.full_page:
                     attempts = proof.grant.visual_reads.setdefault(proof.receipt["page_id"], [])
                     attempts.append(attempt)
@@ -844,13 +857,14 @@ class MobileJournalNotesProvider:
             return None
         return receipt
 
-    def _image_delivered(self, grant, request, output_hash, message_hash):
+    def _image_delivered(self, grant, request, output_hash, message_hash, caption_invocation):
         receipt = self._delivery_receipt(request, output_hash)
-        if receipt is None:
+        if (receipt is None or caption_invocation is not None
+                and str(receipt.delivered_invocation_id) != caption_invocation):
             return False
         # The original assembler saves exactly the messages used for the
-        # request. The execution receipt alone would accept a caption or an
-        # image dropped by context compaction, neither of which is a page read.
+        # request. The execution receipt alone would accept a page that was
+        # trimmed away, or a failed visual caption.
         snapshot = self.owner.app.runtime_evidence.prompt_snapshots.get_for_invocation(
             receipt.delivered_invocation_id)
         primary = self.owner.app.model_role_settings.get()["roles"].get("primary_chat")
@@ -859,7 +873,8 @@ class MobileJournalNotesProvider:
             and snapshot.invocation_id == receipt.delivered_invocation_id
             and snapshot.model_binding is not None and primary is not None
             and all(getattr(snapshot.model_binding, key) == primary.get(key) for key in ("channel_id", "model_id"))
-            and any(self.is_page_image(message) and canonical_json_hash(message.model_dump(mode="json")) == message_hash
+            and any((self.is_page_image(message) if caption_invocation is None else not self.is_page_image(message))
+                and canonical_json_hash(message.model_dump(mode="json")) == message_hash
                 for message in snapshot.messages))
 
     def _page_delivered(self, grant, page):
@@ -887,7 +902,7 @@ class MobileJournalNotesProvider:
         if page is None:
             reject("page_not_selected", "只能留存本次已选原页的稿件。")
         if not self._page_delivered(grant, page):
-            reject("draft_page_not_delivered", "该页尚无完整送达证据；先读整页实际像素，或按 next_offset 读完正文，再留存。")
+            reject("draft_page_not_delivered", "该页尚无完整送达证据；先读整页图像或其视觉转述，或按 next_offset 读完正文，再留存。")
         if "source_page" in page:
             self._image_permission()
         self._current(grant, page["page_id"])

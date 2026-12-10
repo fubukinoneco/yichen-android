@@ -15,6 +15,7 @@ from mobile_openai_wire import (
     RESPONSES_REPLAY_KEY, adapt_chat_parameters, is_official_openai_url,
     project_tool_schema, responses_replay_items, responses_replay_metadata,
 )
+from mobile_voice_messages import NativeVoiceChatWire
 
 
 def _safe_response_details(data):
@@ -36,7 +37,7 @@ def _safe_response_details(data):
     return result
 
 
-class MobileOpenAIAdapter(MobileCompatibleReasoningAdapter):
+class MobileOpenAIAdapter(NativeVoiceChatWire, MobileCompatibleReasoningAdapter):
     """Keep the original transport, routes, budgets and compatible Chat receipts."""
 
     def _tool_projection(self, tool, request):

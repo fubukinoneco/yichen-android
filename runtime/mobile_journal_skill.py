@@ -81,7 +81,7 @@ DEFINITIONS = {
                 "not": {"anyOf": [{"required": [left, right]}
                     for i, left in enumerate(_SELECTORS) for right in _SELECTORS[i + 1:]]}}, output_schema=_INSPECT_OUTPUT),
         _definition(READ_PAGE_ID,
-            "读选定 page_id。文字按 next_offset 续读；图片每批一张，实际像素投影到下一请求。可用 retain 先留存上一已完整送达页的 blocks 或 review_items，同页同类替换。小字用 region 取原页局部。queued_for_model 不是已送达；already_delivered 本次不重送相同像素，确需重看用 reread:true。视觉不可用不回退 OCR。",
+            "读选定 page_id。文字按 next_offset 续读；图片每批一张，未开启转述时像素发给主模型，开启时先发到选定视觉模型，再给主模型带页号的转述。可用 retain 留存上一已完整送达页的 blocks 或 review_items，同页同类替换。小字用 region 取原页局部。queued_for_model 不是已送达；already_delivered 本次不重送，见 delivery_kind，确需复核用 reread:true。转述失败不算送达，不回退 OCR。",
             _object({"page_id": {"type": "string", "pattern": PAGE_ID_PATTERN},
                 "offset": {"type": "integer", "minimum": 0, "maximum": 81920},
                 "reread": {"type": "boolean"},
@@ -115,7 +115,7 @@ def _note_organizing_protocol(*, file, version, disclosure, when, when_not):
 
 
 def note_organizing_protocol():
-    return _current_chat_protocol("SKILL.md", "1.2.7")
+    return _current_chat_protocol("SKILL.md", "1.2.8")
 
 
 def _current_chat_protocol(filename, version):
@@ -141,7 +141,8 @@ def historical_note_organizing_protocols():
         _current_chat_protocol("history-1.2.3.md", "1.2.3"),
         _current_chat_protocol("history-1.2.4.md", "1.2.4"),
         _current_chat_protocol("history-1.2.5.md", "1.2.5"),
-        _current_chat_protocol("history-1.2.6.md", "1.2.6"))
+        _current_chat_protocol("history-1.2.6.md", "1.2.6"),
+        _current_chat_protocol("history-1.2.7.md", "1.2.7"))
 
 
 def install_journal_note_metadata():

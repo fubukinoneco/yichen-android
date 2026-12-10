@@ -5,6 +5,7 @@ import re
 from types import FunctionType
 
 from core.beichen_hub.agent import messages as core
+from core.beichen_hub.contracts import canonical_json_hash
 from core.llm_core import ChatMessage, ContentPart
 from mobile_image_token_budget import estimate_mobile_messages_tokens, message_image_adjustment
 from mobile_journal_skill import IMAGE_MARKER, PAGE_ID_PATTERN, READ_PAGE_ID
@@ -13,15 +14,23 @@ from mobile_journal_skill import IMAGE_MARKER, PAGE_ID_PATTERN, READ_PAGE_ID
 _READ_PAGE = READ_PAGE_ID.replace(".", "_")
 
 
-def journal_page_projections(messages):
-    return tuple((part.media.metadata.get("page_id"), part.media.metadata.get("image_sha256"))
-        for message in messages for part in message.content
-        if part.media is not None and part.media.metadata.get(IMAGE_MARKER) is True)
+def journal_page_projections(messages, *, captioned=None):
+    pages = []
+    for message in messages:
+        actual = [(part.media.metadata.get("page_id"), part.media.metadata.get("image_sha256"))
+            for part in message.content
+            if part.media is not None and part.media.metadata.get(IMAGE_MARKER) is True]
+        if not actual and captioned and message.role == "user":
+            bound = captioned.get(canonical_json_hash(message.model_dump(mode="json")))
+            if bound is not None:
+                actual.append(bound)
+        pages.extend(actual)
+    return tuple(pages)
 
 
-def _latest_page_batch(groups):
+def _latest_page_batch(groups, *, captioned=None):
     pages = [(index, group, identities) for index, group in enumerate(groups)
-        if (identities := journal_page_projections(group))]
+        if (identities := journal_page_projections(group, captioned=captioned))]
     if len(pages) != 1:
         return None
     index, page_message, identities = pages[0]
@@ -177,13 +186,13 @@ def budget_journal_request_context(*, fixed_messages, transcript, tools, max_con
     return core.RequestContextBudget(compacted, max_context_tokens, fixed_tokens, budget, estimated)
 
 
-def journal_page_request_is_paired(messages, *, expected, frozen, max_bytes, pending_deliveries, run_id):
-    actual = journal_page_projections(messages)
+def journal_page_request_is_paired(messages, *, expected, frozen, max_bytes, pending_deliveries, run_id, captioned=None):
+    actual = journal_page_projections(messages, captioned=captioned)
     if actual != expected:
         return False
     if not actual:
         return True
-    match = _latest_page_batch(core._protocol_groups(messages))
+    match = _latest_page_batch(core._protocol_groups(messages), captioned=captioned)
     if (match is None or core.transcript_size_bytes([*frozen.prior_messages, *frozen.continuation_messages]) > max_bytes):
         return False
     # Only the original Runner may acknowledge delivery; this guard decides

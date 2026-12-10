@@ -472,5 +472,7 @@ class MobileCoreRuntime(LLMCoreRuntime):
         install_mobile_openai_adapters(self)
         from mobile_ollama import install_mobile_ollama_adapters
         install_mobile_ollama_adapters(self)
+        from mobile_voice_messages import install_native_voice_runtime
+        install_native_voice_runtime(self)
         install_channel_queue(self, self.shared_call_queue,
                               credential_checks=self._mobile_credential_checks)
