@@ -7,6 +7,10 @@ import java.util.concurrent.atomic.AtomicLong
 import com.yichen.android.workspace.WorkspaceContent
 import com.yichen.android.workspace.WorkspaceContentProtocol
 import com.yichen.android.workspace.WorkspaceFiles
+import com.yichen.android.workspace.WorkspaceDeliveryState
+import com.yichen.android.workspace.WorkspaceResponsePart
+import com.yichen.android.workspace.WorkspaceResponseEvidence
+import com.yichen.android.workspace.workspaceResponseEvidence
 
 internal data class ServerMemberDiagnosticEvent(val stage: String, val code: String, val durationMillis: Long,
     val correlation: Long, val ok: Boolean, val context: Map<String, Any> = emptyMap())
@@ -164,7 +168,22 @@ internal data class ServerThreadMembersPage(val threadId: String, val kind: Serv
 internal data class ServerMessage(val messageId: String, val threadId: String, val authorMemberId: String,
     val authorDisplayName: String, val authorRoleId: String, val authorRoleLabel: String, val authorRoleKind: String,
     val replyToMessageId: String?, val bodyText: String, val threadSequence: Long, val workspaceEventSequence: Long,
-    val createdAtUnixMillis: Long, val extensionsJson: String, val content: WorkspaceContent? = null, val files: WorkspaceFiles? = null) {
+    val createdAtUnixMillis: Long, val extensionsJson: String, val content: WorkspaceContent? = null, val files: WorkspaceFiles? = null,
+    val responsePart: ServerResponsePart? = null) {
+    val responseScope: Triple<String, String, String>?
+        get() = when (authorRoleId) {
+            "framework", "guest_framework" -> Triple(threadId, authorMemberId, authorRoleId)
+            else -> null
+        }
+
+    fun readResponsePart(value: JSONObject?): ServerResponsePart? = when (authorRoleId) {
+        "framework" -> ServerResponsePart.read(value)
+        "guest_framework" -> ServerResponsePart.read(value)?.takeIf {
+            serverGuestResponseId.matches(it.responseId) && it.count in 2L..40L && it.state == ServerDeliveryState.DELIVERED
+        }?.copy(errorCode = null)
+        else -> null
+    }
+
     fun cacheJson(): JSONObject {
         val message = JSONObject(extensionsJson).put("message_id", messageId).put("thread_id", threadId)
             .put("author_member_id", authorMemberId).put("author_display_name", authorDisplayName)
@@ -172,11 +191,43 @@ internal data class ServerMessage(val messageId: String, val threadId: String, v
             .put("reply_to_message_id", replyToMessageId ?: JSONObject.NULL).put("body_text", bodyText)
             .put("thread_sequence", threadSequence).put("workspace_event_sequence", workspaceEventSequence)
             .put("created_at_unix_ms", createdAtUnixMillis)
-        return JSONObject().put("message", message).also { content?.let { content -> it.put("content", content.value()) }; files?.let { files -> it.put("files", files.value()) } }
+        return JSONObject().put("message", message).also {
+            content?.let { content -> it.put("content", content.value()) }
+            files?.let { files -> it.put("files", files.value()) }
+            responsePart?.let { part -> it.put("response_part", part.json()) }
+        }
+    }
+
+    fun quote(): ServerMessageQuote {
+        val line = bodyText.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val end = line.offsetByCodePoints(0, minOf(120, line.codePointCount(0, line.length)))
+        return ServerMessageQuote(messageId, authorDisplayName, line.substring(0, end))
     }
 }
+internal data class ServerMessageQuote(val messageId: String, val author: String, val excerpt: String)
+internal fun ServerMessage.quotedMessage(visible: Map<String, ServerMessage>): ServerMessageQuote? =
+    replyToMessageId?.let(visible::get)?.takeIf { it.threadId == threadId && it.threadSequence < threadSequence }?.quote()
+
+internal typealias ServerDeliveryState = WorkspaceDeliveryState
+internal typealias ServerResponsePart = WorkspaceResponsePart
+internal typealias ServerResponseProgress = WorkspaceResponseEvidence
+private val serverGuestResponseId = Regex("[0-9a-f]{32}")
+
+/** Only roll up delivery for the visible projection; original rows and media anchors stay separate. */
+internal fun serverResponseProgress(messages: List<ServerMessage>): Map<String, ServerResponseProgress> {
+    val groups = messages.filter { it.responseScope != null && it.responsePart != null }
+        .groupBy { it.responseScope to requireNotNull(it.responsePart).responseId }
+    return buildMap {
+        for (rows in groups.values) {
+            val progress = workspaceResponseEvidence(rows.map { requireNotNull(it.responsePart) })
+            rows.forEach { put(it.messageId, progress) }
+        }
+    }
+}
+
 internal data class ServerMessagePage(val threadId: String, val messages: List<ServerMessage>,
-    val nextBeforeThreadSequence: Long?, val observationsJson: String, val metadataError: String? = null)
+    val nextBeforeThreadSequence: Long?, val observationsJson: String, val metadataError: String? = null,
+    val observedMessageIds: Set<String> = emptySet(), val observedAuthentication: ServerMemberAuthentication? = null)
 internal data class ServerMessageSendResult(val thread: ServerThread, val message: ServerMessage)
 internal enum class ServerActorKind { HUMAN, AI, UNKNOWN }
 internal data class ServerRosterPage(val kinds: Map<String, ServerActorKind>, val nextAfterActorId: String?)
@@ -513,8 +564,11 @@ internal object ServerMemberProtocol {
             number(value, "workspace_event_sequence", true), number(value, "created_at_unix_ms", true), extensions.toString())
     }
 
-    fun messages(data: JSONObject, threadId: String, before: Long?, limit: Int): ServerMessagePage {
-        keys(data, setOf("message_page"), setOf("framework_runs", "runs_next_cursor", "run_request_ids", "framework_state_error"))
+    fun messages(data: JSONObject, threadId: String, before: Long?, limit: Int): ServerMessagePage =
+        readMessagePage(data, threadId, before, limit, guestParts = false)
+
+    private fun readMessagePage(data: JSONObject, threadId: String, before: Long?, limit: Int, guestParts: Boolean): ServerMessagePage {
+        keys(data, setOf("message_page"), setOf("framework_runs", "runs_next_cursor", "run_request_ids", "framework_state_error", "message_parts"))
         val page = objectAt(data, "message_page")
         keys(page, setOf("thread_id", "messages", "next_before_thread_sequence"))
         if (hex(page, "thread_id") != threadId) serverInvalid()
@@ -526,12 +580,18 @@ internal object ServerMemberProtocol {
         val next = nullableNumber(page, "next_before_thread_sequence", true)
         if (next != null && next != messages.firstOrNull()?.threadSequence) serverInvalid()
         val observations = JSONObject()
-        data.keys().asSequence().filter { it != "message_page" }.forEach { observations.put(it, data.get(it)) }
-        return ServerMessagePage(threadId, messages.toList(), next, observations.toString())
+        data.keys().asSequence().filter { it != "message_page" && it != "message_parts" }.forEach { observations.put(it, data.get(it)) }
+        val parts = data.optJSONObject("message_parts")
+        val projected = messages.map { message ->
+            if (guestParts || message.authorRoleId == "framework")
+                message.copy(responsePart = message.readResponsePart(parts?.optJSONObject(message.messageId)))
+            else message
+        }
+        return ServerMessagePage(threadId, projected, next, observations.toString())
     }
 
     fun contentMessages(data: JSONObject, threadId: String, before: Long?, limit: Int): ServerMessagePage {
-        keys(data, setOf("message_page"))
+        keys(data, setOf("message_page"), setOf("message_parts"))
         val page = objectAt(data, "message_page")
         keys(page, setOf("version", "thread_id", "messages", "next_before_thread_sequence"))
         if (number(page, "version") != 1L) serverInvalid()
@@ -546,8 +606,9 @@ internal object ServerMemberProtocol {
             if (message.opt("body_text") != WorkspaceContentProtocol.legacyBody(value.value()) || content.put(id, value) != null) serverInvalid()
             legacy.put(message)
         }
-        val result = messages(JSONObject().put("message_page", JSONObject().put("thread_id", page.get("thread_id"))
-            .put("messages", legacy).put("next_before_thread_sequence", page.get("next_before_thread_sequence"))), threadId, before, limit)
+        val result = readMessagePage(JSONObject().put("message_page", JSONObject().put("thread_id", page.get("thread_id"))
+            .put("messages", legacy).put("next_before_thread_sequence", page.get("next_before_thread_sequence")))
+            .put("message_parts", data.optJSONObject("message_parts")), threadId, before, limit, guestParts = true)
         return result.copy(messages = result.messages.map { it.copy(content = content.getValue(it.messageId)) })
     }
 

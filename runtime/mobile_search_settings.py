@@ -176,14 +176,15 @@ class MobileSearchSettings:
         finally:
             key = None
 
-    def read_webpage(self, url, *, max_chars=16000, cancelled=lambda: False):
+    def read_webpage(self, url, *, max_chars=16000, cancelled=lambda: False, inspect_public=False):
         from mobile_web_reader import read_webpage
         def scoped_cancelled():
             with self._runtime_authorized():
                 return cancelled()
         with self._runtime_authorized():
             pass
-        result = read_webpage(url, max_chars=max_chars, cancelled=scoped_cancelled)
+        check = {"inspect_public": True} if inspect_public is True and self.catalog.owner == "beichen" else {}
+        result = read_webpage(url, max_chars=max_chars, cancelled=scoped_cancelled, **check)
         with self._runtime_authorized():
             if cancelled():
                 from core.yichen_llm_workbench.search import WebSearchError

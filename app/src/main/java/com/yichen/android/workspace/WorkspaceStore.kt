@@ -174,6 +174,54 @@ internal class WorkspaceStore(private val directory: File) {
         state.put("file_drafts", drafts); identities.put(identity, state)
     }
 
+    @Synchronized fun imageDraft(identity: String, scope: String): List<WorkspacePositionedMedia> {
+        load()
+        val state = root.getJSONObject("identities").optJSONObject(identity) ?: return emptyList()
+        return readImageDraft(state, scope)
+    }
+
+    @Synchronized fun imageDraft(identity: String, scope: String, body: String, images: List<WorkspacePositionedMedia>) =
+        change { next ->
+            val identities = next.getJSONObject("identities")
+            val state = identities.optJSONObject(identity) ?: JSONObject()
+            require(state.optJSONObject("file_drafts")?.has(scope) != true || images.isEmpty())
+            writeImageDraft(state, scope, body, images)
+            identities.put(identity, state)
+        }
+
+    private fun readImageDraft(state: JSONObject, scope: String): List<WorkspacePositionedMedia> {
+        val rows = state.optJSONObject("image_drafts")?.optJSONArray(scope) ?: return emptyList()
+        require(rows.length() in 1..4)
+        val images = (0 until rows.length()).map {
+            val row = rows.getJSONObject(it)
+            require(row.keys().asSequence().toSet() == setOf("offset", "media"))
+            WorkspacePositionedMedia(row.getInt("offset"), WorkspacePreparedMedia.from(row.getJSONObject("media")))
+        }
+        return validateImageDraft(state.optJSONObject("drafts")?.optString(scope).orEmpty(), images)
+    }
+
+    private fun validateImageDraft(body: String, images: List<WorkspacePositionedMedia>): List<WorkspacePositionedMedia> {
+        require(body.length <= MAX_CHARS && body.toByteArray(Charsets.UTF_8).size <= MAX_BODY_BYTES) { "workspace.message_too_large" }
+        require(images.size <= 4 && images.map { it.media.mediaId }.distinct().size == images.size &&
+            images.all { !it.media.isSticker && it.offset == WorkspaceHumanContent.safeOffset(body, it.offset) })
+        return images.sortedBy { it.offset }
+    }
+
+    private fun writeImageDraft(state: JSONObject, scope: String, body: String, images: List<WorkspacePositionedMedia>) {
+        val validated = validateImageDraft(body, images)
+        val drafts = state.optJSONObject("drafts") ?: JSONObject()
+        val media = state.optJSONObject("image_drafts") ?: JSONObject()
+        if (body.isEmpty()) drafts.remove(scope) else {
+            require(drafts.has(scope) || drafts.length() < MAX_DRAFTS) { "workspace.draft_capacity" }
+            drafts.put(scope, body)
+        }
+        if (validated.isEmpty()) media.remove(scope) else {
+            require(media.has(scope) || media.length() < MAX_DRAFTS) { "workspace.draft_capacity" }
+            media.put(scope, JSONArray(validated.map { JSONObject().put("offset", it.offset).put("media", it.media.value()) }))
+        }
+        state.put("drafts", drafts).put("image_drafts", media)
+    }
+
     /** Only a new, definitely rejected Human tap can remove its unaccepted row. */
     @Synchronized fun discardOfflineRejection(identity: String, mutationId: String): Boolean {
         var discarded = false
@@ -202,6 +250,25 @@ internal class WorkspaceStore(private val directory: File) {
                 }
                 rows.remove(index); discarded = true
             }
+        }
+        return discarded
+    }
+
+    /** An upload that has not started cannot have committed its image publication. The draft is independent. */
+    @Synchronized fun discardUnstartedImage(row: WorkspacePending): Boolean {
+        var discarded = false
+        change { next ->
+            val rows = next.getJSONArray("pending")
+            val index = (0 until rows.length()).firstOrNull {
+                val value = rows.getJSONObject(it)
+                !isGroup(value) && value.optString("identity") == row.identity && value.optString("mutation_id") == row.mutationId
+            } ?: return@change
+            val value = rows.getJSONObject(index)
+            val current = pendingFrom(value)
+            if (current.requestFingerprint != row.requestFingerprint || current.state != WorkspacePublication.PENDING_MANUAL ||
+                current.message != null || current.error == null || current.mediaSources.none { !it.isSticker } ||
+                value.optJSONObject("payload_cache")?.opt("phase") != RemoteMediaPayloadCache.NOT_STARTED) return@change
+            rows.remove(index); discarded = true
         }
         return discarded
     }
@@ -263,10 +330,13 @@ internal class WorkspaceStore(private val directory: File) {
                     metadata?.getString("phase") ?: RemoteMediaPayloadCache.NOT_STARTED, metadata?.getBoolean("pending") == true)
             }
         }
-        val drafts = fresh.getJSONObject("identities").optJSONObject(identity)?.optJSONObject("file_drafts") ?: JSONObject()
+        val state = fresh.getJSONObject("identities").optJSONObject(identity) ?: JSONObject()
+        val drafts = state.optJSONObject("file_drafts") ?: JSONObject()
         val ids = drafts.keys().asSequence().flatMap { scope -> WorkspaceFiles.from(drafts.getJSONArray(scope)).attachments.asSequence() }
             .map { it.getJSONObject("file_ref").getString("file_id") }.toSet()
-        return PayloadSnapshot(result, ids)
+        val images = state.optJSONObject("image_drafts") ?: JSONObject()
+        val imageIds = images.keys().asSequence().flatMap { scope -> readImageDraft(state, scope).asSequence().map { it.media.mediaId } }
+        return PayloadSnapshot(result, ids + imageIds)
     }
     @Synchronized fun payloadPhase(identity: String, mutation: String, fingerprint: String, phase: String) {
         val fresh = payloadRoot(); val rows = fresh.getJSONArray("pending")
@@ -299,9 +369,13 @@ internal class WorkspaceStore(private val directory: File) {
 
     @Synchronized fun enqueue(identity: String, peer: WorkspacePeer, conversationId: String, body: String,
         author: WorkspaceAuthor, draftScope: String, now: Long, media: List<WorkspacePreparedMedia> = emptyList(),
-        files: WorkspaceFiles? = null, beforePersist: ((WorkspacePending) -> Unit)? = null): WorkspacePending {
+        files: WorkspaceFiles? = null, orderedContent: WorkspaceContent? = null, replyToMessageId: String? = null,
+        beforePersist: ((WorkspacePending) -> Unit)? = null): WorkspacePending {
         require(files == null || media.isEmpty())
-        val content = media.takeIf { it.isNotEmpty() }?.let { WorkspaceHumanContent.build(body, it) }
+        if (orderedContent != null) require(media.isNotEmpty() && media.all { !it.isSticker } &&
+            orderedContent.media.map(WorkspaceProtocol::canonical) ==
+            media.map { WorkspaceProtocol.canonical(it.attachment.getJSONObject("media_ref")) })
+        val content = orderedContent ?: media.takeIf { it.isNotEmpty() }?.let { WorkspaceHumanContent.build(body, it) }
         val projected = files?.legacyBody(body) ?: content?.let { WorkspaceContentProtocol.legacyBody(it.value()) } ?: body
         require(projected.isNotBlank() && projected.length <= MAX_CHARS && projected.toByteArray(Charsets.UTF_8).size <= MAX_BODY_BYTES) {
             "workspace.message_too_large"
@@ -309,7 +383,9 @@ internal class WorkspaceStore(private val directory: File) {
         require(author.kind == "human")
         val initial = WorkspacePending(identity, peer.id, peer.deviceId, peer.workspaceId, conversationId,
             UUID.randomUUID().toString().let { if (content == null && files == null) it else it.replace("-", "") }, projected, now, author,
-            content = content, mediaSources = media, files = files, fileText = body.takeIf { files != null })
+            content = content, mediaSources = media, files = files, fileText = body.takeIf { files != null },
+            replyToMessageId = replyToMessageId)
+        WorkspacePresentationProtocol.replyId(if (content != null || files != null) initial.publishRequest().getJSONObject("request") else initial.publishRequest())
         val row = when {
             files != null -> initial.copy(requestFingerprint = WorkspaceFilesProtocol.fingerprint(initial.publishRequest()))
             content != null -> initial.copy(requestFingerprint = workspaceHash(WorkspaceProtocol.canonical(initial.publishRequest())))
@@ -327,8 +403,8 @@ internal class WorkspaceStore(private val directory: File) {
             val serialized = pendingJson(row)
             if (beforePersist != null && (files != null || media.isNotEmpty())) serialized.put("payload_cache", JSONObject().put("pending", true).put("phase", RemoteMediaPayloadCache.NOT_STARTED))
             all.add(serialized); next.put("pending", JSONArray(all))
-            if (content == null) next.getJSONObject("identities").optJSONObject(identity)?.optJSONObject("drafts")?.remove(draftScope)
-            if (files != null) next.getJSONObject("identities").optJSONObject(identity)?.optJSONObject("file_drafts")?.remove(draftScope)
+            if (content == null && replyToMessageId == null) next.getJSONObject("identities").optJSONObject(identity)?.optJSONObject("drafts")?.remove(draftScope)
+            if (files != null && replyToMessageId == null) next.getJSONObject("identities").optJSONObject(identity)?.optJSONObject("file_drafts")?.remove(draftScope)
         }
         return row
     }
@@ -361,10 +437,38 @@ internal class WorkspaceStore(private val directory: File) {
             require(before.state != WorkspacePublication.CONFIRMED || state == WorkspacePublication.CONFIRMED)
             if (state == WorkspacePublication.CONFIRMED) require(message != null && message.mutationId == mutationId &&
                 message.conversationId == before.conversationId && message.body == before.body &&
+                message.replyToMessageId == before.replyToMessageId &&
                 message.author.actorId == before.author.actorId && message.author.kind == before.author.kind &&
                 message.author.deviceId == before.author.deviceId && message.author.workspaceId == before.author.workspaceId)
             if (state == WorkspacePublication.CONFIRMED && before.content != null) require(message?.content == before.content)
             if (state == WorkspacePublication.CONFIRMED && before.files != null) require(message?.files == before.files)
+            if (state == WorkspacePublication.CONFIRMED && before.mediaSources.any { !it.isSticker }) {
+                val stored = next.getJSONObject("identities").optJSONObject(identity)
+                if (stored != null) {
+                    val scope = draftScope(before.peerId, before.deviceId, before.workspaceId, before.conversationId)
+                    val images = readImageDraft(stored, scope)
+                    val ids = before.mediaSources.map { it.mediaId }.toSet()
+                    val remaining = images.filterNot { it.media.mediaId in ids }
+                    if (remaining.size != images.size) {
+                        val body = stored.optJSONObject("drafts")?.optString(scope).orEmpty()
+                        val exact = WorkspaceHumanContent.buildOrdered(body, images) == before.content
+                        writeImageDraft(stored, scope, if (exact) "" else body, remaining)
+                    }
+                }
+            }
+            if (state == WorkspacePublication.CONFIRMED && before.replyToMessageId != null && before.content == null) {
+                val stored = next.getJSONObject("identities").optJSONObject(identity)
+                if (stored != null) {
+                    val scope = draftScope(before.peerId, before.deviceId, before.workspaceId, before.conversationId)
+                    val drafts = stored.optJSONObject("drafts")
+                    val fileDrafts = stored.optJSONObject("file_drafts")
+                    val activeFiles = fileDrafts?.optJSONArray(scope)?.let { WorkspaceFiles.from(it) }
+                    if (activeFiles == before.files && readImageDraft(stored, scope).isEmpty() &&
+                        drafts?.optString(scope).orEmpty() == (before.fileText ?: before.body)) {
+                        drafts?.remove(scope); fileDrafts?.remove(scope)
+                    }
+                }
+            }
             result = before.copy(state = state, message = message ?: before.message, error = error)
             rows.put(index, copyPayload(original, pendingJson(result!!)))
         }
@@ -417,7 +521,9 @@ internal class WorkspaceStore(private val directory: File) {
         const val MAX_BODY_BYTES = 16_000
         const val MAX_PEERS = 16
         const val MAX_DRAFTS = 64
-        fun draftScope(peer: WorkspacePeer, conversation: String) = workspaceHash("${peer.id}\u0000${peer.deviceId}\u0000${peer.workspaceId}\u0000$conversation")
+        fun draftScope(peer: WorkspacePeer, conversation: String) = draftScope(peer.id, peer.deviceId, peer.workspaceId, conversation)
+        private fun draftScope(peerId: String, deviceId: String, workspaceId: String, conversation: String) =
+            workspaceHash("$peerId\u0000$deviceId\u0000$workspaceId\u0000$conversation")
         private fun payloadDebt(value: JSONObject) = value.optJSONObject("payload_cache")?.optBoolean("pending") == true
         private fun copyPayload(before: JSONObject, after: JSONObject): JSONObject = after.also { target -> before.optJSONObject("payload_cache")?.let { target.put("payload_cache", JSONObject(it.toString())) } }
         private fun pendingJson(row: WorkspacePending): JSONObject = JSONObject().put("identity", row.identity).put("operation", "publish")
@@ -427,6 +533,7 @@ internal class WorkspaceStore(private val directory: File) {
             .put("message", row.message?.json() ?: JSONObject.NULL).put("error", row.error ?: JSONObject.NULL)
             .also {
                 if (row.state == WorkspacePublication.CONFIRMED) require(row.message != null)
+                row.replyToMessageId?.let { id -> it.put("reply_to_message_id", id) }
                 if (row.state != WorkspacePublication.CONFIRMED || row.content != null || row.files != null) it.put("body", row.body).put("author", row.author.json())
                 row.content?.let { content -> it.put("content", content.value()).put("request_fingerprint", row.requestFingerprint)
                     .put("media_sources", JSONArray(row.mediaSources.map { source -> source.value() })) }
@@ -453,7 +560,9 @@ internal class WorkspaceStore(private val directory: File) {
                     (0 until sources.length()).map { WorkspacePreparedMedia.from(sources.getJSONObject(it)) }
                 } ?: emptyList(), workspaceOptionalString(value, "request_fingerprint", 64),
                 value.optJSONArray("files")?.let { WorkspaceFiles.from(it) },
-                if (value.has("file_text")) value.getString("file_text") else null)
+                if (value.has("file_text")) value.getString("file_text") else null,
+                WorkspacePresentationProtocol.replyId(value))
+            if (message != null) require(message.replyToMessageId == row.replyToMessageId)
             if (row.content != null) {
                 require(row.mutationId.matches(Regex("[0-9a-f]{32}")) && row.mediaSources.size == row.content.media.size &&
                     row.mediaSources.map { WorkspaceProtocol.canonical(it.attachment.getJSONObject("media_ref")) } ==

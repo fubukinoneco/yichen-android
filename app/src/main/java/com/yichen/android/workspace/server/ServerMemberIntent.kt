@@ -16,7 +16,7 @@ internal data class ServerSendIntent(val source: ServerMemberSource, val mutatio
     val error: String? = null, val messageId: String? = null, val threadId: String? = null,
     val content: WorkspaceContent? = null, val mediaSources: List<WorkspacePreparedMedia> = emptyList(), val requestFingerprint: String? = null,
     val files: WorkspaceFiles? = null, val fileText: String? = null,
-    val payloadCachePending: Boolean = false, val payloadUploadPhase: String? = null) {
+    val payloadCachePending: Boolean = false, val payloadUploadPhase: String? = null, val replyThreadId: String? = null) {
     fun request() = ServerMemberRequest.Send(mutationId, target, body, replyToMessageId)
     fun contentRequest() = ServerMemberRequest.ContentSend(request(), content ?: serverInvalid())
     fun fileRequest() = ServerMemberRequest.FileSend(mutationId, target, fileText ?: serverInvalid(), files ?: serverInvalid(), replyToMessageId)
@@ -41,7 +41,8 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
 
     @Synchronized fun begin(source: ServerMemberSource, target: ServerMessageTarget, body: String,
         replyToMessageId: String? = null, content: WorkspaceContent? = null, media: List<WorkspacePreparedMedia> = emptyList(),
-        files: WorkspaceFiles? = null, fileText: String? = null, beforePersist: ((ServerSendIntent) -> Unit)? = null): ServerSendIntent {
+        files: WorkspaceFiles? = null, fileText: String? = null, replyThreadId: String? = null,
+        beforePersist: ((ServerSendIntent) -> Unit)? = null): ServerSendIntent {
         ensureLoaded()
         if (intents.count { it.payloadCachePending || it.state == ServerSendState.ATTEMPTING || it.state == ServerSendState.UNKNOWN } >= 256)
             serverInvalid("server_member.intent_capacity")
@@ -51,7 +52,8 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
         val original = ServerSendIntent(source, id, target, body, replyToMessageId, ServerSendState.ATTEMPTING,
             content = content, mediaSources = media, files = files, fileText = fileText,
             payloadCachePending = beforePersist != null && (files != null || content != null),
-            payloadUploadPhase = if (beforePersist != null && (files != null || content != null)) RemoteMediaPayloadCache.NOT_STARTED else null)
+            payloadUploadPhase = if (beforePersist != null && (files != null || content != null)) RemoteMediaPayloadCache.NOT_STARTED else null,
+            replyThreadId = replyThreadId)
         val intent = when { files != null -> original.copy(requestFingerprint = original.fileRequest().fingerprint(source))
             content != null -> original.copy(requestFingerprint = original.contentRequest().fingerprint(source)); else -> original }
         intent.request()
@@ -65,6 +67,7 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
         val previous = currentAttempt(intent)
         if (result.message.authorMemberId != intent.source.memberId || result.message.bodyText != intent.body ||
             result.message.replyToMessageId != intent.replyToMessageId || result.message.threadId != result.thread.threadId ||
+            (intent.replyThreadId != null && result.thread.threadId != intent.replyThreadId) ||
             result.message.content != intent.content || result.message.files != intent.files)
             serverInvalid("server_member.intent_result_invalid")
         val next = previous.copy(state = ServerSendState.CONFIRMED, messageId = result.message.messageId,
@@ -91,6 +94,7 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
         if (previous != intent || previous.state != ServerSendState.UNKNOWN) serverInvalid("server_member.intent_frozen")
         if (result.message.authorMemberId != intent.source.memberId || result.message.bodyText != intent.body ||
             result.message.replyToMessageId != intent.replyToMessageId || result.message.threadId != result.thread.threadId ||
+            (intent.replyThreadId != null && result.thread.threadId != intent.replyThreadId) ||
             result.message.content != intent.content || result.message.files != intent.files)
             serverInvalid("server_member.intent_result_invalid")
         val next = previous.copy(state = ServerSendState.CONFIRMED, error = null,
@@ -181,6 +185,12 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
             serverHex(value.personId, 64); serverHex(value.deviceId)
         }
         private fun validateMedia(value: ServerSendIntent) {
+            value.replyThreadId?.let { thread ->
+                serverHex(thread)
+                if (value.replyToMessageId == null || value.threadId != null && value.threadId != thread ||
+                    value.target is ServerMessageTarget.Group && value.target.threadId != thread ||
+                    value.target is ServerMessageTarget.DirectThread && value.target.threadId != thread) serverInvalid()
+            }
             val content = value.content
             if (value.files != null) {
                 if (content != null || value.mediaSources.isNotEmpty() || value.fileText == null ||
@@ -210,6 +220,7 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
                 value.files?.let { files -> rows.getJSONObject(rows.length() - 1).put("files", files.value())
                     .put("file_text", value.fileText).put("request_fingerprint", value.requestFingerprint) }
                 value.payloadUploadPhase?.let { phase -> rows.getJSONObject(rows.length() - 1).put("payload_cache_pending", value.payloadCachePending).put("payload_upload_phase", phase) }
+                value.replyThreadId?.let { rows.getJSONObject(rows.length() - 1).put("reply_thread_id", it) }
             } }).toString()
 
         private fun decode(raw: String): List<ServerSendIntent> {
@@ -222,7 +233,7 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
             val values = (0 until rows.length()).map { index ->
                 val row = rows.getJSONObject(index)
                 ServerMemberProtocol.keys(row, setOf("server_id", "workspace_id", "member_id", "person_id", "device_id",
-                    "request", "state", "error", "message_id", "thread_id"), setOf("content", "media_sources", "request_fingerprint", "files", "file_text", "payload_cache_pending", "payload_upload_phase"))
+                    "request", "state", "error", "message_id", "thread_id"), setOf("content", "media_sources", "request_fingerprint", "files", "file_text", "payload_cache_pending", "payload_upload_phase", "reply_thread_id"))
                 val source = ServerMemberSource(ServerMemberProtocol.hex(row, "server_id"),
                     ServerMemberProtocol.hex(row, "workspace_id"), ServerMemberProtocol.hex(row, "member_id"),
                     ServerMemberProtocol.hex(row, "person_id", 64), ServerMemberProtocol.hex(row, "device_id"))
@@ -249,7 +260,8 @@ internal class ServerMemberIntentLane(private val persistence: ServerIntentPersi
                     } ?: emptyList(), if (row.has("request_fingerprint")) ServerMemberProtocol.hex(row, "request_fingerprint", 64) else null,
                     row.optJSONArray("files")?.let { WorkspaceFiles.from(it) }, if (row.has("file_text")) row.getString("file_text") else null,
                     if (row.has("payload_cache_pending")) (row.get("payload_cache_pending") as? Boolean ?: serverInvalid()) else false,
-                    if (row.has("payload_upload_phase")) row.getString("payload_upload_phase") else null)
+                    if (row.has("payload_upload_phase")) row.getString("payload_upload_phase") else null,
+                    ServerMemberProtocol.nullableHex(row, "reply_thread_id"))
                 value.request()
                 validateMedia(value)
                 if ((value.state == ServerSendState.CONFIRMED) != (value.messageId != null && value.threadId != null) ||

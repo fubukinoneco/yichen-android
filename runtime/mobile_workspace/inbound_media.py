@@ -1,9 +1,11 @@
 """Private, exact-source media admission through the original inbound pipeline."""
 from __future__ import annotations
 
+from base64 import b64decode
 from copy import deepcopy
 import hashlib
 from pathlib import Path
+import re
 import stat
 
 from core.beichen_hub.contracts import (
@@ -16,6 +18,7 @@ from .conversation_content import legacy_body, validate_content
 
 
 WORKSPACE_MEDIA_SOURCE = "android_workspace_media"
+SERVER_GUEST_MEDIA_SOURCE = "android_server_guest_media"
 
 
 def index_hydrated_sources(payload, handles):
@@ -52,10 +55,22 @@ def issued_content(captured, hydrated):
     return content
 
 
-def _owned_path(root, ref):
+def _relative_path(ref, *, server_workspace=None):
+    if any(not isinstance(ref.get(key), str) or re.fullmatch(r"[0-9a-f]{%d}" % length, ref[key]) is None
+            for key, length in (("media_id", 32), ("sha256", 64))):
+        fail("media_source_invalid")
+    prefix = "remote-"
+    if server_workspace is not None:
+        if not isinstance(server_workspace, str) or re.fullmatch(r"[0-9a-f]{32}", server_workspace) is None:
+            fail("media_source_invalid")
+        prefix = "server-" + server_workspace + "-"
+    return "deliveries/" + prefix + ref["media_id"] + "-" + ref["sha256"] + ".bin"
+
+
+def _owned_path(root, ref, *, server_workspace=None):
     root = Path(root).resolve()
     documents, folder = root / "documents", root / "documents" / "deliveries"
-    path = folder / ("remote-" + ref["media_id"] + "-" + ref["sha256"] + ".bin")
+    path = documents / _relative_path(ref, server_workspace=server_workspace)
     if documents.is_symlink() or folder.is_symlink() or path.is_symlink() or path.resolve().parent != folder:
         fail("media_source_invalid")
     try:
@@ -67,24 +82,40 @@ def _owned_path(root, ref):
     return path
 
 
-def attachment_parts(content, captured, *, root, max_inline_bytes):
+def verified_image_path(root, ref, *, server_workspace=None, native_path=None):
+    path = _owned_path(root, ref, server_workspace=server_workspace)
+    if server_workspace is not None and native_path != str(path):
+        # A native Windows host can spell the same private root with an extended-length prefix.
+        if not isinstance(native_path, str):
+            fail("media_source_invalid")
+        candidate = Path(native_path)
+        if (not candidate.is_absolute() or candidate.name != path.name
+                or candidate.parent.name != path.parent.name or candidate.parent.parent.name != path.parent.parent.name
+                or any(item.is_symlink() for item in (candidate, candidate.parent, candidate.parent.parent))
+                or candidate.resolve() != path):
+            fail("media_source_invalid")
+    try:
+        with path.open("rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError:
+        fail("media_source_invalid")
+    if actual != ref["sha256"]:
+        fail("media_source_invalid")
+    return path
+
+
+def ordered_payload_parts(content, captured, *, root, max_inline_bytes):
     if content is None:
-        return []
+        return None
     parts = []
     for part in content["parts"]:
-        if part["kind"] != "attachment":
+        if part["kind"] == "text":
+            parts.append(PayloadPart(part_id=part["part_id"], part_type=PayloadPartType.TEXT, content=part["text"]))
             continue
         item, ref = part["attachment"], part["attachment"]["media_ref"]
         if ref["byte_length"] > max_inline_bytes:
             fail("media_inline_limit")
-        path = _owned_path(root, ref)
-        try:
-            with path.open("rb") as stream:
-                actual = hashlib.file_digest(stream, "sha256").hexdigest()
-        except OSError:
-            fail("media_source_invalid")
-        if actual != ref["sha256"]:
-            fail("media_source_invalid")
+        path = verified_image_path(root, ref)
         attachment = AttachmentReference(
             attachment_id="att_" + digest([captured.issued.delivery.model_dump(mode="json"), part["part_id"]])[:32],
             media_type=AttachmentMediaType.IMAGE, mime_type=ref["mime_type"], filename=item["display_name"],
@@ -101,9 +132,13 @@ def _reference_path(attachment, root, max_inline_bytes):
     if not isinstance(attachment, AttachmentReference):
         fail("media_source_invalid")
     metadata = attachment.metadata
+    source = metadata.get("source")
+    server = source == SERVER_GUEST_MEDIA_SOURCE
+    server_workspace = metadata.get("server_workspace_id") if server else None
+    allowed = {"source", "media_ref", "meme", "sticker"} | ({"server_workspace_id"} if server else set())
     if (attachment.media_type != AttachmentMediaType.IMAGE
-            or set(metadata) - {"source", "media_ref", "meme", "sticker"}
-            or metadata.get("source") != WORKSPACE_MEDIA_SOURCE or "media_ref" not in metadata
+            or set(metadata) - allowed or source not in (WORKSPACE_MEDIA_SOURCE, SERVER_GUEST_MEDIA_SOURCE)
+            or "media_ref" not in metadata or (server and not isinstance(server_workspace, str))
             or len(attachment.locators) != 1 or attachment.locators[0].kind != AttachmentLocatorKind.LOCAL_PATH
             or attachment.locators[0].temporary):
         fail("media_source_invalid")
@@ -116,8 +151,8 @@ def _reference_path(attachment, root, max_inline_bytes):
         fail("media_source_invalid")
     if ref["byte_length"] > max_inline_bytes:
         fail("media_inline_limit")
-    path = _owned_path(root, ref)
-    if Path(attachment.locators[0].value) != path:
+    path = _owned_path(root, ref, server_workspace=server_workspace)
+    if attachment.locators[0].value != str(path):
         fail("media_source_invalid")
     return path
 
@@ -128,14 +163,22 @@ class _WorkspaceMediaMaterializer:
         self._inline = None
 
     def materialize(self, attachment):
-        if attachment.metadata.get("source") != WORKSPACE_MEDIA_SOURCE:
+        source = attachment.metadata.get("source")
+        if source not in (WORKSPACE_MEDIA_SOURCE, SERVER_GUEST_MEDIA_SOURCE):
             return self.delegate.materialize(attachment)
         _reference_path(attachment, self.root, self.settings.max_inline_bytes)
         if self._inline is None:
             from core.llm_core.artifacts import ArtifactManager
             self._inline = ArtifactManager(self.settings, base_dir=self.root)
         from core.llm_core.contracts import ArtifactPolicy
-        return self._inline.materialize(self.delegate.materialize(attachment), ArtifactPolicy.INLINE)
+        asset = self._inline.materialize(self.delegate.materialize(attachment), ArtifactPolicy.INLINE)
+        # A queued Run must use the signed bytes, not a file replaced since ACK.
+        ref = attachment.metadata["media_ref"]
+        inline = asset.sources[0]
+        data = b64decode(inline.value, validate=True)
+        if len(data) != ref["byte_length"] or hashlib.sha256(data).hexdigest() != ref["sha256"]:
+            fail("media_source_invalid")
+        return asset.model_copy(update={"sources": [inline]})
 
 
 def install_workspace_media_materializer(application, root):

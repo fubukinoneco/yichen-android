@@ -17,6 +17,7 @@ from mobile_journal_compaction import (budget_journal_request_context, journal_p
     journal_page_request_is_paired, minimum_recent_journal_transcript_tokens)
 from mobile_provider_input_budget import budget_provider_input
 from mobile_formal_tool_projection import project_formal_tools
+from mobile_workspace.framework_completion import internalize_framework_silence, project_framework_chat_protocol
 from mobile_formal_diagnostics import (
     runner_formal_diagnostic, elapsed_ms, register_runner_request, unregister_request,
     xingshi_detail_debug_enabled, install_xingshi_tool_diagnostics,
@@ -52,7 +53,7 @@ def _completed_output_summary(output, was_truncated):
         "text_bytes": sum(len(item.text.encode("utf-8")) for item in output.items if item.kind == "text"),
         "reasoning_bytes": sum(len(item.text.encode("utf-8")) for item in output.items if item.kind == "reasoning"),
         "tool_call_count": sum(item.kind == "tool_call" for item in output.items),
-        "output_actionable": any(item.kind == "tool_call" or (item.kind == "text" and item.text)
+        "output_actionable": any(item.kind == "tool_call" or (item.kind == "text" and item.text.strip())
             for item in output.items), "output_truncated": was_truncated}
 
 
@@ -271,7 +272,9 @@ def process(self, context: RunContext) -> RunDirective:
                     duration_ms=elapsed_ms(projected_started), prior_message_count=len(frozen_prompt.prior_messages),
                     continuation_message_count=len(frozen_prompt.continuation_messages),
                     tool_schema_count=len(frozen_prompt.capability_catalog.tools))
-            frozen_prompt = project_run_budget(self._prompt_manager, frozen_prompt, context, budget_segment,
+            chat_prompt = project_framework_chat_protocol(self._prompt_manager, frozen_prompt, context)
+            framework_chat_protocol = chat_prompt is not frozen_prompt
+            frozen_prompt = project_run_budget(self._prompt_manager, chat_prompt, context, budget_segment,
                 first_invocation=session.model_invocation_count == 0)
             input_budget_tokens = (
                 self.config.max_context_tokens
@@ -639,7 +642,7 @@ def process(self, context: RunContext) -> RunDirective:
                 truncated = typed_output is not None and _provider_output_was_truncated(
                     SimpleNamespace(provider_finish_reason=typed_output.finish_reason))
                 actionable = typed_output is not None and any(item.kind == "tool_call"
-                    or item.kind == "text" and item.text for item in typed_output.items)
+                    or item.kind == "text" and item.text.strip() for item in typed_output.items)
                 if xingshi_detail_debug_enabled():
                     summary = _completed_output_summary(typed_output, truncated)
                     runner_formal_diagnostic(self, context, session, "model.output", invocation_id,
@@ -656,6 +659,8 @@ def process(self, context: RunContext) -> RunDirective:
                 # invent an actionable answer, retry, or hide a schema failure.
                 output = (None if truncated and not actionable
                     else adapt_chat_invocation(invocation))
+                if framework_chat_protocol and output is not None and not truncated:
+                    output = internalize_framework_silence(output, invocation.terminal_event)
             except Exception:
                 self._revoke_invocation_grants(invocation_id)
                 budget_segment = self._settle_model_budget(
@@ -793,6 +798,9 @@ def process(self, context: RunContext) -> RunDirective:
                         self.config.publish_progress_candidates
                     ),
                 )
+                # The Android view does not display blank text. It must not count
+                # as a final result, but real text and artifacts still qualify.
+                items = [item for item in items if not isinstance(item, ResponseTextItem) or item.text.strip()]
                 items.extend(artifact_items)
                 if kind != HubResponseKind.FINAL:
                     return self._protocol_failure(
@@ -1132,6 +1140,8 @@ def bind_formal_process(original):
     namespace["unregister_request"] = unregister_request
     namespace["_validated_completed_output"] = _validated_completed_output
     namespace["_completed_output_summary"] = _completed_output_summary
+    namespace["project_framework_chat_protocol"] = project_framework_chat_protocol
+    namespace["internalize_framework_silence"] = internalize_framework_silence
     namespace["xingshi_detail_debug_enabled"] = xingshi_detail_debug_enabled
     namespace["install_xingshi_tool_diagnostics"] = install_xingshi_tool_diagnostics
     namespace["SimpleNamespace"] = SimpleNamespace

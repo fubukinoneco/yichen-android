@@ -811,8 +811,22 @@ def submit_journal_organize(source_ref: str, session_id: str, output_format: str
 
 
 @_backup_admission.entry
+def read_reply_projection(session_id: str, run_id: str, response_id: str, text_sha256: str,
+                          auth_session_id: str, auth_generation: int, source_ref: str = "") -> str:
+    """Read-only view of one delivered local text item; never start a model to open history."""
+    from mobile_reply_proof import read_projection
+
+    with _lock, _require_identity().authenticated_operation() as snapshot:
+        if (not isinstance(auth_session_id, str) or type(auth_generation) is not int
+                or snapshot["auth_session_id"] != auth_session_id or snapshot["generation"] != auth_generation):
+            raise ValueError("component.scope_changed")
+        host = _ensure_management_host()
+        return _json(read_projection(host, host.app, session_id, run_id, response_id, text_sha256, source_ref or None))
+
+
+@_backup_admission.entry
 def poll(receive_deliveries: bool = True, activity_cursors_json: str = "{}",
-         conversation_debug_session_id: str = "") -> str:
+         conversation_debug_session_id: str = "", preview_session_id: str = "") -> str:
     if not isinstance(activity_cursors_json, str) or len(activity_cursors_json) > 65536:
         raise ValueError("mobile.activity.cursor_invalid")
     cursors = json.loads(activity_cursors_json)
@@ -827,7 +841,8 @@ def poll(receive_deliveries: bool = True, activity_cursors_json: str = "{}",
         if _require_owner() is not owner:
             raise RuntimeError("mobile.persona.owner_changed")
         result = owner.poll(receive_deliveries=receive_deliveries, activity_cursors=cursors, governance_pump=False,
-            conversation_debug_session_id=conversation_debug_session_id or None)
+            conversation_debug_session_id=conversation_debug_session_id or None,
+            preview_session_id=preview_session_id or None)
         result["governance_feedback"] = feedback
         result["planning_change"] = _planning_latest_change()
         return _json(result)
@@ -1746,6 +1761,28 @@ def server_member_invoke(operation: str, payload_json: str, account_password=Non
     finally:
         for secret in secrets:
             secret[:] = b"\x00" * len(secret)
+
+
+@_backup_admission.entry
+def server_guest_control(operation: str, owner_handle: str, epoch: int) -> str:
+    """Native connection owner only. The UI cannot supply an actor, thread, body or tool."""
+    from mobile_server_guest import _reply
+    if operation not in ("enable", "disable", "tick", "revoke"):
+        return _json(_reply("unavailable"))
+    coordinates = {"owner_handle": owner_handle, "epoch": epoch}
+    with _lock:
+        # Retirement is local: never require an already expired login to revoke it.
+        owner = _owner if operation == "revoke" else _require_owner()
+        runtime = getattr(owner, "workspace_runtime", None)
+        if runtime is None:
+            return _json(_reply("revoked" if operation == "revoke" else "unavailable"))
+        if operation != "revoke":
+            if _formal_host is not owner.formal_host or (_process_admission_port is not None and _process_admission is None):
+                return _json(_reply("revoked"))
+            if _process_admission is not None:
+                _process_admission.require_ready(_formal_host)
+    # The runtime verifies the exact native owner and generation before each effect.
+    return _json(runtime.server_guest_operation(operation, coordinates))
 
 
 @_backup_admission.entry

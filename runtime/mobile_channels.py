@@ -9,6 +9,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 import threading
 
@@ -112,13 +113,23 @@ class QueuedHttpTransport:
             lease.release()
 
     def request_json(self, *args, **kwargs):
-        call = new_wire_call("json", kwargs.get("json_body"))
+        observation = _CHAT_TIMEOUT_OBSERVATION.get()
+        preview = getattr(observation, "preview", None)
+        body = kwargs.get("json_body")
+        stream = (preview is not None and len(args) == 2 and set(kwargs) <= {"json_body", "timeout_seconds"}
+                  and preview.accepts(self.channel_id, args[0], args[1], body))
+        call = new_wire_call("sse" if stream else "json", body)
         try:
             with self._slot(call):
                 wire_event(call, "wire.transport.enter")
                 _observe_chat_stage("transport_entered")
                 try:
-                    result = self.transport.request_json(*args, **kwargs)
+                    if stream:
+                        from mobile_native_stream import request_stream
+                        result = request_stream(self.transport, observation, body, kwargs.get("timeout_seconds"),
+                                                _CORE_REQUEST_CANCELLATION.get())
+                    else:
+                        result = self.transport.request_json(*args, **kwargs)
                 finally:
                     _observe_chat_stage("transport_returned")
                 wire_receive(call, result)
@@ -287,14 +298,25 @@ class MobileCoreRuntime(LLMCoreRuntime):
         self._physical_activity_observer = None
         self._physical_activity_error = None
         self._chat_timeouts = None
+        self._native_preview_ready = None
         self._mobile_publication_cleanup_unknown = False
         super().__init__(config_dir)
 
     def bind_chat_timeout_diagnostics(self, runner, sink):
-        if callable(sink):
-            from mobile_beichen_timeout_diagnostics import ChatTimeoutDiagnostics
-            self._chat_timeouts = ChatTimeoutDiagnostics(sink)
-            self._chat_timeouts.bind_runner(runner)
+        from mobile_beichen_timeout_diagnostics import ChatTimeoutDiagnostics
+        if self._chat_timeouts is not None and self._native_bound_runner is runner:
+            self._chat_timeouts._sink = sink if callable(sink) else None
+            return
+        self._native_bound_runner = runner
+        self._chat_timeouts = ChatTimeoutDiagnostics(sink if callable(sink) else None)
+        self._chat_timeouts.bind_runner(runner)
+
+    def bind_native_preview_ready(self, notify):
+        self._native_preview_ready = notify
+
+    def native_preview(self, run_id, session_id):
+        if self._chat_timeouts is not None:
+            return self._chat_timeouts.visible_preview(run_id, session_id)
 
     def submit(self, request):
         # Publication and the original capacity/ownership admission are atomic.
@@ -361,6 +383,12 @@ class MobileCoreRuntime(LLMCoreRuntime):
         diagnostics = self._chat_timeouts
         chat_wait = None if diagnostics is None else diagnostics.worker_for(record.request)
         if chat_wait is not None:
+            from mobile_native_preview import NativePreview
+            adapter = self.manager._adapters.get(record.request.route.channel_id)
+            preview = NativePreview.for_request(record.request, adapter, chat_wait.session_id)
+            if preview is not None and (notify := self._native_preview_ready) is not None:
+                preview.on_first_public = partial(notify, chat_wait.run_id, chat_wait.session_id, chat_wait.invocation_id)
+            chat_wait.preview = preview
             chat_wait.stage("before_fifo")
         with self._worker_lock, self._task_cancellations_lock:
             ownership = self._task_ownership.get(record.task_id)

@@ -213,7 +213,39 @@ def _valid_image_list_selection(name, arguments):
     return "latest_count" not in arguments
 
 
-def _original_uploads(event, *, max_bytes, note_sources=False, wanted=None):
+def _copied_upload_hint(data, max_bytes):
+    metadata = data.get("metadata")
+    if not isinstance(metadata, dict) or metadata.get("source") != "native_media_preprocessing":
+        return None
+    code = metadata.get("code")
+    if not isinstance(code, str) or not re.fullmatch(r"android\.local_document\.att_[0-9a-f]{32}", code):
+        return None
+    raw = data.get("content")
+    try:
+        if not isinstance(raw, str) or len(raw.encode("utf-8")) > 512:
+            raise ValueError()
+        value = json.loads(raw)
+        required = {*_UPLOAD_FIELDS, "storage", "media_type", "contents_included"}
+        previews = {"filename_truncated", "mime_type_truncated"}
+        token = code.removeprefix("android.local_document.att_")
+        if (not isinstance(value, dict) or not required <= value.keys() or value.keys() - required - previews
+                or value["attachment_id"] != "att_" + token or value["storage"] != "documents"
+                or not isinstance(value["path"], str) or re.fullmatch(r"uploads/" + token + r"\.[a-z0-9]{1,10}", value["path"]) is None
+                or value["contents_included"] is not False or type(value["size_bytes"]) is not int
+                or not 0 <= value["size_bytes"] <= max_bytes
+                or not isinstance(value["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"])
+                or value["media_type"] not in {"image", "audio", "video", "file"}
+                or any(not isinstance(value[key], str) or len(value[key].encode("utf-8")) > maximum
+                    or any(ord(char) < 32 for char in value[key])
+                    for key, maximum in (("filename", 96), ("mime_type", 64)))
+                or any(type(value[key]) is not bool for key in previews & value.keys())):
+            raise ValueError()
+    except (ValueError, UnicodeError, TypeError, KeyError, RecursionError):
+        raise DeviceReadError("private_upload_binding_invalid") from None
+    return value
+
+
+def _original_uploads(event, *, max_bytes, note_sources=False, wanted=None, for_chat=False):
     source_index = 0
     local = {}
     if note_sources:
@@ -246,33 +278,10 @@ def _original_uploads(event, *, max_bytes, note_sources=False, wanted=None):
                 source_index += 1
                 yield row, source_index
             continue
-        if not isinstance(code, str) or not re.fullmatch(r"android\.local_document\.att_[0-9a-f]{32}", code):
-            continue
-        raw = part.data.get("content")
-        try:
-            if not isinstance(raw, str) or len(raw.encode("utf-8")) > 512:
-                raise ValueError()
-            value = json.loads(raw)
-            required = {*_UPLOAD_FIELDS, "storage", "media_type", "contents_included"}
-            previews = {"filename_truncated", "mime_type_truncated"}
-            token = code.removeprefix("android.local_document.att_")
-            if (not isinstance(value, dict) or not required <= value.keys() or value.keys() - required - previews
-                    or value["attachment_id"] != "att_" + token or value["storage"] != "documents"
-                    or not isinstance(value["path"], str) or re.fullmatch(r"uploads/" + token + r"\.[a-z0-9]{1,10}", value["path"]) is None
-                    or value["contents_included"] is not False or type(value["size_bytes"]) is not int
-                    or not 0 <= value["size_bytes"] <= max_bytes
-                    or not isinstance(value["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["sha256"])
-                    or value["media_type"] not in {"image", "audio", "video", "file"}
-                    or any(not isinstance(value[key], str) or len(value[key].encode("utf-8")) > maximum
-                        or any(ord(char) < 32 for char in value[key])
-                        for key, maximum in (("filename", 96), ("mime_type", 64)))
-                    or any(type(value[key]) is not bool for key in previews & value.keys())):
-                raise ValueError()
-        except (ValueError, UnicodeError, TypeError, KeyError):
-            raise DeviceReadError("private_upload_binding_invalid") from None
-        if value["media_type"] == "image":
+        value = _copied_upload_hint(part.data, max_bytes)
+        if value is not None and (value["media_type"] == "image" or for_chat and value["media_type"] == "file"):
             source_index += 1
-            yield {key: value[key] for key in _UPLOAD_FIELDS}, source_index
+            yield value if for_chat else {key: value[key] for key in _UPLOAD_FIELDS}, source_index
     if local:
         raise DeviceReadError("private_upload_binding_invalid")
 

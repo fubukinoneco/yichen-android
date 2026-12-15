@@ -68,15 +68,15 @@ def consume_user_attachments(port, tokens_json, session_id, identity_snapshot, r
     items = value.get("attachments")
     if not isinstance(items, list) or len(items) != len(tokens):
         raise ValueError("mobile.attachments.native_result_invalid")
-    folder = (Path(root) / "documents" / "uploads").resolve()
+    folder = Path(root).resolve() / "documents" / "uploads"
     references = []
     for token, item in zip(tokens, items):
         if isinstance(item, dict) and item.get("kind") == "android_local_reference":
             reference = AndroidLocalFileReference.from_native(item)
-            if reference.attachment_id != "att_" + token:
-                raise ValueError("mobile.attachments.native_result_invalid")
         else:
             reference = AttachmentReference.model_validate(item)
+        if reference.attachment_id != "att_" + token:
+            raise ValueError("mobile.attachments.native_result_invalid")
         references.append(reference)
     copied = [item for item in references if isinstance(item, AttachmentReference)]
     if sum(item.size_bytes or 0 for item in copied) > 1024 * 1024 * 1024:
@@ -85,9 +85,11 @@ def consume_user_attachments(port, tokens_json, session_id, identity_snapshot, r
         if len(item.locators) != 1 or item.locators[0].kind.value != "local_path" or item.locators[0].temporary:
             raise ValueError("mobile.attachments.native_result_invalid")
         file = Path(item.locators[0].value)
-        if file.is_symlink() or file.resolve().parent != folder or not file.is_file() or item.size_bytes is None or not (
+        if (folder.resolve() != folder or file.is_symlink() or file.resolve().parent != folder
+                or file.name.split(".")[0] != item.attachment_id.removeprefix("att_")
+                or not file.is_file() or item.size_bytes is None or not (
             0 <= item.size_bytes <= 256 * 1024 * 1024
-        ) or file.stat().st_size != item.size_bytes:
+        ) or file.stat().st_size != item.size_bytes):
             raise ValueError("mobile.attachments.native_result_invalid")
         if item.metadata.get("source") == STICKER_SOURCE:
             _validated_sticker(item, root)
@@ -99,7 +101,7 @@ def consume_user_attachments(port, tokens_json, session_id, identity_snapshot, r
 
 
 def local_attachment_input(attachments, root):
-    """Keep ordinary file hints; current sent image bytes resolve at prompt time."""
+    """Keep upload hints; approved current bytes resolve only at prompt time."""
     if not attachments:
         return None, None
     if not isinstance(attachments, list) or not 1 <= len(attachments) <= 8:

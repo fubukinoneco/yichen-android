@@ -28,6 +28,7 @@ impl Host {
         let license = crate::workspace_proof::encode_base64url(&s.device.license().to_bytes().map_err(|_| "identity.device_license_invalid")?);
         Ok(NativeScope { current: current.clone(),
             device_id: s.device.license().device_id().as_str().to_owned(),
+            personal_workspace_id: s.profile.personal_workspace_id().to_owned(),
             device_public_key: hex(s.device.license().device_public_key().as_bytes()),
             device_license_base64: license,
             metadata_dir: self.workspaces.join(s.profile.workspace_database_key()).join("server-member-metadata-v1"),
@@ -36,7 +37,8 @@ impl Host {
     }
     pub(crate) fn server_check(&mut self, scope: &NativeScope) -> Result<()> {
         let current = self.server_capture(&scope.current)?;
-        if current.device_id != scope.device_id || current.device_license_base64 != scope.device_license_base64 {
+        if current.device_id != scope.device_id || current.device_license_base64 != scope.device_license_base64
+            || current.personal_workspace_id != scope.personal_workspace_id {
             return Err("identity.authenticated_scope_mismatch".to_owned());
         }
         Ok(())

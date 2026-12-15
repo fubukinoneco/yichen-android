@@ -2,8 +2,6 @@ package com.yichen.android.workspace
 
 import android.app.AlertDialog
 import android.content.Context
-import android.graphics.Typeface
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -24,7 +22,8 @@ internal class OnlineSessionListView(private val context: Context, private val p
     private val sourceKey: () -> String, private val durableSourceKey: () -> String, private val changed: () -> Unit,
     private val list: (OnlineSessionTarget, String?, (Result<OnlineSessionPage>) -> Unit) -> Unit,
     private val mutate: (OnlineSessionMutation, (Result<OnlineSession>) -> Unit) -> Unit,
-    private val select: (OnlineSession) -> Unit) {
+    private val select: (OnlineSession) -> Unit,
+    private val overview: () -> OnlineSessionPage?) {
     val view = column()
     private data class Scope(val source: String, val durableSource: String, val target: OnlineSessionTarget)
     private var scope: Scope? = null
@@ -35,6 +34,20 @@ internal class OnlineSessionListView(private val context: Context, private val p
     private var error: String? = null
     private val journal = context.getSharedPreferences("online_session_mutation_v1", Context.MODE_PRIVATE)
     private var dialog: AlertDialog? = null
+    private val reads = OnlineSessionReads(sourceKey, overview, list)
+    val overviewError get() = reads.error?.let { failure ->
+        sessionErrorCode(failure) !in setOf("remote.unsupported_operation", "remote.capability_forbidden",
+            "workspace.operation_unsupported", "workspace.incompatible", "conversation.forbidden",
+            "workspace.access_denied", "workspace.permission_denied", "workspace.device_revoked")
+    } == true
+    fun ensureOverview(target: OnlineSessionTarget, revisit: Boolean = false) =
+        reads.ensure(target, revisit, changed)
+    fun loadMoreOverview(target: OnlineSessionTarget) {
+        overview()?.next?.let { cursor -> reads.read(target, cursor) { changed() } }
+    }
+    fun retryOverview(target: OnlineSessionTarget) {
+        if (overviewError) reads.read(target, null) { changed() }
+    }
     var title: String? = null
         private set
 
@@ -44,7 +57,12 @@ internal class OnlineSessionListView(private val context: Context, private val p
         reset()
         scope = Scope(sourceKey(), durableSourceKey(), target)
         title = name
-        refresh()
+        val cached = reads.recent()
+        if (cached == null) refresh() else {
+            directory.applyPage(cached.sessions.filter { it.target == target }, append = false)
+            next = cached.next
+            render()
+        }
     }
     fun reset() {
         version++
@@ -52,7 +70,7 @@ internal class OnlineSessionListView(private val context: Context, private val p
         scope = null; title = null; directory = OnlineSessionDirectory(); next = null; loading = false; error = null
         view.removeAllViews()
     }
-    fun release() { reset() }
+    fun release() { reads.invalidate(); reset() }
     private fun pendingKey(scope: Scope) = workspaceHash("${scope.durableSource}\u0000${scope.target.kind}\u0000${scope.target.id}")
     private fun pending(scope: Scope): OnlineSessionPendingWrite? = journal.getString(pendingKey(scope), null)
         ?.let { OnlineSessionPendingWrite.read(it, scope.target) }
@@ -106,12 +124,12 @@ internal class OnlineSessionListView(private val context: Context, private val p
         val current = scope?.takeIf { active() && !loading } ?: return
         val requested = ++version
         loading = true; error = null; render()
-        list(current.target, cursor) { result ->
-            if (scope != current || !active() || version != requested) return@list
+        reads.read(current.target, cursor) { result ->
+            if (scope != current || !active() || version != requested) return@read
             loading = false
             result.onSuccess { page ->
                 val incoming = page.sessions.filter { it.target == current.target }
-                directory.applyPage(incoming, append = cursor != null)
+                directory.applyPage(incoming, append = false)
                 next = page.next
             }.onFailure { error = sessionNotice(it) }
             render(); changed()
@@ -138,7 +156,10 @@ internal class OnlineSessionListView(private val context: Context, private val p
             if (attempt.resolves(pending(current), outcome)) journal.edit().remove(key).commit()
             if (scope != current || !active()) return@mutate
             // A verified write remains authoritative even if the subsequent directory read fails.
-            result.getOrNull()?.let(directory::applyReceipt)
+            result.getOrNull()?.let {
+                reads.invalidate()
+                directory.applyReceipt(it)
+            }
             if (version != requested) { render(); changed(); return@mutate }
             loading = false
             if (failure != null) {
@@ -153,12 +174,13 @@ internal class OnlineSessionListView(private val context: Context, private val p
         val retry = pending(current)?.mutation
         val rows = directory.rows
         error?.let { view.addView(label(it, 13, Palette.error)) }
-        if (retry != null && !loading) view.addView(action("核对提交结果") { submit(retry) })
+        if (retry != null && !loading) view.addView(action("按原操作号核对并补交") { submit(retry) })
         if (loading && rows.isEmpty()) view.addView(label("正在加载", 14, Palette.muted))
         if (!loading && rows.isEmpty() && error == null) view.addView(label(if (next == null) "暂无会话" else "此页没有该目标的会话", 14, Palette.muted))
+        val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
         rows.forEach { session ->
             view.addView(onlineDirectoryRow(context, profile, R.drawable.ic_ui_message, session.title,
-                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(session.updated)),
+                time.format(Date(session.updated)),
                 if (session.rename || session.close) ({ anchor: View -> showMenu(anchor, session) }) else null) {
                 if (active() && !loading && session in directory.rows) select(session)
             })
@@ -179,49 +201,33 @@ internal class OnlineSessionListView(private val context: Context, private val p
 
 internal fun onlineDirectoryRow(context: Context, profile: UiDisplayProfile, glyph: Int, name: String, detail: String,
     menu: ((View) -> Unit)? = null, choose: () -> Unit): View {
-    fun dp(value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
-    val touch = dp(maxOf(48, profile.touchTarget))
-    val foreground = LinearLayout(context).apply {
-        gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64)
-        isFocusable = true; setOnClickListener { choose() }
-        addView(ChatChrome.icon(context, profile, glyph, "").apply {
-            isClickable = false; isFocusable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(touch, touch))
-        addView(LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(8), dp(8), dp(8))
-            addView(TextView(context).apply {
-                text = name; textSize = profile.font(16); setTextColor(Palette.ink); typeface = Typeface.DEFAULT_BOLD
-                maxLines = 2; ellipsize = TextUtils.TruncateAt.END
-            })
-            if (detail.isNotBlank()) addView(TextView(context).apply {
-                text = detail; textSize = profile.font(13); setTextColor(Palette.muted); maxLines = 2
-            })
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-    }
+    val row = ConversationDirectory(context, profile).item(name, glyph, detail, action = choose)
+    if (menu == null) return row
+    val touch = (profile.touchTarget * context.resources.displayMetrics.density + .5f).toInt()
     return LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
-        addView(LinearLayout(context).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(foreground, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (menu != null) addView(ChatChrome.icon(context, profile, R.drawable.ic_ui_more_vertical, "会话操作").apply {
-                setOnClickListener { menu(it) }
-            }, LinearLayout.LayoutParams(touch, touch))
-        })
-        addView(View(context).apply { setBackgroundColor(Palette.divider) }, LinearLayout.LayoutParams(-1, dp(1)))
+        gravity = Gravity.CENTER_VERTICAL
+        addView(row, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(ChatChrome.icon(context, profile, R.drawable.ic_ui_more_vertical, "会话操作：$name").apply {
+            setOnClickListener { menu(it) }
+        }, LinearLayout.LayoutParams(touch, touch))
     }
 }
 
+private fun sessionErrorCode(failure: Throwable) = when (failure) {
+    is WorkspaceException -> failure.code
+    is com.yichen.android.workspace.server.ServerMemberException -> failure.code
+    else -> ""
+}
+
 private fun sessionNotice(failure: Throwable): String {
-    val code = when (failure) {
-        is WorkspaceException -> failure.code
-        is com.yichen.android.workspace.server.ServerMemberException -> failure.code
-        else -> ""
-    }
+    val code = sessionErrorCode(failure)
     return when {
+        code.endsWith("unsupported_operation") || code.endsWith("operation_unsupported") || code == "workspace.incompatible" ->
+            "对端不支持北辰私聊"
         code.endsWith("session_revision_conflict") -> "会话已更新，请重新加载"
         code.endsWith("mutation_conflict") || code.endsWith("idempotency_conflict") -> "提交与既有记录冲突"
         code.endsWith("session_closed") -> "会话已关闭"
+        code.endsWith("target_offline") -> "目标北辰未接收新消息，仍可查看已有会话"
         code.endsWith("not_found") -> "会话或目标不存在"
         code.endsWith("forbidden") || code.endsWith("denied") -> "无权操作此会话"
         code.endsWith("invalid_request") -> "会话请求无效"

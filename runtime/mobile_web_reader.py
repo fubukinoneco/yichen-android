@@ -24,6 +24,12 @@ MAX_REDIRECTS = 4
 TIMEOUT_SECONDS = 20.0
 _DNS_SLOTS = threading.BoundedSemaphore(2)
 _ENCODINGS = {"utf-8", "utf-8-sig", "ascii", "iso8859-1", "cp1252", "gb18030", "gbk", "big5", "utf-16", "utf-16-le", "utf-16-be"}
+_PUBLIC_CONTENT_GATES = re.compile(
+    r"^(?:sign[- ]in|log[- ]in|login|authentication required|access denied|unauthorized|"
+    r"verify you are human|just a moment|enable javascript|403 forbidden|404 not found|"
+    r"page not found|subscribe to continue)\b|^(?:\u8bf7\u767b\u5f55|\u8acb\u767b\u5165|\u767b\u5f55\u540e\u67e5\u770b)",
+    re.IGNORECASE,
+)
 _MESSAGES = {
     "arguments_invalid": "网页读取参数无效。", "url_invalid": "只支持无账户凭证的公开 HTTP/HTTPS 页面及标准端口。",
     "public_address_required": "目标地址不是可读取的公开互联网地址。", "dns_failed": "无法解析网页地址。",
@@ -284,12 +290,16 @@ class _PageText(HTMLParser):
     hidden = {"head", "script", "style", "noscript", "template", "svg", "math", "iframe", "object", "canvas", "nav", "footer", "header", "aside", "form", "button", "select"}
     void = {"br", "hr", "img", "input", "meta", "link", "source", "wbr", "embed", "area", "base", "col", "param", "track"}
     blocks = {"p", "div", "br", "hr", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "main", "blockquote", "pre"}
-    def __init__(self, limit, budget=None):
+    def __init__(self, limit, budget=None, *, inspect_public=False):
         super().__init__(convert_charrefs=True)
         self.stack, self.parts, self.main, self.title = [], [], [], []
         self.lengths = [0, 0]
         self.limit = limit + 1
         self.budget = budget
+        self.inspect_public = inspect_public
+        self.public_blocked = False
+        self.public_body = [None, None]
+        self.heading = ""
     def _add(self, text):
         if any(tag in self.hidden for tag in self.stack): return
         text = "\n" if not text.strip() and "\n" in text else re.sub(r"\s+", " ", text)
@@ -301,6 +311,24 @@ class _PageText(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if self.budget is not None: self.budget.check()
         if len(self.stack) >= 256: raise WebReadError("response_too_large")
+        if self.inspect_public:
+            if tag == "h1":
+                self.public_blocked |= _access_gate(self.heading)
+                self.heading = ""
+            names = {name: (value or "").strip().lower() for name, value in attrs}
+            css = "".join(names.get("style", "").split())
+            # The general reader retains its normal behavior. A citation is
+            # narrower: ambiguous hidden text or an access interstitial is not
+            # proof of anonymous body reading.
+            if (tag == "meta" and names.get("http-equiv") == "refresh"
+                    or tag == "input" and (names.get("type") == "password"
+                        or {"current-password", "one-time-code"}.intersection(names.get("autocomplete", "").split()))
+                    or "data-sitekey" in names
+                    or (tag not in self.hidden and not any(parent in self.hidden for parent in self.stack)
+                        and ("hidden" in names or names.get("aria-hidden") == "true"
+                             or names.get("role") in {"dialog", "navigation"} or tag == "dialog"
+                             or any(prop in css for prop in ("display:none", "visibility:hidden", "content-visibility:hidden"))))):
+                self.public_blocked = True
         if tag not in self.void: self.stack.append(tag)
         if tag in self.blocks: self._add("\n")
     def handle_startendtag(self, tag, attrs):
@@ -313,6 +341,18 @@ class _PageText(HTMLParser):
     def handle_data(self, data):
         if self.budget is not None: self.budget.check()
         if "title" in self.stack and sum(map(len, self.title)) < 256: self.title.append(data[:256])
+        if self.inspect_public:
+            if "h1" in self.stack and len(self.heading) < 256:
+                self.heading += data[:256 - len(self.heading)]
+            if (not self.public_blocked and not any(tag in self.hidden for tag in self.stack)
+                    and any(tag in {"p", "pre", "blockquote", "li", "dd", "td"} for tag in self.stack)):
+                snippet = _clean(data[:256])[:8].strip()
+                if any(char.isalnum() for char in snippet):
+                    if self.public_body[0] is None and self.lengths[0] < self.limit:
+                        self.public_body[0] = len(_clean("".join(self.parts))), snippet
+                    if (self.public_body[1] is None and self.lengths[1] < self.limit
+                            and ("main" in self.stack or "article" in self.stack)):
+                        self.public_body[1] = len(_clean("".join(self.main))), snippet
         self._add(data)
 
 
@@ -321,7 +361,18 @@ def _clean(text):
     return "\n".join(line for raw in text.splitlines() if (line := re.sub(r"\s+", " ", raw).strip()))
 
 
-def _extract(data, content_type, max_chars, budget=None):
+def _access_gate(text):
+    return _PUBLIC_CONTENT_GATES.search(" ".join(text.split()[:12])) is not None
+
+
+def _public_headers(headers):
+    return (not any(headers.get_all(name, []) for name in
+                    ("location", "refresh", "www-authenticate", "proxy-authenticate", "cf-mitigated"))
+            and all(value.split(";", 1)[0].strip().lower() == "inline"
+                    for value in headers.get_all("content-disposition", [])))
+
+
+def _extract(data, content_type, max_chars, budget=None, *, inspect_public=False):
     charset = re.search(r"charset\s*=\s*[\"']?([A-Za-z0-9_-]{1,32})", content_type, re.I)
     meta = re.search(rb"<meta\b[^>]{0,512}\bcharset\s*=\s*[\"']?([A-Za-z0-9_-]{1,32})", data[:8192], re.I)
     charset = charset.group(1) if charset else meta.group(1).decode("ascii") if meta else "utf-8-sig"
@@ -334,16 +385,24 @@ def _extract(data, content_type, max_chars, budget=None):
     kind = content_type.split(";", 1)[0].strip().lower()
     title = ""
     if kind in {"text/html", "application/xhtml+xml"}:
-        parser = _PageText(max_chars * 2, budget)
+        parser = _PageText(max_chars * 2, budget, inspect_public=inspect_public)
         parser.feed(text); parser.close()
         title = _clean("".join(parser.title))[:256]
-        text = _clean("".join(parser.main if any(part.strip() for part in parser.main) else parser.parts))
-    else: text = _clean(text)
+        primary = any(part.strip() for part in parser.main)
+        text = _clean("".join(parser.main if primary else parser.parts))
+        excerpt_proof = parser.public_body[int(primary)]
+        public = (inspect_public and not parser.public_blocked and excerpt_proof is not None
+                  and excerpt_proof[1] in text[excerpt_proof[0]:max_chars]
+                  and not any(_access_gate(value) for value in (title, parser.heading, text[:256])))
+    else:
+        text = _clean(text)
+        public = (inspect_public and not text.lstrip().startswith("<") and not _access_gate(text[:256])
+                  and any(char.isalnum() for char in text[:max_chars]))
     if not text: raise WebReadError("empty_text")
-    return title, text[:max_chars], len(text) > max_chars
+    return title, text[:max_chars], len(text) > max_chars, public
 
 
-def read_webpage(url, *, max_chars=12000, cancelled=lambda: False, _opener=None):
+def read_webpage(url, *, max_chars=12000, cancelled=lambda: False, inspect_public=False, _opener=None):
     """Return actual public text or a bounded honest failure; injected opener is test-only."""
     budget = None
     status = None
@@ -375,13 +434,16 @@ def read_webpage(url, *, max_chars=12000, cancelled=lambda: False, _opener=None)
                 if content_type.split(";", 1)[0].strip().lower() not in {"text/html", "application/xhtml+xml", "text/plain"}:
                     raise WebReadError("content_type_unsupported")
                 data = _body(response, budget)
-                title, text, truncated = _extract(data, content_type, max_chars, budget)
+                title, text, truncated, public = _extract(data, content_type, max_chars, budget,
+                    inspect_public=(inspect_public is True and not redirects and target[1] == "https"
+                                    and _public_headers(response.headers)))
                 budget.check()
                 return {"success": True, "url": url, "final_url": target[0], "title": title, "text": text,
                     "truncated": truncated, "characters": len(text), "http_status": status, "redirects": redirects,
                     "content_type": content_type[:128], "wire_bytes": budget.wire_bytes, "decoded_bytes": len(data),
                     "byte_measurement_scope": "HTTP response plaintext bytes consumed, not TCP/TLS or process RSS",
-                    "contents_untrusted": True, "script_execution": False, "cookies_used": False}
+                    "contents_untrusted": True, "script_execution": False, "cookies_used": False,
+                    **({"_native_citation_body": True} if public else {})}
             finally:
                 if response is not None: response.close()
                 if connection is not None: connection.close()

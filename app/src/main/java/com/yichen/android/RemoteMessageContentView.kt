@@ -3,6 +3,8 @@ package com.yichen.android
 import android.content.Context
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.Toast
+import com.yichen.android.workspace.WorkspaceException
 import java.io.File
 import org.json.JSONObject
 
@@ -10,12 +12,41 @@ internal typealias RemoteMessageMediaLoader = (String, String, (Result<File>) ->
 internal typealias RemoteMessageMediaAvailability = (String, String, (Result<Boolean>) -> Unit) -> Unit
 internal typealias RemoteMessageSaver = (String, String, String, String, Long, () -> String?, (Result<Unit>) -> Unit) -> Unit
 
+internal fun remoteMediaSaveNotice(result: Result<Unit>): Int {
+    val failure = result.exceptionOrNull() ?: return R.string.ui_response_attachment_saved
+    return when ((failure as? WorkspaceException)?.code) {
+        "mobile.remote_file.cancelled" -> R.string.ui_chat_media_save_cancelled
+        "mobile.remote_file.busy" -> R.string.ui_response_attachment_busy
+        "mobile.remote_file.partial" -> R.string.ui_response_attachment_partial
+        else -> R.string.ui_chat_media_save_failed
+    }
+}
+
 /** Both remote protocols retain their original message+part authority and transfer lane. */
 internal class RemoteMessageContentView(context: Context, profile: UiDisplayProfile,
     messageId: String, content: JSONObject, textView: (String) -> View,
     currentScope: () -> String?, presentationVisible: () -> Boolean,
     loadMedia: RemoteMessageMediaLoader?, saveMedia: RemoteMessageSaver? = null,
-    fileAttachments: List<JSONObject>? = null, mediaAvailable: RemoteMessageMediaAvailability? = null) : LinearLayout(context) {
+    fileAttachments: List<JSONObject>? = null, mediaAvailable: RemoteMessageMediaAvailability? = null,
+    completeText: String? = null, allowSafeStatic: Boolean = false,
+    appearance: ChatAppearanceValues? = null) : LinearLayout(context) {
+    companion object {
+        /** Remote content never receives local delivery, link or program callbacks. */
+        fun shared(context: Context, profile: UiDisplayProfile, appearance: ChatAppearanceValues,
+                   source: String, allowSafeStatic: Boolean): View {
+            val ink = appearance.textColor()
+            val size = appearance.textSize(profile.font(16))
+            return if (!allowSafeStatic && source.contains("```yc1")) android.widget.TextView(context).apply {
+                text = source
+                setTextColor(ink)
+                textSize = size
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, appearance.fontWeight, false)
+                setTextIsSelectable(true)
+            } else LocalReplyBody(context).apply {
+                renderShared(source, ink, size, appearance.fontWeight)
+            }
+        }
+    }
     private val media = mutableListOf<ChatMediaContentView>()
     init {
         orientation = VERTICAL; tag = "remote:content:$messageId"
@@ -23,7 +54,8 @@ internal class RemoteMessageContentView(context: Context, profile: UiDisplayProf
         fun flush() {
             if (items.isEmpty()) return
             val batch = items.toList(); items.clear()
-            addView(ChatMediaContentView(context, profile, batch, currentScope, presentationVisible).also(media::add),
+            addView(ChatMediaContentView(context, profile, batch, currentScope, presentationVisible,
+                preflightRemotePreview = true).also(media::add),
                 LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         fun item(partId: String, name: String, mime: String, size: Long, compact: Boolean, automatic: Boolean): ChatMediaItem {
@@ -35,10 +67,10 @@ internal class RemoteMessageContentView(context: Context, profile: UiDisplayProf
                 save = saveMedia?.let { saver -> {
                     val source = currentScope()
                     saver(messageId, partId, name, mime, size, currentScope) { result ->
-                    if (source != null && currentScope() == source) android.widget.Toast.makeText(context,
-                        if (result.isSuccess) "已保存" else if (result.exceptionOrNull()?.message?.contains("cancelled") == true) "已取消"
-                        else "保存未完成，请检查所选位置与来源连接", android.widget.Toast.LENGTH_LONG).show()
-                } } },
+                        if (source != null && currentScope() == source)
+                            Toast.makeText(context, remoteMediaSaveNotice(result), Toast.LENGTH_LONG).show()
+                    }
+                } },
                 availability = mediaAvailable?.let { available -> { complete ->
                     available(messageId, partId) { result -> complete(result.map { ChatMediaAvailability(it) }) }
                 } },
@@ -51,6 +83,8 @@ internal class RemoteMessageContentView(context: Context, profile: UiDisplayProf
                     }) }
                 } })
         }
+        fun body(value: String) = if (appearance == null) textView(value)
+            else shared(context, profile, appearance, value, allowSafeStatic)
         if (fileAttachments != null) {
             for (file in fileAttachments) {
                 val ref = file.getJSONObject("file_ref")
@@ -66,8 +100,10 @@ internal class RemoteMessageContentView(context: Context, profile: UiDisplayProf
         } else {
             val parts = runCatching { OrderedConversationParts.from(content) }.getOrNull()
             if (parts == null) addView(textView(context.getString(R.string.ui_meme_remote_content_unavailable)))
-            else for (part in parts) when (part) {
-                is OrderedConversationPart.Text -> { flush(); addView(textView(part.text).apply { tag = "remote:text:${part.partId}" }) }
+            else if (completeText != null && parts.all { it is OrderedConversationPart.Text }) {
+                if (completeText.isNotEmpty()) addView(body(completeText))
+            } else for (part in OrderedConversationParts.mergeAdjacentText(parts)) when (part) {
+                is OrderedConversationPart.Text -> { flush(); addView(body(part.text).apply { tag = "remote:text:${part.partId}" }) }
                 is OrderedConversationPart.Image -> items.add(item(part.partId, part.displayName, part.mimeType,
                     part.byteLength, part.automatic, true))
             }

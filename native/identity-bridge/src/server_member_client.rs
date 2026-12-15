@@ -6,6 +6,58 @@ use yichen_contracts::*;
 use yichen_interconnect::client::{capability_request, capability_result, unix_time_ms, ClientError};
 const INVALID: &str = "server.client_request_invalid";
 const RESPONSE: &str = "server.client_response_invalid";
+const RESPONSE_PART_FIELDS: [&str; 5] = [
+    "response_id", "response_ordinal", "response_segment_count",
+    "response_delivery_status", "response_error_code",
+];
+
+fn framework_response_part(value: &Value) -> Option<Value> {
+    let part = value.as_object()?;
+    let ordinal = part.get("response_ordinal")?.as_u64()?;
+    let count = part.get("response_segment_count")?.as_u64()?;
+    if part.get("response_id")?.as_str()?.is_empty() || ordinal >= count
+        || count > 9_007_199_254_740_991 // The Desktop receiver uses safe JSON integers.
+        || part.get("response_delivery_status").is_some_and(|status| {
+            !matches!(status.as_str(), Some("delivered" | "failed" | "publication_uncertain"))
+        })
+        || part.get("response_error_code").is_some_and(|code| !code.is_null() && !code.is_string())
+    {
+        return None;
+    }
+    Some(Value::Object(RESPONSE_PART_FIELDS.into_iter()
+        .filter_map(|key| part.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect()))
+}
+
+fn guest_framework_response_part(value: &Value) -> Option<Value> {
+    let part = value.as_object()?;
+    let id = part.get("response_id")?.as_str()?;
+    let ordinal = part.get("response_ordinal")?.as_u64()?;
+    let count = part.get("response_segment_count")?.as_u64()?;
+    if hex_id(id, 32).is_err() || !(2..=40).contains(&count) || ordinal >= count
+        || part.get("response_delivery_status")?.as_str()? != "delivered"
+    {
+        return None;
+    }
+    Some(json!({
+        "response_id": id,
+        "response_ordinal": ordinal,
+        "response_segment_count": count,
+        "response_delivery_status": "delivered"
+    }))
+}
+
+fn history_with_response_parts(
+    page: impl serde::Serialize,
+    messages: impl IntoIterator<Item = (String, Value)>,
+) -> Value {
+    let mut data = json!({"message_page":page});
+    let parts: serde_json::Map<String, Value> = messages.into_iter().collect();
+    if !parts.is_empty() {
+        data["message_parts"] = Value::Object(parts);
+    }
+    data
+}
 
 fn visible_business_account_id(value: &Value) -> Option<&str> {
     let raw = value.as_str()?;
@@ -405,7 +457,17 @@ impl PreparedCall {
                     previous=row.message.thread_sequence;
                 }
                 if page.next_before_thread_sequence.is_some() && page.next_before_thread_sequence!=page.messages.first().map(|row|row.message.thread_sequence) {return Err(RESPONSE.into());}
-                json!({"message_page":page})
+                let parts = page.messages.iter().filter_map(|row| {
+                    let id = &row.message.message_id;
+                    let value = data.get("message_parts")?.as_object()?.get(id)?;
+                    let part = match row.message.author_role_id.as_str() {
+                        "framework" => framework_response_part(value),
+                        "guest_framework" => guest_framework_response_part(value),
+                        _ => None,
+                    }?;
+                    Some((id.clone(), part))
+                });
+                history_with_response_parts(&page, parts)
             }
             ConversationCall::ContentPrepare(v)=>{
                 let value:ServerConversationContentPrepareResultV1=serde_json::from_value(data.get("result").cloned().ok_or(RESPONSE)?).map_err(|_|RESPONSE)?;
@@ -485,9 +547,24 @@ impl PreparedCall {
             }
             ConversationCall::Threads(_) => json!({"thread_page":page!(ServerConversationThreadPage, "thread_page")}),
             ConversationCall::Messages(v) => {
-                let page = page!(ServerConversationMessagePage, "message_page");
+                let mut raw = data.get("message_page").cloned().ok_or(RESPONSE)?;
+                let mut parts = Vec::new();
+                // Legacy hosts inline only Host framework observations. Guest
+                // parts come from the content page sidecar, never an inline row.
+                for row in raw.get_mut("messages").and_then(Value::as_array_mut).ok_or(RESPONSE)? {
+                    let fields = row.as_object_mut().ok_or(RESPONSE)?;
+                    if fields.get("author_role_id").and_then(Value::as_str) != Some("framework") { continue; }
+                    let observed = Value::Object(RESPONSE_PART_FIELDS.into_iter()
+                        .filter_map(|key| fields.remove(key).map(|value| (key.to_owned(), value)))
+                        .collect());
+                    if let Some(part) = framework_response_part(&observed) {
+                        parts.push((fields.get("message_id").and_then(Value::as_str).ok_or(RESPONSE)?.to_owned(), part));
+                    }
+                }
+                let page: ServerConversationMessagePage = serde_json::from_value(raw).map_err(|_| RESPONSE)?;
+                page.validate().map_err(|_| RESPONSE)?;
                 if page.thread_id != v.thread_id || page.messages.iter().any(|m| v.before_thread_sequence.is_some_and(|before| m.thread_sequence >= before)) { return Err(RESPONSE.into()); }
-                json!({"message_page":page})
+                history_with_response_parts(page, parts)
             }
             ConversationCall::Members(v) => {
                 let page = page!(ServerConversationThreadMembersPage, "member_page");
@@ -666,6 +743,111 @@ mod tests {
         let mut wrong=page;wrong["thread_id"]=json!("9".repeat(32));
         assert!(history.decode_at(response(&history,json!({"content_message_page":wrong})),2).is_err());
     }
+    #[test]
+    fn conversation_history_binds_optional_response_parts_to_exact_framework_rows() {
+        let id = "a".repeat(32);
+        let member_id = "b".repeat(32);
+        let thread = "7".repeat(32);
+        let message = json!({"message_id":id,"thread_id":thread,"author_member_id":"6".repeat(32),
+            "author_display_name":"Framework","author_role_id":"framework","author_role_label":"Framework","author_role_kind":"member",
+            "reply_to_message_id":null,"body_text":"part","thread_sequence":1,"workspace_event_sequence":1,"created_at_unix_ms":2});
+        let mut member = message.clone();
+        member["message_id"] = json!(member_id);
+        member["author_role_id"] = json!("member");
+        member["thread_sequence"] = json!(2);
+        member["workspace_event_sequence"] = json!(2);
+        member["reply_to_message_id"] = json!(id);
+        let content = json!({"version":1,"parts":[{"kind":"text","part_id":"text","text":"part"}]});
+        let page = json!({"version":1,"thread_id":thread,"messages":[{"message":message,"content":content},
+            {"message":member,"content":content}],"next_before_thread_sequence":null});
+        let meta = json!({"response_id":"private-opaque-id","response_ordinal":1,"response_segment_count":2,
+            "response_delivery_status":"publication_uncertain","response_error_code":null});
+        let mut attempted = meta.clone();
+        attempted["body_text"] = json!("never project this");
+        let call = Messages {thread_id:thread.clone(),before_thread_sequence:None,limit:2};
+        let history = ConversationCall::ContentMessages(call.clone()).prepare(&session(),2).unwrap();
+        let decoded = history.decode_at(response(&history,json!({"content_message_page":page,
+            "message_parts":{(id.clone()):attempted,(member_id.clone()):meta,("c".repeat(32)):meta}})),2).unwrap();
+        assert_eq!(decoded["data"]["message_page"], page);
+        assert_eq!(decoded["data"]["message_parts"], json!({(id.clone()):meta}));
+        assert_eq!(decoded["data"]["message_page"]["messages"][1]["message"]["reply_to_message_id"],id);
+        for bad in [json!({"response_id":"split","response_ordinal":2,"response_segment_count":2}),
+            json!({"response_id":"split","response_ordinal":0,"response_segment_count":2,"response_delivery_status":"pending"})] {
+            let decoded = history.decode_at(response(&history,json!({"content_message_page":page,"message_parts":{(id.clone()):bad}})),2).unwrap();
+            assert!(decoded["data"].get("message_parts").is_none());
+            assert_eq!(decoded["data"]["message_page"],page);
+        }
+        let old = history.decode_at(response(&history,json!({"content_message_page":page})),2).unwrap();
+        assert!(old["data"].get("message_parts").is_none());
+        let mut inline = message.clone();
+        inline.as_object_mut().unwrap().extend(meta.as_object().unwrap().clone());
+        let legacy = ConversationCall::Messages(call).prepare(&session(),2).unwrap();
+        let legacy_page = json!({"thread_id":thread,"messages":[inline,member],"next_before_thread_sequence":null});
+        let decoded = legacy.decode_at(response(&legacy,json!({"message_page":legacy_page})),2).unwrap();
+        assert_eq!(decoded["data"]["message_page"]["messages"][0],message);
+        assert_eq!(decoded["data"]["message_parts"], json!({(id):meta}));
+        let mut invalid = legacy_page;
+        invalid["messages"][0]["other_private_field"] = json!("not a known observation");
+        assert!(legacy.decode_at(response(&legacy,json!({"message_page":invalid})),2).is_err());
+    }
+
+    #[test]
+    fn conversation_history_projects_strict_guest_parts_only_from_admitted_content_rows() {
+        let thread = "7".repeat(32);
+        let guest_id = "a".repeat(32);
+        let member_id = "b".repeat(32);
+        let group = "d".repeat(32);
+        let guest = json!({"message_id":guest_id,"thread_id":thread,"author_member_id":"5".repeat(32),
+            "author_display_name":"Guest Beichen","author_role_id":"guest_framework","author_role_label":"Guest Beichen",
+            "author_role_kind":"custom","reply_to_message_id":null,"body_text":"Opening line\n","thread_sequence":9,
+            "workspace_event_sequence":12,"created_at_unix_ms":2});
+        let mut member = guest.clone();
+        member["message_id"] = json!(member_id);
+        member["author_role_id"] = json!("member");
+        member["thread_sequence"] = json!(10);
+        member["workspace_event_sequence"] = json!(13);
+        let content = json!({"version":1,"parts":[{"kind":"text","part_id":"text","text":"Opening line\n"}]});
+        let page = json!({"version":1,"thread_id":thread,"messages":[{"message":guest,"content":content},
+            {"message":member,"content":content}],"next_before_thread_sequence":9});
+        let part = json!({"response_id":group,"response_ordinal":1,"response_segment_count":3,"response_delivery_status":"delivered"});
+        let call = Messages { thread_id: thread.clone(), before_thread_sequence: Some(11), limit: 2 };
+        let history = ConversationCall::ContentMessages(call.clone()).prepare(&session(),2).unwrap();
+        let read = |parts: Value| history.decode_at(response(&history,
+            json!({"content_message_page":page,"message_parts":parts})),2).unwrap();
+        let mut extra = part.clone();
+        extra["body_text"] = json!("must not replace the body");
+        extra["response_error_code"] = json!("host-only");
+        let observed = read(json!({(guest_id.clone()):extra,(member_id):part,("c".repeat(32)):part}));
+        assert_eq!(observed["data"]["message_page"], page);
+        assert_eq!(observed["data"]["message_parts"], json!({(guest_id.clone()):part}));
+        for (field, value) in [
+            ("response_id", json!("resp_private")),
+            ("response_id", json!(group.to_ascii_uppercase())),
+            ("response_ordinal", json!(3)),
+            ("response_ordinal", json!("1")),
+            ("response_segment_count", json!(1)),
+            ("response_segment_count", json!(41)),
+            ("response_delivery_status", json!("publication_uncertain")),
+            ("response_delivery_status", Value::Null),
+        ] {
+            let mut bad = part.clone();
+            bad[field] = value;
+            let decoded = read(json!({(guest_id.clone()):bad}));
+            assert!(decoded["data"].get("message_parts").is_none());
+            assert_eq!(decoded["data"]["message_page"], page);
+        }
+        let mut wrong_cursor = page.clone();
+        wrong_cursor["next_before_thread_sequence"] = json!(10);
+        assert!(history.decode_at(response(&history,json!({"content_message_page":wrong_cursor})),2).is_err());
+
+        let legacy = ConversationCall::Messages(call).prepare(&session(),2).unwrap();
+        let plain_page = json!({"thread_id":thread,"messages":[guest,member],"next_before_thread_sequence":9});
+        let decoded = legacy.decode_at(response(&legacy,json!({"message_page":plain_page,
+            "message_parts":{(guest_id):part}})),2).unwrap();
+        assert_eq!(decoded["data"]["message_page"], plain_page);
+        assert!(decoded["data"].get("message_parts").is_none());
+    }
+
     #[test]
     fn conversation_media_human_content_send_and_receipt_bind_original_full_invocation() {
         let content:ConversationContentV1=serde_json::from_value(json!({"version":1,"parts":[{"kind":"attachment","part_id":"image","attachment":{

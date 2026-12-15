@@ -56,7 +56,7 @@ internal data class QuickConversationState(val key: String, val title: String, v
     val canCancel: Boolean = false, val canEdit: Boolean = true,
     val attachments: List<MobileUserAttachmentPort.Prepared> = emptyList(),
     val canAttach: Boolean = false, val canUseStickers: Boolean = false,
-    val hasActiveTask: Boolean = canCancel)
+    val hasActiveTask: Boolean = canCancel, val liveId: String? = null, val liveText: String? = null)
 
 internal interface QuickConversationHost {
     fun attach(visible: () -> Boolean, listener: (QuickConversationState) -> Unit)
@@ -65,7 +65,7 @@ internal interface QuickConversationHost {
     fun mediaDisplayProfile() = UiDisplayProfile.resolve(100)
     fun mediaScope(key: String): String? = null
     fun mediaItem(key: String, message: ChatMessage, visible: () -> Boolean): ChatMediaItem? = null
-    fun send(value: String, key: String, accepted: () -> Unit)
+    fun send(value: String, key: String, restore: () -> Unit, accepted: () -> Unit)
     fun reply(decision: String, key: String)
     fun microphone()
     fun cancel()
@@ -86,8 +86,11 @@ class QuickConversationService : Service() {
     private lateinit var root: LinearLayout
     private lateinit var status: TextView
     private lateinit var input: EditText
+    private lateinit var replyComposer: ReplyComposer
     private lateinit var scroll: ScrollView
     private lateinit var messages: LinearLayout
+    private lateinit var liveRow: LinearLayout
+    private var renderedFrame: Pair<String, String>? = null
     private lateinit var microphone: ImageButton
     private lateinit var attachment: ImageButton
     private lateinit var sticker: ImageButton
@@ -117,6 +120,7 @@ class QuickConversationService : Service() {
     private var renderedKey = ""
     private var renderedMessages: List<ChatMessage>? = null
     private val renderedMedia = mutableListOf<ChatMediaContentView>()
+    private val renderedBodies = mutableListOf<LocalReplyBody>()
     private var mediaDisplayBounds = Rect()
     private var mediaDisplayProfile = UiDisplayProfile.resolve(100)
     private val recordingTick = object : Runnable {
@@ -219,7 +223,10 @@ class QuickConversationService : Service() {
         header.addView(more, LinearLayout.LayoutParams(dp(24), dp(24)))
         root.addView(header)
         messages = column()
-        scroll = ScrollView(ui).apply { tag = "quick:messages"; addView(messages); isFillViewport = true }
+        liveRow = column().apply { tag = "quick:live" }
+        renderedFrame = null
+        val timeline = column().apply { addView(messages); addView(liveRow) }
+        scroll = ScrollView(ui).apply { tag = "quick:messages"; addView(timeline); isFillViewport = true }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         confirmations = LinearLayout(ui).apply {
             visibility = View.GONE
@@ -251,7 +258,7 @@ class QuickConversationService : Service() {
             addView(attachmentItems)
         }
         root.addView(attachmentStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(32)))
-        input = EditText(ui).apply {
+        input = ReplyComposerEditText(ui).apply {
             tag = "quick:input"
             setHint(R.string.message_hint); textSize = appearance.fontSize.toFloat(); letterSpacing = 0f
             setTextColor(ink); setHintTextColor(muted)
@@ -277,6 +284,15 @@ class QuickConversationService : Service() {
                 false
             }
         }
+        replyComposer = ReplyComposer(input, UiDisplayProfile.resolve(100), ConversationStore.MAX_DRAFT_CHARS) {
+            messageMediaVisible() && latestState?.canEdit == true && latestState?.key == renderedKey
+        }
+        val format = replyComposer.formatButton.apply {
+            tag = "quick:format"
+            minimumWidth = dp(24); minimumHeight = dp(24)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            imageTintList = android.content.res.ColorStateList.valueOf(ink)
+        }
         val controls = LinearLayout(ui).apply {
             tag = "quick:composer"; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, dp(2))
         }
@@ -288,6 +304,7 @@ class QuickConversationService : Service() {
             tag = "quick:input-shell"; gravity = Gravity.CENTER_VERTICAL; background = inputBackground()
         }
         inputShell.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        inputShell.addView(format, LinearLayout.LayoutParams(dp(24), dp(24)))
         sticker = icon(R.drawable.ic_ui_smile, R.string.ui_sticker_panel) { showStickerPanel() }.apply { tag = "quick:sticker" }
         inputShell.addView(sticker, LinearLayout.LayoutParams(dp(24), dp(24)))
         controls.addView(inputShell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -302,10 +319,12 @@ class QuickConversationService : Service() {
             val action = primaryAction(state)
             if (!action.enabled) return@icon
             if (action.action == ComposerPrimaryAction.CANCEL) { host.cancel(); return@icon }
-            val value = input.text.toString().trim()
+            val value = input.text.toString()
             val key = renderedKey
-            if (value.isNotEmpty() || state.attachments.isNotEmpty()) host.send(value, key) {
-                if (key == renderedKey && value == input.text.toString().trim()) input.text.clear()
+            if (value.isNotBlank() || state.attachments.isNotEmpty()) host.send(value, key, restore = {
+                if (key == renderedKey && input.text.isEmpty()) input.text.append(value)
+            }) {
+                if (key == renderedKey && value == input.text.toString()) input.text.clear()
             }
         }
         send.tag = "quick:send-or-stop"
@@ -320,9 +339,12 @@ class QuickConversationService : Service() {
         mediaDisplayProfile = normalProfile
         latestState = state
         main.removeCallbacks(recordingTick)
+        replyComposer.bindScope(state.key.takeIf { it.isNotBlank() })
         if (renderedKey != state.key) {
             closeStickerPanel()
             renderedKey = state.key
+            liveRow.removeAllViews()
+            renderedFrame = null
             input.setText(windowSession.draftFor(state.key))
             input.setSelection(input.length())
             renderedMessages = null
@@ -336,6 +358,7 @@ class QuickConversationService : Service() {
             val scrollY = scroll.scrollY
             renderedMessages = state.messages
             releaseMessageMedia()
+            renderedBodies.clear()
             messages.removeAllViews()
             val mediaVisible = { renderedMessages === state.messages && messageMediaVisible() }
             state.messages.forEach { message ->
@@ -353,15 +376,15 @@ class QuickConversationService : Service() {
                 val item = host.mediaItem(state.key, message, mediaVisible)
                 if (item == null) {
                     val body = if (message.localChatMediaDescriptor()?.isImage == true)
-                        getString(R.string.ui_meme_preview_unavailable) else message.text.take(12000)
-                    messages.addView(TextView(root.context).apply {
-                        text = body; textSize = appearance.fontSize.toFloat(); letterSpacing = 0f
-                        setTextColor(if (message.isError) errorInk else ink)
-                        setPadding(dp(6), dp(4), dp(6), dp(4))
+                        getString(R.string.ui_meme_preview_unavailable) else message.text
+                    val reply = LocalReplyBody(root.context, attachDetailWindow = true).apply {
+                        setPadding(dp(6), 0, dp(6), dp(4))
                         setBackgroundColor(if (message.role == MessageRole.USER)
                             Color.argb(24, Color.red(accent), Color.green(accent), Color.blue(accent)) else Color.TRANSPARENT)
-                        setTextIsSelectable(true)
-                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                        renderShared(body, if (message.isError) errorInk else ink, appearance.fontSize.toFloat(), 400)
+                    }
+                    renderedBodies.add(reply)
+                    messages.addView(reply, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
                 } else {
                     val media = ChatMediaContentView(root.context, UiDisplayProfile.resolve(100), listOf(item),
                         currentScope = { if (attached) host.mediaScope(state.key) else null },
@@ -376,10 +399,23 @@ class QuickConversationService : Service() {
             }
             scroll.post { if (bottom) scroll.fullScroll(View.FOCUS_DOWN) else scroll.scrollTo(0, scrollY) }
         }
+        val frame = if (state.liveId != null && state.liveText != null) state.liveId to state.liveText else null
+        if (frame != renderedFrame) {
+            val bottom = !scroll.canScrollVertically(1)
+            if (frame?.first != renderedFrame?.first) liveRow.removeAllViews()
+            renderedFrame = frame
+            if (frame != null) {
+                val body = liveRow.getChildAt(0) as? LocalReplyBody
+                    ?: LocalReplyBody(root.context, attachDetailWindow = true).also { liveRow.addView(it) }
+                body.render(frame.second, false, ink, appearance.fontSize.toFloat(), 400)
+                if (bottom) scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
         if (mediaProfileChanged) renderedMedia.forEach { it.remeasureImages() }
         syncMessageMedia()
         // A local draft must not wait for the lazily started model runtime.
         input.isEnabled = state.canEdit
+        replyComposer.syncAvailability()
         if (!state.canEdit && input.hasFocus()) unfocus()
         attachment.isEnabled = state.canAttach
         sticker.isEnabled = state.canUseStickers
@@ -403,7 +439,16 @@ class QuickConversationService : Service() {
     private fun messageMediaVisible() = attached && pickerWindow == null && layout.alpha > 0f && root.alpha > 0f &&
         root.isAttachedToWindow && root.windowVisibility == View.VISIBLE && root.isShown
 
-    private fun syncMessageMedia() = renderedMedia.forEach { it.syncVisibility() }
+    private fun syncMessageMedia() {
+        renderedMedia.forEach { it.syncVisibility() }
+        if (!messageMediaVisible()) dismissReplyPresentation()
+        if (::replyComposer.isInitialized) replyComposer.syncAvailability()
+    }
+
+    private fun dismissReplyPresentation() {
+        if (::replyComposer.isInitialized) replyComposer.dismissTransientUi()
+        renderedBodies.forEach { it.dismissTransientUi() }
+    }
     private fun releaseMessageMedia() {
         renderedMedia.forEach { it.release() }
         renderedMedia.clear()
@@ -580,6 +625,7 @@ class QuickConversationService : Service() {
         input.setTextColor(ink); input.setHintTextColor(muted); inputShell.background = inputBackground()
         attachment.background = secondaryButtonBackground(); microphone.background = secondaryButtonBackground()
         attachment.imageTintList = android.content.res.ColorStateList.valueOf(ink)
+        replyComposer.formatButton.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         sticker.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         root.findViewWithTag<ImageButton>("quick:more").imageTintList = android.content.res.ColorStateList.valueOf(ink)
         for (index in 0 until confirmations.childCount)
@@ -624,6 +670,7 @@ class QuickConversationService : Service() {
 
     private fun unfocus() {
         keyboardPending = false
+        dismissReplyPresentation()
         input.clearFocus()
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
         layout.flags = layout.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -695,6 +742,9 @@ class QuickConversationService : Service() {
     private fun detachWindow() {
         if (::input.isInitialized && (attached || hostAttached)) windowSession.rememberDraft(renderedKey, input.text.toString())
         menu?.dismiss(); menu = null
+        dismissReplyPresentation()
+        if (::replyComposer.isInitialized) replyComposer.close()
+        renderedBodies.clear()
         closeStickerPanel()
         keyboardPending = false
         pickerWindow = null

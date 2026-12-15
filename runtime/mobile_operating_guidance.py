@@ -1,6 +1,7 @@
 """Release-owned Android manuals with frozen, addressable reading sections."""
 from core.beichen_hub.contracts import AbilityProtocol, ProtocolDisclosure, ProtocolNode, ProtocolNodeType
 from mobile_component_guidance import COMPONENT_GUIDE
+from mobile_conversation_expression import DATA_GUIDE, GUIDE, PURPOSE, WIDGET_GUIDE
 from mobile_expression_guidance import PET_GUIDE, SPEECH_GUIDE
 
 
@@ -443,7 +444,14 @@ def _skill_sections(sections):
     return tuple(updated)
 
 
-YICHEN_SECTIONS = _skill_sections(YICHEN_SECTIONS_1_0_7)
+YICHEN_SECTIONS_1_0_8 = _skill_sections(YICHEN_SECTIONS_1_0_7)
+YICHEN_SECTIONS = tuple({**section, "title": "正文表达、语音、桌宠与素材",
+    "body": section["body"] + "\n\n对话的富文本、图表和数据控件见正文表达子目录。"}
+    if section["purpose"] == "expression" else section for section in YICHEN_SECTIONS_1_0_8) + (
+    _section(PURPOSE, "对话正文表达", GUIDE, parent="expression"),
+    _section(PURPOSE + ".data", "图表、表格、关系和图解", DATA_GUIDE, parent=PURPOSE),
+    _section(PURPOSE + ".widgets", "声明式数据控件", WIDGET_GUIDE, parent=PURPOSE),
+)
 BEICHEN_SECTIONS = _skill_sections(BEICHEN_SECTIONS_1_0_8)
 
 
@@ -486,7 +494,7 @@ def _protocol(identifier, name, description, sections, tags, version="1.0.0", *,
 def operating_guidance_protocols():
     return (
         _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
-                  YICHEN_SECTIONS, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.8", skill=True),
+                  YICHEN_SECTIONS, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.9", skill=True),
         _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
                   BEICHEN_SECTIONS, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.9", skill=True),
     )
@@ -494,6 +502,8 @@ def operating_guidance_protocols():
 
 def historical_operating_guidance_protocols():
     return (_protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
+        YICHEN_SECTIONS_1_0_8, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.8", skill=True),
+        _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
         YICHEN_SECTIONS_1_0_7, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.7"),
         _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
         BEICHEN_SECTIONS_1_0_8, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.8"),

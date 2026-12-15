@@ -22,11 +22,13 @@ internal data class WorkspacePreparedMedia private constructor(val json: String)
     fun value() = JSONObject(json)
     val attachment get() = value().getJSONObject("attachment")
     val mediaId get() = attachment.getJSONObject("media_ref").getString("media_id")
+    val isSticker get() = attachment.getJSONObject("metadata").has("sticker")
     companion object {
         fun from(value: JSONObject): WorkspacePreparedMedia {
             require(value.keys().asSequence().toSet() == setOf("version", "attachment"))
             require(WorkspaceProtocol.integer(value, "version") == 1L)
-            require(value.getJSONObject("attachment").getJSONObject("metadata").keys().asSequence().toSet() == setOf("sticker"))
+            val metadata = value.getJSONObject("attachment").getJSONObject("metadata")
+            require(metadata.length() == 0 || metadata.keys().asSequence().toSet() == setOf("sticker"))
             val content = JSONObject().put("version", 1).put("parts", JSONArray().put(JSONObject()
                 .put("kind", "attachment").put("part_id", "image").put("attachment", value.getJSONObject("attachment"))))
             WorkspaceContentProtocol.content(content, true)
@@ -35,14 +37,48 @@ internal data class WorkspacePreparedMedia private constructor(val json: String)
     }
 }
 
+internal data class WorkspacePositionedMedia(val offset: Int, val media: WorkspacePreparedMedia)
+
 internal object WorkspaceHumanContent {
-    fun build(text: String, media: List<WorkspacePreparedMedia>): WorkspaceContent {
+    fun build(text: String, media: List<WorkspacePreparedMedia>): WorkspaceContent =
+        buildOrdered(text, media.map { WorkspacePositionedMedia(text.length, it) })
+
+    fun buildOrdered(text: String, positioned: List<WorkspacePositionedMedia>): WorkspaceContent {
+        val ordered = positioned.sortedBy { it.offset }
+        val media = ordered.map { it.media }
         require(media.size in 1..4 && media.map { it.mediaId }.distinct().size == media.size)
         val parts = JSONArray()
-        if (text.isNotEmpty()) parts.put(JSONObject().put("kind", "text").put("part_id", "text").put("text", text))
-        media.forEach { parts.put(JSONObject().put("kind", "attachment").put("part_id", "image-${it.mediaId}")
-            .put("attachment", it.attachment)) }
+        var cursor = 0
+        var textParts = 0
+        fun appendText(end: Int) {
+            if (end > cursor) {
+                val id = if (textParts++ == 0) "text" else "text-${textParts - 1}"
+                parts.put(JSONObject().put("kind", "text").put("part_id", id).put("text", text.substring(cursor, end)))
+            }
+            cursor = end
+        }
+        for ((offset, image) in ordered) {
+            appendText(safeOffset(text, offset))
+            parts.put(JSONObject().put("kind", "attachment").put("part_id", "image-${image.mediaId}")
+                .put("attachment", image.attachment))
+        }
+        appendText(text.length)
         return WorkspaceContent.from(JSONObject().put("version", 1).put("parts", parts))
+    }
+
+    fun safeOffset(text: String, offset: Int): Int = offset.coerceIn(0, text.length).let {
+        if (it in 1 until text.length && text[it].isLowSurrogate() && text[it - 1].isHighSurrogate()) it - 1 else it
+    }
+
+    /** A caret at an image stays after the image when the user continues typing there. */
+    fun editPositions(images: List<WorkspacePositionedMedia>, text: String, start: Int,
+        removed: Int, inserted: Int): List<WorkspacePositionedMedia> = images.map { position ->
+        val offset = when {
+            position.offset <= start -> position.offset
+            position.offset >= start + removed -> position.offset + inserted - removed
+            else -> start
+        }
+        position.copy(offset = safeOffset(text, offset))
     }
 }
 
@@ -235,6 +271,112 @@ internal object WorkspaceContentProtocol {
                     JSONObject().put("messages", legacy).put("next_cursor", value.get("next_cursor")), clientVersion)
             }
             else -> invalid()
+        }
+    }
+}
+
+internal enum class WorkspaceDeliveryState(val wire: String) {
+    DELIVERED("delivered"), FAILED("failed"), UNKNOWN("publication_uncertain")
+}
+
+internal data class WorkspaceResponsePart(val responseId: String, val ordinal: Long, val count: Long,
+    val state: WorkspaceDeliveryState?, val errorCode: String?) {
+    fun json(): JSONObject = JSONObject().put("response_id", responseId)
+        .put("response_ordinal", ordinal).put("response_segment_count", count).also { part ->
+            state?.let { part.put("response_delivery_status", it.wire) }
+            errorCode?.let { part.put("response_error_code", it) }
+        }
+
+    companion object {
+        fun read(value: JSONObject?): WorkspaceResponsePart? {
+            value ?: return null
+            val id = (value.opt("response_id") as? String)?.takeIf { it.length in 1..256 } ?: return null
+            fun integer(key: String): Long? = when (val number = value.opt(key)) {
+                is Int -> number.toLong()
+                is Long -> number
+                else -> null
+            }
+            val ordinal = integer("response_ordinal") ?: return null
+            val count = integer("response_segment_count") ?: return null
+            if (ordinal !in 0 until count || count > 9_007_199_254_740_991L) return null
+            val state = if (!value.has("response_delivery_status")) null
+                else WorkspaceDeliveryState.entries.singleOrNull { it.wire == value.opt("response_delivery_status") } ?: return null
+            val errorCode = if (value.isNull("response_error_code")) null else value.opt("response_error_code") as? String ?: return null
+            return WorkspaceResponsePart(id, ordinal, count, state, errorCode)
+        }
+    }
+}
+
+internal data class WorkspaceResponseEvidence(val contentComplete: Boolean, val delivery: WorkspaceDeliveryState)
+
+internal fun workspaceResponseEvidence(parts: List<WorkspaceResponsePart>): WorkspaceResponseEvidence {
+    val count = parts.firstOrNull()?.count ?: return WorkspaceResponseEvidence(false, WorkspaceDeliveryState.UNKNOWN)
+    val complete = parts.size.toLong() == count && parts.all { it.count == count && it.ordinal in 0 until count } &&
+        parts.map { it.ordinal }.distinct().size == parts.size
+    val delivery = when {
+        parts.any { it.state == WorkspaceDeliveryState.UNKNOWN } -> WorkspaceDeliveryState.UNKNOWN
+        parts.any { it.state == WorkspaceDeliveryState.FAILED } -> WorkspaceDeliveryState.FAILED
+        complete && parts.all { it.state == WorkspaceDeliveryState.DELIVERED } -> WorkspaceDeliveryState.DELIVERED
+        else -> WorkspaceDeliveryState.UNKNOWN
+    }
+    return WorkspaceResponseEvidence(complete, delivery)
+}
+
+/** Ordinals are consecutive within the publication, not necessarily within the room. */
+internal data class WorkspaceTextGroup<T>(val originalRows: List<T>, val text: String, val continuationIndices: List<Int>)
+internal fun <T, K> workspaceCompleteTextGroups(rows: List<T>, key: (T) -> K?, part: (T) -> WorkspaceResponsePart?,
+    text: (T) -> String?): Map<Int, WorkspaceTextGroup<T>> =
+    rows.indices.filter { part(rows[it]) != null && key(rows[it]) != null }
+        .groupBy { key(rows[it]) to requireNotNull(part(rows[it])).responseId }.values.mapNotNull { indices ->
+            val originals = indices.map { rows[it] }
+            val parts = originals.map { requireNotNull(part(it)) }
+            if (workspaceResponseEvidence(parts).delivery != WorkspaceDeliveryState.DELIVERED ||
+                parts.withIndex().any { (index, value) -> value.ordinal != index.toLong() }) return@mapNotNull null
+            val exact = originals.map { text(it) ?: return@mapNotNull null }
+            indices.first() to WorkspaceTextGroup(originals, exact.joinToString(""), indices.drop(1))
+        }.toMap()
+
+internal object WorkspacePresentationProtocol {
+    const val CAPABILITIES = "presentation_capabilities_v1"
+    const val HISTORY = "presentation_history_v1"
+    val operations = setOf(CAPABILITIES, HISTORY)
+    private val id = Regex("[0-9a-f]{32}")
+
+    fun replyId(message: JSONObject): String? = if (!message.has("reply_to_message_id")) null
+        else (message.opt("reply_to_message_id") as? String)?.takeIf(id::matches) ?: WorkspaceProtocol.fail()
+
+    fun capabilities(value: JSONObject) {
+        if (value.keys().asSequence().toSet() != setOf("version", "reply_to_message_id", "message_parts") ||
+            WorkspaceProtocol.integer(value, "version") != 1L || value.opt("reply_to_message_id") != true ||
+            value.opt("message_parts") != true) WorkspaceProtocol.fail()
+    }
+
+    fun request(operation: String, value: JSONObject, clientVersion: String) {
+        if (clientVersion != WorkspaceOriginProtocol.CLIENT_VERSION) WorkspaceProtocol.fail("operation_unsupported")
+        if (operation == CAPABILITIES) {
+            if (value.length() != 0) WorkspaceProtocol.fail("request_invalid")
+        } else WorkspaceContentProtocol.request("content_history_v1", value, clientVersion)
+    }
+
+    fun result(operation: String, request: JSONObject, value: JSONObject, clientVersion: String) {
+        if (operation == CAPABILITIES) { capabilities(value); return }
+        val keys = value.keys().asSequence().toSet()
+        if (keys != setOf("version", "messages", "next_cursor") && keys != setOf("version", "messages", "next_cursor", "message_parts"))
+            WorkspaceProtocol.fail()
+        if (value.has("message_parts") && value.optJSONObject("message_parts") == null) WorkspaceProtocol.fail()
+        WorkspaceContentProtocol.result("content_history_v1", request, JSONObject(value.toString()).apply { remove("message_parts") }, clientVersion)
+        val rows = messages(value)
+        if (rows.map { it.id }.distinct().size != rows.size) WorkspaceProtocol.fail()
+    }
+
+    fun messages(value: JSONObject): List<WorkspaceMessage> {
+        val rows = value.getJSONArray("messages")
+        val parts = value.optJSONObject("message_parts")
+        return (0 until rows.length()).map { index ->
+            val row = WorkspaceMessage.fromContent(rows.getJSONObject(index))
+            val part = if (row.author.kind == "ai" && id.matches(row.id)) WorkspaceResponsePart.read(parts?.optJSONObject(row.id))
+                ?.takeIf { id.matches(it.responseId) && it.count in 2L..40L && it.state == WorkspaceDeliveryState.DELIVERED } else null
+            row.copy(responsePart = part)
         }
     }
 }

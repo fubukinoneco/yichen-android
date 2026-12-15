@@ -13,23 +13,45 @@ internal object RemoteMediaPayloadCache {
     private fun sources(files: WorkspaceFiles?, media: List<WorkspacePreparedMedia>): List<Source> =
         files?.attachments.orEmpty().map { attachment -> val ref = attachment.getJSONObject("file_ref"); val id = ref.getString("file_id")
             Source(path(ref, false), id, listOf("remote-draft:$id", "draft:$id")) } + media.map { prepared ->
-            Source(path(prepared.attachment.getJSONObject("media_ref"), true), prepared.mediaId, listOf("prepared:${prepared.mediaId}")) }
+            Source(mediaPath(prepared), prepared.mediaId, listOf("prepared:${prepared.mediaId}")) }
     fun command(cache: ((JSONObject) -> JSONObject)?, action: String, vararg fields: Pair<String, Any>) =
         cache?.invoke(JSONObject().put("action", action).also { value -> fields.forEach { value.put(it.first, it.second) } })
     fun scope(kind: String, workspace: String, conversation: String) = "$kind:$workspace:$conversation"
     fun path(reference: JSONObject, image: Boolean): String = "deliveries/${if (image) "sticker" else "file"}-${reference.getString("sha256")}.bin"
+    fun mediaPath(media: WorkspacePreparedMedia): String {
+        val reference = media.attachment.getJSONObject("media_ref")
+        return if (media.isSticker) path(reference, true) else "deliveries/image-${reference.getString("sha256")}.bin"
+    }
     fun draft(cache: ((JSONObject) -> JSONObject)?, files: WorkspaceFiles, scope: String) {
         files.attachments.forEach { attachment ->
             val ref = attachment.getJSONObject("file_ref"); val id = ref.getString("file_id")
             command(cache, "bind", "path" to path(ref, false), "lease" to "draft:$id", "next_lease" to "remote-draft:$id", "scope" to scope)
         }
     }
+    fun retainImageDraft(cache: ((JSONObject) -> JSONObject)?, media: WorkspacePreparedMedia, scope: String) {
+        require(!media.isSticker && cache != null)
+        val reference = media.attachment.getJSONObject("media_ref")
+        check(command(cache, "retain_image_draft", "scope" to scope, "media_id" to media.mediaId,
+            "sha256" to reference.getString("sha256"), "size_bytes" to reference.getLong("byte_length"))?.opt("ok") == true) {
+            "workspace.media_source_unavailable"
+        }
+    }
+    fun releaseImageDraft(cache: ((JSONObject) -> JSONObject)?, id: String) {
+        command(cache, "release", "lease" to "image-draft:$id")
+        command(cache, "release", "lease" to "prepared:$id")
+    }
     fun sending(cache: ((JSONObject) -> JSONObject)?, files: WorkspaceFiles?, media: List<WorkspacePreparedMedia>, mutation: String, scope: String,
         journal: String? = null, fingerprint: String? = null) {
-        sources(files, media).forEach { source -> source.origins.forEach { origin ->
+        sources(files, media).forEach { source ->
+            val origins = if (scope.startsWith("personal:") && source.path.startsWith("deliveries/image-"))
+                listOf("image-draft:${source.id}") else source.origins
+            origins.forEach { origin ->
             if (journal == null) command(cache, "bind", "path" to source.path, "lease" to origin, "next_lease" to "send:$mutation:${source.id}", "scope" to scope)
-            else command(cache, "coordinate", "path" to source.path, "lease" to origin, "next_lease" to "send:$mutation:${source.id}", "scope" to scope,
-                "journal" to journal, "operation" to mutation, "fingerprint" to requireNotNull(fingerprint))
+            else {
+                val result = command(cache, "coordinate", "path" to source.path, "lease" to origin, "next_lease" to "send:$mutation:${source.id}", "scope" to scope,
+                    "journal" to journal, "operation" to mutation, "fingerprint" to requireNotNull(fingerprint))
+                if (origin.startsWith("image-draft:")) check(result?.opt("coordinated") == true) { "workspace.media_source_unavailable" }
+            }
         } }
     }
     fun advance(cache: ((JSONObject) -> JSONObject)?, files: WorkspaceFiles?, media: List<WorkspacePreparedMedia>, mutation: String, phase: String) {
@@ -91,8 +113,8 @@ internal object RemoteMediaPayloadCache {
         if (scope != null) {
             files?.attachments?.forEach { attachment -> val ref = attachment.getJSONObject("file_ref"); val id = ref.getString("file_id")
                 command(cache, "bind", "path" to path(ref, false), "lease" to "send:$mutation:$id", "next_lease" to "send:$mutation:$id", "scope" to scope) }
-            media.forEach { prepared -> val ref = prepared.attachment.getJSONObject("media_ref"); val id = prepared.mediaId
-                command(cache, "bind", "path" to path(ref, true), "lease" to "send:$mutation:$id", "next_lease" to "send:$mutation:$id", "scope" to scope) }
+            media.forEach { prepared -> val id = prepared.mediaId
+                command(cache, "bind", "path" to mediaPath(prepared), "lease" to "send:$mutation:$id", "next_lease" to "send:$mutation:$id", "scope" to scope) }
         }
         ids.forEach { command(cache, "settle", "lease" to "send:$mutation:$it") }
     }

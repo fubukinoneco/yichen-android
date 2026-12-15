@@ -1,7 +1,15 @@
 package com.yichen.android.workspace.server
 
 import java.util.concurrent.CopyOnWriteArrayList
+import com.yichen.android.workspace.OnlineSession
+import com.yichen.android.workspace.OnlineSessionDirectory
+import com.yichen.android.workspace.OnlineSessionMutation
+import com.yichen.android.workspace.OnlineSessionPage
+import com.yichen.android.workspace.OnlineSessionTarget
+import com.yichen.android.workspace.WorkspaceException
 import com.yichen.android.workspace.WorkspacePreparedMedia
+import com.yichen.android.workspace.WorkspacePositionedMedia
+import com.yichen.android.workspace.WorkspaceContent
 import com.yichen.android.workspace.WorkspaceHumanContent
 import com.yichen.android.workspace.WorkspaceContentProtocol
 import com.yichen.android.workspace.WorkspaceStore
@@ -15,11 +23,20 @@ internal interface ServerMemberScheduler {
     fun <T> execute(task: () -> T, complete: (Result<T>) -> Unit, rejected: () -> Unit)
     fun <T> executeAppearance(task: () -> T, complete: (Result<T>) -> Unit, rejected: () -> Unit) = execute(task, complete, rejected)
     fun <T> executeMaintenance(task: () -> T, complete: (Result<T>) -> Unit, rejected: () -> Unit) = execute(task, complete, rejected)
+    fun <T> executeGuest(task: () -> T, complete: (Result<T>) -> Unit, rejected: () -> Unit) = rejected()
     fun executeRetirement(task: () -> Unit) = execute(task, {}, {})
     fun after(delayMillis: Long, task: () -> Unit): () -> Unit = {}
 }
 internal data class ServerConversationSelection(val target: ServerMessageTarget, val title: String, val threadId: String?,
-    val session: com.yichen.android.workspace.OnlineSession? = null)
+    val session: OnlineSession? = null)
+internal const val SERVER_PUBLIC_ROOM_TITLE = "公屏"
+
+internal fun serverPublicThread(threads: List<ServerThread>, boundThreadId: String? = null): ServerThread? = threads
+    .filter { it.kind == ServerThreadKind.PUBLIC_ROOM && (boundThreadId == null || it.threadId == boundThreadId) }
+    .distinctBy { it.threadId }.singleOrNull()
+internal data class ServerReplyScope(val epoch: Long, val session: ServerMemberSession, val threadId: String,
+    val authenticationGeneration: Long?)
+internal data class ServerReplyDraft(val scope: ServerReplyScope, val quote: ServerMessageQuote)
 internal data class ServerMemberSnapshot(val identity: String? = null, val revision: Long = 0, val scopeEpoch: Long = 0,
     val savedSources: List<ServerMemberSelection> = emptyList(),
     val prepared: ServerPrepared? = null, val session: ServerMemberSession? = null,
@@ -35,7 +52,11 @@ internal data class ServerMemberSnapshot(val identity: String? = null, val revis
     val threadMembers: ServerThreadMembersPage? = null, val draft: String = "",
     val intents: List<ServerSendIntent> = emptyList(), val draftFiles: WorkspaceFiles? = null,
     val cachedSourceLabel: String? = null, val cachedThreads: List<ServerCachedThread> = emptyList(),
-    val cachedSource: ServerMemberSelection? = null, val refreshing: Boolean = false)
+    val cachedSource: ServerMemberSelection? = null, val refreshing: Boolean = false,
+    val replyDraft: ServerReplyDraft? = null, val replyReadIds: Set<String> = emptySet(),
+    val replyReadGeneration: Long? = null, val draftImages: List<WorkspacePositionedMedia> = emptyList(),
+    val guest: ServerGuestSnapshot? = null, val onlineSessions: List<OnlineSession> = emptyList(),
+    val onlineSessionPage: OnlineSessionPage? = null)
 
 /** Process-owned remote projection. Hiding a view never retires its intent or clears unknown writes. */
 internal class ServerMemberOwner(private val client: ServerMemberClient, private val scheduler: ServerMemberScheduler,
@@ -44,6 +65,7 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     clockMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     private val historyStore: WorkspaceStore? = null,
     private val payloadCache: ((JSONObject) -> JSONObject)? = null,
+    private val guestControl: ServerGuestControl? = null,
     private val beforeRemoteIntent: () -> Unit) {
     private val repository = ServerMemberRepository(client, historyStore)
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -53,27 +75,34 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     @Volatile private var current = ServerMemberSnapshot()
     private val drafts = mutableMapOf<String, String>()
     private val fileDrafts = java.util.concurrent.ConcurrentHashMap<String, WorkspaceFiles>()
+    private val imageDrafts = java.util.concurrent.ConcurrentHashMap<String, List<WorkspacePositionedMedia>>()
+    @Volatile private var composerRevision = 0L
     @Volatile private var visible = false
     private var cancelPoll: (() -> Unit)? = null
     private var scheduledAt = Long.MAX_VALUE
+    private var pollSchedule = 0L
     private var pollFailures = 0
     private var appearanceFailures = 0
     private val deadlines = ServerMemberDeadlines(clockMillis)
+    private val guest = guestControl?.let { ServerMemberGuest(it, scheduler, deadlines::now, ::guestChanged) }
     private var appearanceBusy = false
     private var maintenanceBusy = false
     private var projectionBusy = false
     private var commandRevision = 0L
     private var messageRevision = 0L
     private var readHealthy = true
-    private var maintenanceBlocked = false
+    @Volatile private var maintenanceBlocked = false
     private var presenceAllowed = false
-    private var authentication: ServerMemberAuthentication? = null
+    @Volatile private var authentication: ServerMemberAuthentication? = null
     private var presenceDeniedGeneration: Long? = null
     private val readAttempted = mutableMapOf<String, Long>()
     private val liveEpochs = mutableMapOf<String, String>()
     private val actorKinds = mutableMapOf<ServerMemberSource, Map<String, ServerActorKind>>()
     private var rosterAfter: String? = null
     private var olderHistoryThread: String? = null
+    private var knownOnlineSessions = OnlineSessionDirectory()
+    private var onlineListRequest = 0L
+    private var cachedSelectionRequest = 0L
     fun actorKind(actorId: String): ServerActorKind = current.session?.source?.let { actorKinds[it]?.get(actorId) } ?: ServerActorKind.UNKNOWN
     private fun mergeActorKinds(session: ServerMemberSession, observed: Map<String, ServerActorKind>) {
         val previous = actorKinds[session.source].orEmpty()
@@ -97,7 +126,8 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
                 row.state.name.lowercase(java.util.Locale.ROOT), row.payloadUploadPhase ?: RemoteMediaPayloadCache.NOT_STARTED, row.payloadCachePending)
         }
         val ids = (fileDrafts.values.toList() + listOfNotNull(current.draftFiles)).flatMap { it.attachments }
-            .map { it.getJSONObject("file_ref").getString("file_id") }.toSet()
+            .map { it.getJSONObject("file_ref").getString("file_id") }.toSet() +
+            imageDrafts.values.flatten().map { it.media.mediaId }
         RemoteMediaPayloadCache.reconcile(port, payloadJournal(session), rows, ids, { ticket == epoch && current.session == session }) { row ->
             lane.payloadAcknowledged(session.source, row.mutation, row.fingerprint)
         }
@@ -140,26 +170,43 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         if (value) deadlines.shown()
         schedulePoll()
     }
+    fun setGuestEnabled(value: Boolean, scopeEpoch: Long) {
+        if (visible && scopeEpoch == epoch && current.session != null && !maintenanceBlocked)
+            guest?.setEnabled(value)
+    }
+    private fun guestChanged() {
+        if (current.guest != guest?.snapshot()) publish(current) else schedulePoll()
+    }
+    private fun cancelScheduledPoll() {
+        pollSchedule++
+        cancelPoll?.invoke()
+        cancelPoll = null; scheduledAt = Long.MAX_VALUE
+    }
     private fun schedulePoll() {
         if (current.session == null || maintenanceBlocked) {
-            cancelPoll?.invoke(); cancelPoll = null; scheduledAt = Long.MAX_VALUE; return
+            cancelScheduledPoll(); return
         }
         val next = minOf(
             if (visible && !current.busy && !projectionBusy) deadlines.projectionAt else Long.MAX_VALUE,
             if (!maintenanceBusy) deadlines.keepaliveAt else Long.MAX_VALUE,
             if (visible && readHealthy && presenceAllowed && !maintenanceBusy) deadlines.presenceAt else Long.MAX_VALUE,
-            if (appearance != null && !appearanceBusy) deadlines.appearanceAt else Long.MAX_VALUE)
+            if (appearance != null && !appearanceBusy) deadlines.appearanceAt else Long.MAX_VALUE,
+            guest?.deadline ?: Long.MAX_VALUE)
+        if (next == Long.MAX_VALUE) { cancelScheduledPoll(); return }
         if (cancelPoll != null && scheduledAt <= next) return
-        cancelPoll?.invoke(); cancelPoll = null; scheduledAt = next
-        if (next == Long.MAX_VALUE) return
+        cancelScheduledPoll()
+        scheduledAt = next
+        val schedule = pollSchedule
         val ticket = epoch
-        cancelPoll = scheduler.after(deadlines.delay(next)) {
+        cancelPoll = scheduler.after(deadlines.delay(next)) timer@ {
+            if (ticket != epoch || schedule != pollSchedule) return@timer
             cancelPoll = null; scheduledAt = Long.MAX_VALUE
-            if (ticket == epoch && current.session != null && !maintenanceBlocked) {
+            if (current.session != null && !maintenanceBlocked) {
                 val now = deadlines.now()
                 if (!maintenanceBusy && (now >= deadlines.keepaliveAt || visible && readHealthy && presenceAllowed && now >= deadlines.presenceAt)) maintain()
                 if (visible && !current.busy && !projectionBusy && now >= deadlines.projectionAt) refreshProjection()
                 if (appearance != null && !appearanceBusy && now >= deadlines.appearanceAt) refreshAppearance()
+                guest?.runDue()
                 schedulePoll()
             }
         }
@@ -199,6 +246,7 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         repository.historyIdentity = partition
         drafts.clear()
         fileDrafts.clear()
+        imageDrafts.clear()
         actorKinds.clear()
         publish(ServerMemberSnapshot(identity = value, scopeEpoch = epoch))
         if (value != null && partition != null) {
@@ -218,13 +266,17 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     }
     /** Synchronously fences new work; the original lane closes native handles asynchronously. */
     fun retire() {
-        cancelPoll?.invoke(); cancelPoll = null
-        scheduledAt = Long.MAX_VALUE; deadlines.clear()
+        cancelScheduledPoll()
+        deadlines.clear()
         pollFailures = 0; appearanceFailures = 0; rosterAfter = null; liveEpochs.clear(); readAttempted.clear(); olderHistoryThread = null
+        knownOnlineSessions = OnlineSessionDirectory()
+        onlineListRequest++
+        cachedSelectionRequest++
         appearanceBusy = false; maintenanceBusy = false; projectionBusy = false
         readHealthy = false; maintenanceBlocked = false; presenceAllowed = false
         authentication = null; presenceDeniedGeneration = null
         epoch++
+        guest?.disconnect()
         val previous = current
         val handle = previous.session?.ownerHandle ?: previous.prepared?.ownerHandle ?: previous.registration?.ownerHandle
         val nativeEpoch = previous.session?.epoch ?: previous.prepared?.epoch ?: previous.registration?.epoch
@@ -288,14 +340,23 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     private fun applyConnection(result: Result<ServerConnectionResult>) {
         result.fold(onSuccess = { value -> when (value) {
             is ServerConnectionResult.Waiting -> {
+                guest?.disconnect()
                 publish(current.copy(session = null, registration = value.status, registrationSubmitted = true, busy = false, error = null))
                 val status = value.status
                 if (status.serverId != null && status.workspaceId != null && status.displayName != null)
                     remember(ServerMemberSelection(status.serverId, status.workspaceId, status.displayName))
             }
             is ServerConnectionResult.Connected -> {
+                val previousAuthentication = authentication
                 deadlines.connect(); readHealthy = false; maintenanceBlocked = false; presenceAllowed = false
                 authentication = null; presenceDeniedGeneration = null
+                guest?.connect(value.session)
+                val connectedAuthentication = value.session.authentication
+                if (previousAuthentication != null && previousAuthentication.matches(value.session) && connectedAuthentication != null) {
+                    if (connectedAuthentication.generation > previousAuthentication.generation)
+                        replaceGuestAuthentication(previousAuthentication, connectedAuthentication, notify = false)
+                    else if (previousAuthentication != connectedAuthentication) guest?.revoke(notify = false)
+                }
                 publish(current.copy(session = value.session, registration = null, busy = false, error = null))
                 if (!observeAuthentication(value.session.authentication)) {
                     fail(ServerMemberException("server_member.source_changed")); return@fold
@@ -362,11 +423,18 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
             value.live?.getOrNull()?.let { live -> selection?.threadId?.let { liveEpochs[it] = live } }
             val invalidSession = failures.firstOrNull { invalidatesSession(errorCode(it)) }
             if (invalidSession != null) { projectionFailed(invalidSession, startedCommand); return@fold }
+            if (failures.any { guestSourceRevoked(errorCode(it)) }) guest?.revoke(notify = false)
             pollFailures = if (failures.isEmpty()) 0 else minOf(pollFailures + 1, 4)
             readHealthy = failures.isEmpty() && (threadObservation?.authentication?.generation?.let { it == authentication?.generation } ?: true)
             deadlines.projectionFinished(pollFailures)
             val sameCommand = commandRevision == startedCommand
             val sameMessages = sameCommand && current.selected == selection && messageRevision == startedMessages && olderHistoryThread == historyThread
+            val acceptedPage = messagePage.takeIf { sameMessages }
+            if (acceptedPage?.observedAuthentication?.let { !observeAuthentication(it) } == true) {
+                projectionFailed(ServerMemberException("server_member.source_changed"), startedCommand); return@fold
+            }
+            val disclosedThreads = threads?.threads?.takeIf { sameCommand }
+            val bound = if (!current.busy) disclosedThreads?.let(::bindDirectoryThread) else null
             publish(current.copy(refreshing = false,
                 error = if (sameMessages) failures.firstOrNull()?.let(::errorCode) ?: messagePage?.metadataError else current.error,
                 members = if (sameCommand) directory?.members ?: current.members else current.members,
@@ -374,10 +442,13 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
                 currentBusinessAccountId = if (sameCommand && directory != null) directory.currentBusinessAccountId else current.currentBusinessAccountId,
                 guests = if (sameCommand) guests?.actors ?: current.guests else current.guests,
                 guestsNext = if (sameCommand && guests != null) guests.nextAfterActorId else current.guestsNext,
-                threads = if (sameCommand) threads?.threads ?: current.threads else current.threads,
+                threads = disclosedThreads ?: current.threads,
                 threadsNext = if (sameCommand && threads != null) threads.next else current.threadsNext,
+                selected = bound ?: current.selected,
                 messages = if (sameMessages) messagePage?.messages ?: current.messages else current.messages,
                 messagesNext = if (sameMessages && messagePage != null) messagePage.nextBeforeThreadSequence else current.messagesNext,
+                replyReadIds = acceptedPage?.let(::replyReadIds) ?: current.replyReadIds,
+                replyReadGeneration = if (acceptedPage != null) acceptedPage.observedAuthentication?.generation else current.replyReadGeneration,
                 intents = if (sameMessages) value.intents else current.intents))
             // Observe the authoritative watermark before a new read mutation.
             // A previous Unknown is not replayed even when its goal is still unmet.
@@ -387,6 +458,7 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
                 val observed = threads?.threads?.find { it.threadId == thread }?.lastReadThreadSequence
                 if (target != null && observed != null && target > observed && target > (readAttempted[thread] ?: -1L)) maintainRead(session, thread, target)
             }
+            if (bound != null && current.session == session && current.selected == bound) loadMessages()
             }, onFailure = { projectionFailed(it, startedCommand) })
         }, {
             if (ticket == epoch && current.session == session) {
@@ -400,6 +472,7 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         val code = errorCode(failure)
         if (invalidatesReadObservation(code)) readHealthy = false
         if (invalidatesSession(code)) maintenanceBlocked = true
+        if (guestSourceRevoked(code)) guest?.revoke(notify = false)
         deadlines.projectionFinished(pollFailures)
         publish(current.copy(refreshing = false, error = if (commandRevision == startedCommand) code else current.error))
     }
@@ -409,16 +482,24 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     private fun observeAuthentication(value: ServerMemberAuthentication?): Boolean {
         if (value == null) { presenceAllowed = false; return true }
         val session = current.session ?: return false
-        if (!value.matches(session)) { presenceAllowed = false; return false }
+        if (!value.matches(session)) { presenceAllowed = false; guest?.revoke(); return false }
         val previous = authentication
         if (previous != null && value.generation < previous.generation) return true
         if (previous != null && value.generation == previous.generation && value != previous) {
-            presenceAllowed = false; return false
+            presenceAllowed = false; guest?.revoke(); return false
         }
         if (previous == null || value.generation > previous.generation) readHealthy = false
         authentication = value
         presenceAllowed = value.presenceGranted && (presenceDeniedGeneration?.let { value.generation > it } ?: true)
+        if (previous != null && value.generation > previous.generation) {
+            if (previous.grantedCapabilitiesBits != value.grantedCapabilitiesBits) discardOnlineAuthority()
+            replaceGuestAuthentication(previous, value)
+        }
         return true
+    }
+    private fun replaceGuestAuthentication(previous: ServerMemberAuthentication, value: ServerMemberAuthentication, notify: Boolean = true) {
+        if (value.grantedCapabilitiesBits == previous.grantedCapabilitiesBits) guest?.authenticationReplaced(notify)
+        else guest?.revoke(notify)
     }
     private fun denyPresence(generation: Long?) {
         if (generation == null) { presenceAllowed = false; return }
@@ -465,6 +546,7 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
                     failed(it)
                     if (invalidatesReadObservation(errorCode(it))) readHealthy = false
                     if (invalidatesSession(errorCode(it))) maintenanceBlocked = true
+                    if (guestSourceRevoked(errorCode(it))) guest?.revoke(notify = false)
                     publish(current.copy(error = errorCode(it)))
                 }
                 schedulePoll()
@@ -492,31 +574,46 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         val session = current.session ?: return; val cursor = current.threadsNext ?: return
         if (current.busy) return
         perform(epoch, { repository.threads(session, cursor) }) { result -> result.fold(onSuccess = {
-            publish(current.copy(busy = false, error = null, threads = current.threads + it.threads, threadsNext = it.next))
+            val threads = (current.threads + it.threads).distinctBy { row -> row.threadId }
+            val bound = bindDirectoryThread(threads)
+            publish(current.copy(busy = false, error = null, threads = threads, threadsNext = it.next,
+                selected = bound ?: current.selected))
+            if (bound != null && current.session == session && current.selected == bound) loadMessages()
         }, onFailure = { fail(it) }) }
     }
-    fun selectPublic() = select(ServerConversationSelection(ServerMessageTarget.PublicRoom, "公屏",
-        current.threads.firstOrNull { it.kind == ServerThreadKind.PUBLIC_ROOM }?.threadId))
+    private fun bindDirectoryThread(threads: List<ServerThread>): ServerConversationSelection? {
+        val selected = current.selected?.takeIf { it.threadId == null } ?: return null
+        return directoryThread(selected.target, threads)?.let { selected.copy(threadId = it.threadId) }
+    }
+    private fun directoryThread(target: ServerMessageTarget, threads: List<ServerThread>): ServerThread? = when (target) {
+        ServerMessageTarget.PublicRoom -> serverPublicThread(threads)
+        is ServerMessageTarget.DirectMember -> threads.filter {
+            it.kind == ServerThreadKind.DIRECT && it.peerMemberId == target.memberId && canOpenThread(it)
+        }.distinctBy { it.threadId }.singleOrNull()
+        else -> null
+    }
+    fun selectPublic() {
+        val bound = current.selected?.takeIf { it.target == ServerMessageTarget.PublicRoom }?.threadId
+        select(ServerConversationSelection(ServerMessageTarget.PublicRoom, SERVER_PUBLIC_ROOM_TITLE,
+            bound ?: directoryThread(ServerMessageTarget.PublicRoom, current.threads)?.threadId))
+    }
     fun selectMember(memberId: String) {
         if (contactKind(memberId) != ServerActorKind.HUMAN) return
         val member = current.members.find { it.memberId == memberId && !it.isSelf } ?: return
-        select(ServerConversationSelection(ServerMessageTarget.DirectMember(memberId), member.displayName,
-            current.threads.firstOrNull { it.kind == ServerThreadKind.DIRECT && it.peerMemberId == memberId }?.threadId))
+        val target = ServerMessageTarget.DirectMember(memberId)
+        select(ServerConversationSelection(target, member.displayName, directoryThread(target, current.threads)?.threadId))
     }
     fun canOpenThread(thread: ServerThread): Boolean {
         if (thread.kind != ServerThreadKind.DIRECT) return true
         val peer = thread.peerMemberId ?: return false
-        return when (contactKind(peer)) {
-            ServerActorKind.AI -> false
-            ServerActorKind.HUMAN -> true
-            ServerActorKind.UNKNOWN -> thread.peerRoleId != "framework" && thread.peerRoleId != "guest_framework"
-        }
+        return thread.peerRoleId != "framework" && thread.peerRoleId != "guest_framework" &&
+            contactKind(peer) != ServerActorKind.AI && current.onlineSessions.none { it.ref.id == thread.threadId }
     }
     fun selectThread(threadId: String) {
         val thread = current.threads.find { it.threadId == threadId } ?: return
         if (!canOpenThread(thread)) return
         val target = when (thread.kind) {
-            ServerThreadKind.PUBLIC_ROOM -> ServerMessageTarget.PublicRoom
+            ServerThreadKind.PUBLIC_ROOM -> return selectPublic()
             ServerThreadKind.DIRECT -> ServerMessageTarget.DirectMember(thread.peerMemberId ?: return)
             ServerThreadKind.GROUP -> ServerMessageTarget.Group(thread.threadId)
         }
@@ -545,59 +642,148 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         }
     }
 
-    fun onlineSessions(target: com.yichen.android.workspace.OnlineSessionTarget, cursor: String?,
-        complete: (Result<com.yichen.android.workspace.OnlineSessionPage>) -> Unit) =
-        sessionCall(target, false, { repository.sessions(it, cursor) }, complete)
+    fun canReadOnlineTarget(target: OnlineSessionTarget): Boolean {
+        val source = current.session?.source ?: return false
+        return !maintenanceBlocked && target.kind == "member" && target.id != source.memberId &&
+            actorKind(target.id) != ServerActorKind.HUMAN && isAiTarget(target.id)
+    }
 
-    fun mutateSession(mutation: com.yichen.android.workspace.OnlineSessionMutation,
-        complete: (Result<com.yichen.android.workspace.OnlineSession>) -> Unit) =
+    fun onlineSessions(target: OnlineSessionTarget, cursor: String?, complete: (Result<OnlineSessionPage>) -> Unit) {
+        if (!canReadOnlineTarget(target)) {
+            complete(Result.failure(onlineTargetFailure())); return
+        }
+        if (cursor != null && cursor != current.onlineSessionPage?.next) {
+            complete(Result.failure(ServerMemberException("server_member.request_discarded"))); return
+        }
+        val request = ++onlineListRequest
+        sessionCall(target, false, { repository.sessions(it, cursor) }) { result ->
+            if (request != onlineListRequest) {
+                val failure = result.exceptionOrNull()
+                complete(Result.failure(failure ?: ServerMemberException("server_member.request_discarded")))
+                return@sessionCall
+            }
+            if (!canReadOnlineTarget(target) && result.isSuccess) {
+                complete(Result.failure(onlineTargetFailure())); return@sessionCall
+            }
+            result.onSuccess {
+                knownOnlineSessions.applyPage(it.sessions, append = cursor != null)
+                projectOnlineDirectory(it)
+            }.onFailure(::checkOnlineAuthority)
+            complete(if (result.isSuccess && current.onlineSessionPage == null)
+                Result.failure(ServerMemberException("remote.capability_forbidden")) else result)
+        }
+    }
+
+    fun mutateSession(mutation: OnlineSessionMutation, complete: (Result<OnlineSession>) -> Unit) =
         sessionCall(mutation.target, true, { repository.mutateSession(it, mutation) }) { result ->
             result.onSuccess { session ->
-                val selected = current.selected
-                if (selected != null && selected.session?.let { it.ref == session.ref &&
-                        (it.revision < session.revision || it.revision == session.revision && session.state == "closed") } == true) {
-                    if (session.state == "closed") backToDirectory()
-                    else publish(current.copy(selected = selected.copy(title = session.title, session = session)))
+                knownOnlineSessions.applyReceipt(session)
+                projectOnlineDirectory(current.onlineSessionPage)
+                if (session.state == "closed" && current.selected?.session?.let {
+                        it.ref == session.ref && it.target == session.target && it.revision <= session.revision
+                    } == true) {
+                    backToDirectory()
                 }
             }
             complete(result)
         }
 
-    private fun <T> sessionCall(target: com.yichen.android.workspace.OnlineSessionTarget, mutation: Boolean,
+    private fun OnlineSession.readOnly() = copy(send = false, rename = false, close = false)
+
+    private fun onlineDirectory(value: ServerMemberSnapshot, page: OnlineSessionPage?): ServerMemberSnapshot {
+        val rows = knownOnlineSessions.rows
+        val selected = value.selected?.let { selection ->
+            val prior = selection.session ?: return@let selection
+            val refreshed = rows.singleOrNull { it.ref == prior.ref && it.target == prior.target } ?: prior.readOnly()
+            selection.copy(title = refreshed.title, session = refreshed)
+        }
+        return value.copy(onlineSessions = rows, onlineSessionPage = page?.copy(sessions = rows), selected = selected)
+    }
+
+    private fun projectOnlineDirectory(page: OnlineSessionPage?) {
+        val updated = onlineDirectory(current, page)
+        if (updated != current) publish(updated)
+    }
+
+    private fun discardOnlineAuthority(value: ServerMemberSnapshot): ServerMemberSnapshot {
+        onlineListRequest++
+        // Keep section rows and receipt/revision ordering, but remove grants until a verified read.
+        knownOnlineSessions.applyPage(knownOnlineSessions.rows.map { it.readOnly() }, append = false)
+        return onlineDirectory(value, null)
+    }
+
+    private fun discardOnlineAuthority() {
+        val updated = discardOnlineAuthority(current)
+        if (updated != current) publish(updated)
+    }
+
+    private fun checkOnlineAuthority(failure: Throwable) {
+        val code = (failure as? WorkspaceException)?.code ?: errorCode(failure)
+        if (guestSourceRevoked(code) || code in setOf("remote.session_expired", "remote.capability_forbidden",
+                "remote.unsupported_operation", "workspace.operation_unsupported", "workspace.source_mismatch",
+                "workspace.protocol_invalid")) discardOnlineAuthority()
+    }
+
+    private fun onlineTargetFailure() = ServerMemberException(
+        if (current.session == null || maintenanceBlocked) "server_member.source_changed" else "remote.capability_forbidden")
+
+    private fun <T> sessionCall(target: OnlineSessionTarget, mutation: Boolean,
         task: (ServerMemberSession) -> T, complete: (Result<T>) -> Unit) {
         val session = current.session
-        if (session == null || target.kind != "member" || !isAiTarget(target.id)) {
-            complete(Result.failure(ServerMemberException("server_member.source_changed"))); return
+        if (session == null || !canReadOnlineTarget(target)) {
+            complete(Result.failure(onlineTargetFailure())); return
         }
         val ticket = epoch
         scheduler.execute({
             if (ticket != epoch || current.session != session) throw ServerMemberException("server_member.source_changed")
             task(session)
         }, { result ->
-            if (ticket == epoch && current.session == session) complete(result)
-            else complete(Result.failure(ServerMemberException("server_member.source_changed", mutation)))
+            if (ticket == epoch && current.session == session) {
+                if (mutation) result.exceptionOrNull()?.let(::checkOnlineAuthority)
+                complete(result)
+            } else complete(Result.failure(ServerMemberException("server_member.source_changed", mutation)))
         }, { complete(Result.failure(ServerMemberException("server_member.request_discarded"))) })
     }
 
-    fun selectOnlineSession(session: com.yichen.android.workspace.OnlineSession) {
-        if (session.state != "open" || session.ref.authority != "server" ||
-            current.session?.source?.workspaceId != session.ref.workspace || !isAiTarget(session.target.id)) return
-        select(ServerConversationSelection(ServerMessageTarget.DirectThread(session.ref.id), session.title, session.ref.id, session))
+    fun canOpenOnlineSession(session: OnlineSession) = session.state == "open" &&
+        session.ref.authority == "server" && current.session?.source?.workspaceId == session.ref.workspace &&
+        canReadOnlineTarget(session.target) && current.threads.none {
+            it.threadId == session.ref.id && (it.kind != ServerThreadKind.DIRECT || it.peerMemberId != session.target.id)
+        }
+
+    fun selectOnlineSession(session: OnlineSession) {
+        val row = current.onlineSessions.singleOrNull { it.ref == session.ref && it.target == session.target } ?: return
+        if (!canOpenOnlineSession(row)) return
+        select(ServerConversationSelection(ServerMessageTarget.DirectThread(row.ref.id), row.title, row.ref.id, row))
     }
     private fun selectionKey(value: ServerConversationSelection?) = "${current.session?.source}\u0000${value?.target?.json()}"
     private fun select(value: ServerConversationSelection) {
         if (current.session == null || current.busy) return
+        val previous = current.selected
+        if (previous != null && previous.target == value.target &&
+            (previous.threadId == value.threadId || previous.threadId == null || value.threadId == null)) {
+            var next = previous.copy(threadId = previous.threadId ?: value.threadId)
+            if (value.session != null && previous.session != null && value.session.revision >= previous.session.revision)
+                next = next.copy(title = value.title, session = value.session)
+            if (next != previous) publish(current.copy(selected = next))
+            if (previous.threadId == null && next.threadId != null && current.selected == next) loadMessages()
+            return
+        }
         olderHistoryThread = null
         drafts[selectionKey(current.selected)] = current.draft
         current.draftFiles?.let { fileDrafts[selectionKey(current.selected)] = it }
         publish(current.copy(selected = value, messages = emptyList(), messagesNext = null, threadMembers = null,
-            draft = drafts[selectionKey(value)].orEmpty(), draftFiles = fileDrafts[selectionKey(value)], error = null))
+            draft = drafts[selectionKey(value)].orEmpty(), draftFiles = fileDrafts[selectionKey(value)], error = null,
+            replyDraft = null, replyReadIds = emptySet(), replyReadGeneration = null,
+            draftImages = imageDrafts[selectionKey(value)].orEmpty()))
         if (value.threadId != null) loadMessages()
     }
     fun backToDirectory() {
+        cachedSelectionRequest++
         drafts[selectionKey(current.selected)] = current.draft
         current.draftFiles?.let { fileDrafts[selectionKey(current.selected)] = it }
-        publish(current.copy(selected = null, messages = emptyList(), messagesNext = null, threadMembers = null, draft = "", draftFiles = null))
+        publish(current.copy(selected = null, messages = emptyList(), messagesNext = null, threadMembers = null, draft = "", draftFiles = null,
+            replyDraft = null, replyReadIds = emptySet(), replyReadGeneration = null, draftImages = emptyList()))
     }
     fun showCachedSource(source: ServerMemberSelection) {
         if (identity == null || current.busy || source !in current.savedSources) return
@@ -629,14 +815,19 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         }, onFailure = { fail(it); complete(Result.failure(it)) }) }
     }
     fun selectCachedThread(thread: ServerCachedThread) {
-        if (current.session != null || current.cachedSourceLabel == null || thread !in current.cachedThreads || current.busy) return
+        val source = current.cachedSource ?: return
+        if (current.session != null || thread !in current.cachedThreads || current.busy) return
         val target = when (thread.kind) {
             ServerThreadKind.PUBLIC_ROOM -> ServerMessageTarget.PublicRoom
             ServerThreadKind.DIRECT -> ServerMessageTarget.DirectMember(thread.peerId ?: return)
             ServerThreadKind.GROUP -> ServerMessageTarget.Group(thread.threadId)
         }
+        val request = ++cachedSelectionRequest
+        if (current.selected?.threadId == thread.threadId) return
         perform(epoch, { repository.cachedMessages(thread.source, thread.threadId) }, busy = false) { result ->
-            result.onSuccess { page -> publish(current.copy(selected = ServerConversationSelection(target, thread.title, thread.threadId),
+            if (request != cachedSelectionRequest || current.session != null || current.cachedSource != source || thread !in current.cachedThreads) return@perform
+            val name = if (target == ServerMessageTarget.PublicRoom) SERVER_PUBLIC_ROOM_TITLE else thread.title
+            result.onSuccess { page -> publish(current.copy(selected = ServerConversationSelection(target, name, thread.threadId),
                 messages = page?.messages.orEmpty(), messagesNext = null, draft = "", draftFiles = null, error = null)) }.onFailure(::fail)
         }
     }
@@ -645,11 +836,54 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         val selected = current.selected ?: return false
         return when (val target = selected.target) {
             is ServerMessageTarget.DirectMember -> contactKind(target.memberId) == ServerActorKind.HUMAN
-            is ServerMessageTarget.DirectThread -> selected.session?.send == true
+            is ServerMessageTarget.DirectThread -> selected.session?.let { it.send && canOpenOnlineSession(it) } == true
             else -> true
         }
     }
-    fun setDraft(value: String) { if (canCompose()) publish(current.copy(draft = value)) }
+    fun replyScope(value: ServerMemberSnapshot = current): ServerReplyScope? {
+        val session = value.session ?: return null
+        val thread = value.selected?.threadId ?: return null
+        if (maintenanceBlocked) return null
+        return ServerReplyScope(value.scopeEpoch, session, thread, authentication?.generation)
+    }
+    private fun replyReadIds(page: ServerMessagePage): Set<String> {
+        val generation = page.observedAuthentication?.generation
+        if (generation != authentication?.generation) return emptySet()
+        val prior = current.replyReadIds.takeIf { current.replyReadGeneration == generation }.orEmpty()
+        return page.messages.mapNotNullTo(mutableSetOf()) {
+            it.messageId.takeIf { id -> id in prior || id in page.observedMessageIds }
+        }
+    }
+    fun canReplyTo(message: ServerMessage): Boolean {
+        val snapshot = current
+        val scope = replyScope(snapshot) ?: return false
+        return canCompose() && message.threadId == scope.threadId && message.messageId in snapshot.replyReadIds &&
+            snapshot.replyReadGeneration == scope.authenticationGeneration
+    }
+    fun selectReply(messageId: String, expected: ServerReplyScope) {
+        val snapshot = current
+        if (snapshot.busy || replyScope(snapshot) != expected) return
+        val message = snapshot.messages.singleOrNull { it.messageId == messageId }?.takeIf(::canReplyTo) ?: return
+        publish(snapshot.copy(replyDraft = ServerReplyDraft(expected, message.quote()), error = null))
+    }
+    fun cancelReply() {
+        if (!current.busy && current.replyDraft != null) publish(current.copy(replyDraft = null, error = null))
+    }
+    private fun replyCurrent(reply: ServerReplyDraft?) = reply == null ||
+        current.replyDraft == reply && reply.scope == replyScope()
+    private fun checkReply(reply: ServerReplyDraft?) {
+        if (!replyCurrent(reply)) throw ServerMemberException("server_member.reply_changed")
+    }
+    private fun checkReplyResult(reply: ServerReplyDraft?, result: ServerMessageSendResult) {
+        if (reply != null && result.thread.threadId != reply.scope.threadId)
+            throw ServerMemberException("server_member.reply_response_invalid", true)
+    }
+    fun setDraft(value: String, start: Int = 0, removed: Int = current.draft.length, inserted: Int = value.length) {
+        if (!canCompose()) return
+        val images = WorkspaceHumanContent.editPositions(current.draftImages, value, start, removed, inserted)
+        rememberImages(images)
+        publish(current.copy(draft = value, draftImages = images))
+    }
     fun fileScope(): String? = current.takeIf { it.session != null && it.selected != null }?.let {
         "${it.identity}\u0000${it.session!!.source}\u0000${it.scopeEpoch}\u0000${it.selected!!.target.json()}"
     }
@@ -657,6 +891,14 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     fun addFiles(files: WorkspaceFiles, expectedScope: String): String? {
         if (outgoingFileScope() != expectedScope) return "server_member.source_changed"
         if (current.busy) return "server_member.busy"
+        if (current.draftImages.isNotEmpty()) {
+            val session = current.session
+            val ticket = epoch
+            if (session != null) scheduler.executeRetirement { files.attachments.forEach {
+                RemoteMediaPayloadCache.removeDraft(payloadPort(session, ticket), it.getJSONObject("file_ref").getString("file_id"))
+            } }
+            return "server_member.mixed_attachments"
+        }
         return runCatching { WorkspaceFiles.from(JSONArray(current.draftFiles?.attachments.orEmpty() + files.attachments)) }.fold(
             onSuccess = { fileDrafts[selectionKey(current.selected)] = it; publish(current.copy(draftFiles = it)); null },
             onFailure = { publish(current.copy(error = "workspace.file_count_limit")); "workspace.file_count_limit" })
@@ -671,6 +913,76 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         publish(current.copy(draftFiles = files))
         if (removed && session != null) scheduler.executeRetirement { RemoteMediaPayloadCache.removeDraft(payloadPort(session, ticket), fileId) }
     }
+    private fun rememberImages(images: List<WorkspacePositionedMedia>, selected: ServerConversationSelection? = current.selected) {
+        val key = selectionKey(selected)
+        if (images.isEmpty()) imageDrafts.remove(key) else imageDrafts[key] = images
+    }
+    fun outgoingImageScope(): String? {
+        val shown = current
+        if (!canCompose() || maintenanceBlocked || shown.draftFiles != null) return null
+        return fileScope()?.let { "$it\u0000${shown.session?.nativeGeneration}\u0000${shown.selected?.threadId}\u0000${authentication?.generation}\u0000$composerRevision" }
+    }
+    fun prepareImagePicker(complete: (String) -> Unit) {
+        val session = current.session ?: return
+        if (current.busy) return
+        if (current.draftFiles != null) { publish(current.copy(error = "server_member.mixed_attachments")); return }
+        val expected = outgoingImageScope() ?: return
+        perform(epoch, {
+            if (!repository.supportsContent(session)) throw ServerMemberException("server.media_unsupported")
+            expected
+        }, busy = false) { result ->
+            result.onSuccess { if (outgoingImageScope() == it && !current.busy) complete(it) }.onFailure(::fail)
+        }
+    }
+    fun addImages(images: List<WorkspacePreparedMedia>, expected: String, offset: Int): String? {
+        if (outgoingImageScope() != expected) return "server_member.source_changed"
+        val newIds = images.map { it.mediaId }
+        val previous = current.draftImages
+        val error = when {
+            current.busy -> "server_member.busy"
+            images.isEmpty() || images.any { it.isSticker } -> "server_member.response_invalid"
+            previous.size + images.size > 4 || (previous.map { it.media.mediaId } + newIds).distinct().size != previous.size + newIds.size ->
+                "server_member.image_count_limit"
+            else -> null
+        }
+        if (error != null) {
+            discardImages(newIds.filterNot { id -> previous.any { it.media.mediaId == id } })
+            return error
+        }
+        val position = WorkspaceHumanContent.safeOffset(current.draft, offset)
+        val combined = (previous + images.map { WorkspacePositionedMedia(position, it) }).sortedBy { it.offset }
+        rememberImages(combined)
+        publish(current.copy(draftImages = combined, error = null))
+        return null
+    }
+    private fun discardImages(ids: List<String>) {
+        val session = current.session ?: return
+        val ticket = epoch
+        scheduler.executeRetirement { ids.forEach {
+            RemoteMediaPayloadCache.command(payloadPort(session, ticket), "release", "lease" to "prepared:$it")
+        } }
+    }
+    fun removeImage(id: String) {
+        if (!canCompose() || current.busy || current.draftImages.none { it.media.mediaId == id }) return
+        val remaining = current.draftImages.filterNot { it.media.mediaId == id }
+        rememberImages(remaining)
+        publish(current.copy(draftImages = remaining, error = null))
+        discardImages(listOf(id))
+    }
+    fun draftHasPendingSend(value: ServerMemberSnapshot = current): Boolean {
+        val candidates = value.intents.filter { it.target == value.selected?.target &&
+            it.replyToMessageId == value.replyDraft?.quote?.messageId &&
+            it.state in setOf(ServerSendState.ATTEMPTING, ServerSendState.UNKNOWN) }
+        if (candidates.isEmpty()) return false
+        return when {
+            value.draftFiles != null -> candidates.any { it.files == value.draftFiles && it.fileText == value.draft }
+            value.draftImages.isNotEmpty() -> {
+                val content = WorkspaceHumanContent.buildOrdered(value.draft, value.draftImages)
+                candidates.any { it.content == content }
+            }
+            else -> candidates.any { it.files == null && it.content == null && it.body == value.draft }
+        }
+    }
     fun loadMessages(older: Boolean = false) {
         val session = current.session ?: return; val thread = current.selected?.threadId ?: return
         val before = if (older) current.messagesNext ?: return else null
@@ -679,12 +991,19 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         perform(epoch, {
             repository.cachedMessages(session, thread) to runCatching { repository.messages(session, thread, before, displayed) }
         }) { result ->
-            if (current.selected?.threadId != thread) { publish(current.copy(busy = false)); return@perform }
+            if (current.session != session || current.selected?.threadId != thread) { publish(current.copy(busy = false)); return@perform }
             result.fold(onSuccess = { (cached, refreshed) ->
             val page = refreshed.getOrNull() ?: cached.takeUnless { older }
             if (refreshed.isSuccess) olderHistoryThread = thread.takeIf { older }
-            if (page != null) publish(current.copy(busy = false, messages = page.messages, messagesNext = page.nextBeforeThreadSequence,
-                error = refreshed.exceptionOrNull()?.let(::errorCode) ?: page.metadataError))
+            if (page != null) {
+                if (page.observedAuthentication?.let { !observeAuthentication(it) } == true) {
+                    fail(ServerMemberException("server_member.source_changed")); return@fold
+                }
+                publish(current.copy(busy = false, messages = page.messages, messagesNext = page.nextBeforeThreadSequence,
+                    replyReadIds = if (refreshed.isSuccess) replyReadIds(page) else emptySet(),
+                    replyReadGeneration = page.observedAuthentication?.generation,
+                    error = refreshed.exceptionOrNull()?.let(::errorCode) ?: page.metadataError))
+            }
             refreshed.exceptionOrNull()?.let(::fail)
         }, onFailure = { fail(it) }) }
     }
@@ -701,18 +1020,29 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     }
     fun submit() {
         val session = current.session ?: return; val selected = current.selected?.takeIf { canCompose() } ?: return
+        if (current.busy) return
         val body = current.draft
-        current.draftFiles?.let { submitFiles(session, selected, body, it); return }
-        if (current.busy || body.isBlank()) return
-        if (current.intents.any { it.target == selected.target && it.body == body &&
-                it.state in setOf(ServerSendState.ATTEMPTING, ServerSendState.UNKNOWN) }) return
+        val reply = current.replyDraft
+        if (!replyCurrent(reply)) { publish(current.copy(error = "server_member.reply_changed")); return }
+        if (draftHasPendingSend()) return
+        current.draftFiles?.let { submitFiles(session, selected, body, it, reply); return }
+        current.draftImages.takeIf { it.isNotEmpty() }?.let { images ->
+            val draft = ImageDraft(body, images)
+            submitContent(session, selected, WorkspaceHumanContent.buildOrdered(body, images),
+                images.sortedBy { it.offset }.map { it.media }, reply, draft)
+            return
+        }
+        if (body.isBlank()) return
         val ticket = epoch
         val cacheIdentity = partition
         perform(ticket, {
-            val intent = lane.begin(session.source, selected.target, body)
+            checkReply(reply)
+            val intent = lane.begin(session.source, selected.target, body, replyToMessageId = reply?.quote?.messageId,
+                replyThreadId = reply?.scope?.threadId)
             val result = try {
-                if (epoch != ticket) throw ServerMemberException("server_member.source_changed")
-                repository.send(session, intent.request())
+                if (epoch != ticket || current.session != session) throw ServerMemberException("server_member.source_changed")
+                checkReply(reply)
+                repository.send(session, intent.request()).also { checkReplyResult(reply, it) }
             } catch (failure: Exception) {
                 lane.failed(intent, failure)
                 throw failure
@@ -729,7 +1059,8 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
             publish(current.copy(busy = false, error = if (shown != null) null else current.error,
                 selected = shown?.copy(threadId = sent.thread.threadId) ?: current.selected, threads = threads,
                 messages = if (shown == null) current.messages else (current.messages + sent.message).distinctBy { it.messageId }.takeLast(WorkspaceStore.MAX_HISTORY_MESSAGES),
-                draft = if (shown != null && current.draft == body) "" else current.draft, intents = value.intents))
+                draft = if (shown != null && current.draft == body) "" else current.draft, intents = value.intents,
+                replyDraft = current.replyDraft.takeUnless { shown != null && it == reply }))
         }, onFailure = {
             if (current.selected?.target == selected.target) fail(it)
             else publish(current.copy(busy = false))
@@ -739,7 +1070,8 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
             }
         }) }
     }
-    private fun submitFiles(session: ServerMemberSession, selected: ServerConversationSelection, body: String, files: WorkspaceFiles) {
+    private fun submitFiles(session: ServerMemberSession, selected: ServerConversationSelection, body: String, files: WorkspaceFiles,
+        reply: ServerReplyDraft?) {
         if (current.busy) return
         val direct = selected.target as? ServerMessageTarget.DirectMember
         if (selected.session != null || direct != null && actorKind(direct.memberId) == ServerActorKind.AI) {
@@ -747,6 +1079,7 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         }
         val projected = files.legacyBody(body)
         if (current.intents.any { it.target == selected.target && it.files == files && it.body == projected &&
+                it.replyToMessageId == reply?.quote?.messageId &&
                 it.state in setOf(ServerSendState.ATTEMPTING, ServerSendState.UNKNOWN) }) return
         val ticket = epoch
         val cacheIdentity = partition
@@ -754,24 +1087,29 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         scheduler.executeAppearance({
             if (ticket != epoch || current.session != session) throw ServerMemberException("server_member.source_changed")
             if (!repository.supportsFiles(session)) throw ServerMemberException("server.files_unsupported")
-            var intent = lane.begin(session.source, selected.target, projected, files = files, fileText = body,
+            checkReply(reply)
+            var intent = lane.begin(session.source, selected.target, projected, replyToMessageId = reply?.quote?.messageId, files = files, fileText = body,
+                replyThreadId = reply?.scope?.threadId,
                 beforePersist = { candidate -> RemoteMediaPayloadCache.sending(payloadPort(session, ticket), candidate.files, candidate.mediaSources, candidate.mutationId,
                     RemoteMediaPayloadCache.scope("server", session.source.workspaceId, selected.threadId ?: "draft"), payloadJournal(session), requireNotNull(candidate.requestFingerprint)) })
             var attempted = false
             val sent = try {
                 RemoteMediaPayloadCache.advance(payloadPort(session, ticket), intent.files, intent.mediaSources, intent.mutationId, "durable")
-                repository.receipt(session, intent) ?: run {
+                (repository.receipt(session, intent) ?: run {
                     val thread = repository.prepareFiles(session, intent)
                     if (ticket != epoch || current.session != session) throw ServerMemberException("server_member.source_changed")
+                    checkReply(reply)
+                    if (reply != null && thread != reply.scope.threadId) throw ServerMemberException("server_member.reply_changed")
                     intent = lane.payloadPhase(intent, RemoteMediaPayloadCache.UPLOADING)
                     RemoteMediaPayloadCache.advance(payloadPort(session, ticket), intent.files, intent.mediaSources, intent.mutationId, "effect_started")
                     client.uploadFiles(session, intent, thread)
                     intent = lane.payloadPhase(intent, RemoteMediaPayloadCache.UPLOADED)
                     RemoteMediaPayloadCache.advance(payloadPort(session, ticket), intent.files, intent.mediaSources, intent.mutationId, "effect_complete")
                     if (ticket != epoch || current.session != session) throw ServerMemberException("server_member.source_changed")
+                    checkReply(reply)
                     attempted = true
                     repository.sendFiles(session, intent)
-                }
+                }).also { checkReplyResult(reply, it) }
             } catch (failure: Exception) {
                 val effect = if (attempted) failure else ServerMemberException(errorCode(failure), false, failure)
                 runCatching { lane.failed(intent, effect) }
@@ -793,7 +1131,8 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
                     threads = (listOf(sent.thread) + current.threads.filterNot { it.threadId == sent.thread.threadId })
                         .sortedWith(compareByDescending<ServerThread> { it.latestWorkspaceEventSequence }.thenBy { it.threadId }),
                     messages = messages, draft = if (same && current.draft == body) "" else current.draft,
-                    draftFiles = if (same && current.draftFiles == files) null else current.draftFiles, intents = value.intents))
+                    draftFiles = if (same && current.draftFiles == files) null else current.draftFiles, intents = value.intents,
+                    replyDraft = current.replyDraft.takeUnless { same && it == reply }))
             }, onFailure = { failure ->
                 fail(failure)
                 perform(ticket, { runCatching { recoverPayloadCache(session, ticket) }; lane.snapshot(session.source) }, busy = false) { rows -> rows.onSuccess { publish(current.copy(intents = it)) } }
@@ -803,34 +1142,47 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     fun sendSticker(prepared: WorkspacePreparedMedia) {
         val session = current.session ?: return
         val selected = current.selected?.takeIf { canCompose() } ?: return
-        if (current.busy) return
-        val content = WorkspaceHumanContent.build("", listOf(prepared))
-        if (current.intents.any { it.target == selected.target && it.content == content && it.state in setOf(ServerSendState.ATTEMPTING, ServerSendState.UNKNOWN) }) return
+        if (current.busy || !prepared.isSticker) return
+        val reply = current.replyDraft
+        if (!replyCurrent(reply)) { publish(current.copy(error = "server_member.reply_changed")); return }
+        submitContent(session, selected, WorkspaceHumanContent.build("", listOf(prepared)), listOf(prepared), reply)
+    }
+    private data class ImageDraft(val text: String, val images: List<WorkspacePositionedMedia>)
+    private fun submitContent(session: ServerMemberSession, selected: ServerConversationSelection, content: WorkspaceContent,
+        images: List<WorkspacePreparedMedia>, reply: ServerReplyDraft?, draft: ImageDraft? = null) {
+        if (current.intents.any { it.target == selected.target && it.content == content && it.replyToMessageId == reply?.quote?.messageId &&
+                it.state in setOf(ServerSendState.ATTEMPTING, ServerSendState.UNKNOWN) }) return
         val ticket = epoch
         val cacheIdentity = partition
         publish(current.copy(busy = true, error = null))
         scheduler.executeAppearance({
             if (ticket != epoch || current.session != session) throw ServerMemberException("server_member.source_changed")
             if (!repository.supportsContent(session)) throw ServerMemberException("server.media_unsupported")
-            var intent = lane.begin(session.source, selected.target, WorkspaceContentProtocol.legacyBody(content.value()), content = content, media = listOf(prepared),
+            checkReply(reply)
+            var intent = lane.begin(session.source, selected.target, WorkspaceContentProtocol.legacyBody(content.value()),
+                replyToMessageId = reply?.quote?.messageId, content = content, media = images,
+                replyThreadId = reply?.scope?.threadId,
                 beforePersist = { candidate -> RemoteMediaPayloadCache.sending(payloadPort(session, ticket), candidate.files, candidate.mediaSources, candidate.mutationId,
                     RemoteMediaPayloadCache.scope("server", session.source.workspaceId, selected.threadId ?: "draft"), payloadJournal(session), requireNotNull(candidate.requestFingerprint)) })
             var messageAttempted = false
             val result = try {
                 RemoteMediaPayloadCache.advance(payloadPort(session, ticket), intent.files, intent.mediaSources, intent.mutationId, "durable")
                 val receipt = repository.receipt(session, intent)
-                if (receipt != null) receipt else {
+                (if (receipt != null) receipt else {
                     val thread = repository.prepareContent(session, intent)
                     if (ticket != epoch || current.session != session) throw ServerMemberException("server_member.source_changed")
+                    checkReply(reply)
+                    if (reply != null && thread != reply.scope.threadId) throw ServerMemberException("server_member.reply_changed")
                     intent = lane.payloadPhase(intent, RemoteMediaPayloadCache.UPLOADING)
                     RemoteMediaPayloadCache.advance(payloadPort(session, ticket), intent.files, intent.mediaSources, intent.mutationId, "effect_started")
-                    client.uploadSticker(session, intent, thread)
+                    client.uploadImages(session, intent, thread)
                     intent = lane.payloadPhase(intent, RemoteMediaPayloadCache.UPLOADED)
                     RemoteMediaPayloadCache.advance(payloadPort(session, ticket), intent.files, intent.mediaSources, intent.mutationId, "effect_complete")
                     if (ticket != epoch || current.session != session) throw ServerMemberException("server_member.source_changed")
+                    checkReply(reply)
                     messageAttempted = true
                     repository.sendContent(session, intent)
-                }
+                }).also { checkReplyResult(reply, it) }
             } catch (failure: Exception) {
                 val effect = if (messageAttempted) failure else ServerMemberException(errorCode(failure), false, failure)
                 runCatching { lane.failed(intent, effect) }
@@ -845,11 +1197,18 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
             result.fold(onSuccess = { value ->
                 val sent = value.result
                 val same = current.selected == selected
+                val clearDraft = same && draft != null && current.draft == draft.text && current.draftImages == draft.images
+                if (draft != null && imageDrafts[selectionKey(selected)] == draft.images) {
+                    rememberImages(emptyList(), selected)
+                    if (drafts[selectionKey(selected)] == draft.text) drafts.remove(selectionKey(selected))
+                }
                 publish(current.copy(busy = false, error = null,
                     selected = if (same) selected.copy(threadId = sent.thread.threadId) else current.selected,
                     threads = (listOf(sent.thread) + current.threads.filterNot { it.threadId == sent.thread.threadId })
                         .sortedWith(compareByDescending<ServerThread> { it.latestWorkspaceEventSequence }.thenBy { it.threadId }),
-                    messages = if (same) (current.messages + sent.message).distinctBy { it.messageId }.takeLast(WorkspaceStore.MAX_HISTORY_MESSAGES) else current.messages, intents = value.intents))
+                    messages = if (same) (current.messages + sent.message).distinctBy { it.messageId }.takeLast(WorkspaceStore.MAX_HISTORY_MESSAGES) else current.messages, intents = value.intents,
+                    draft = if (clearDraft) "" else current.draft, draftImages = if (clearDraft) emptyList() else current.draftImages,
+                    replyDraft = current.replyDraft.takeUnless { same && it == reply }))
             }, onFailure = { failure ->
                 fail(failure)
                 perform(ticket, { runCatching { recoverPayloadCache(session, ticket) }; lane.snapshot(session.source) }, busy = false) { rows -> rows.onSuccess { publish(current.copy(intents = it)) } }
@@ -868,10 +1227,31 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
                 runCatching { recoverPayloadCache(session, ticket) }
                 repository.cachePublished(session, result, cacheIdentity) }
             Pair(result, lane.snapshot(session.source))
-        }) { result -> result.fold(onSuccess = {
-            val error = if (current.selected?.target != intent.target) current.error
-                else if (it.first == null) "server_member.receipt_unavailable" else null
-            publish(current.copy(busy = false, error = error, intents = it.second))
+        }) { result -> result.fold(onSuccess = { (sent, intents) ->
+            val selected = current.selected
+            val same = selected != null && selected.target == intent.target &&
+                (selected.threadId == sent?.thread?.threadId || selected.threadId == null)
+            val reply = current.replyDraft
+            val matchesReply = intent.replyToMessageId == reply?.quote?.messageId
+            val imageDraft = current.draftImages
+            val resolvedHere = same && sent != null && matchesReply
+            val clearImages = resolvedHere && imageDraft.isNotEmpty() &&
+                intent.content == WorkspaceHumanContent.buildOrdered(current.draft, imageDraft)
+            val clearFiles = resolvedHere && intent.files != null && intent.files == current.draftFiles &&
+                intent.fileText == current.draft
+            val clearText = resolvedHere && intent.replyToMessageId != null && intent.files == null && intent.content == null &&
+                current.draftFiles == null && imageDraft.isEmpty() && current.draft == intent.body
+            if (clearImages) rememberImages(emptyList())
+            if (clearFiles) fileDrafts.remove(selectionKey(selected))
+            if (clearImages || clearFiles || clearText) drafts.remove(selectionKey(selected))
+            val error = if (selected?.target != intent.target) current.error else if (sent == null) "server_member.receipt_unavailable" else null
+            publish(current.copy(busy = false, error = error, intents = intents,
+                selected = if (same && sent != null) selected?.copy(threadId = sent.thread.threadId) else selected,
+                messages = if (same && sent != null) (current.messages + sent.message).distinctBy { it.messageId }
+                    .sortedBy { it.threadSequence }.takeLast(WorkspaceStore.MAX_HISTORY_MESSAGES) else current.messages,
+                draft = if (clearImages || clearFiles || clearText) "" else current.draft,
+                draftFiles = if (clearFiles) null else current.draftFiles, draftImages = if (clearImages) emptyList() else imageDraft,
+                replyDraft = reply.takeUnless { resolvedHere }))
         }, onFailure = {
             if (current.selected?.target == intent.target) fail(it)
             else publish(current.copy(busy = false))
@@ -897,6 +1277,8 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
     private fun invalidatesSession(code: String) = code.contains("authentication") || code.contains("member_card") ||
         code.contains("session_invalid") || code.contains("client_owner_stale") || code.contains("tls_rejected") ||
         code.contains("scope") || code.contains("source_changed") || code.contains("response_invalid") || code.contains("response_binding_invalid")
+    private fun guestSourceRevoked(code: String) = invalidatesSession(code) ||
+        code == "server.membership_required" || code == "server.policy_generation_changed"
     private fun invalidatesReadObservation(code: String) = invalidatesSession(code) || code in setOf(
         "remote.connection_failed", "remote.request_send_failed", "remote.response_receive_failed", "remote.session_expired",
         "server.policy_generation_changed", "server.membership_required", "remote.idempotency_response_invalid")
@@ -905,12 +1287,21 @@ internal class ServerMemberOwner(private val client: ServerMemberClient, private
         val code = errorCode(failure)
         if (invalidatesReadObservation(code)) readHealthy = false
         if (current.session != null && invalidatesSession(code)) maintenanceBlocked = true
+        if (guestSourceRevoked(code)) guest?.revoke(notify = false)
         publish(current.copy(busy = false, error = code))
     }
-    private fun publish(value: ServerMemberSnapshot) {
+    private fun publish(snapshot: ServerMemberSnapshot) {
+        val value = if (snapshot.session != null &&
+            (maintenanceBlocked || snapshot.error?.let(::guestSourceRevoked) == true) &&
+            (snapshot.onlineSessionPage != null || snapshot.onlineSessions.any { it.send || it.rename || it.close } ||
+                snapshot.selected?.session?.let { it.send || it.rename || it.close } == true))
+            discardOnlineAuthority(snapshot) else snapshot
         if (value.busy && !current.busy) commandRevision++
         if (value.selected != current.selected || value.messages != current.messages || value.intents != current.intents) messageRevision++
-        current = value.copy(revision = current.revision + 1, scopeEpoch = epoch)
+        if (value.selected != current.selected || value.draft != current.draft || value.draftImages != current.draftImages ||
+            value.draftFiles != current.draftFiles) composerRevision++
+        current = value.copy(revision = current.revision + 1, scopeEpoch = epoch,
+            guest = if (value.session == null) null else guest?.snapshot())
         listeners.forEach { it() }
         schedulePoll()
     }

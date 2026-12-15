@@ -27,6 +27,8 @@ mod tests;
 mod appearance;
 #[path = "server_member_media.rs"]
 mod media;
+#[path = "server_member_guest.rs"]
+mod guest;
 type Result<T> = std::result::Result<T, &'static str>;
 thread_local! {
     static DIAGNOSTICS: std::cell::RefCell<Vec<Value>> = const {std::cell::RefCell::new(Vec::new())};
@@ -80,6 +82,7 @@ fn action_context(owner:&Owner,action:&str) {
 #[derive(Clone)]
 pub(crate) struct NativeScope {
     pub current: CurrentBinding, pub device_id: String, pub device_public_key: String, pub device_license_base64: String,
+    pub personal_workspace_id: String,
     pub metadata_dir: PathBuf, pub store: Arc<crate::ServerAccountGrantStore>,
 }
 #[derive(Deserialize)]
@@ -99,9 +102,12 @@ pub(crate) enum Request {
     RegistrationStatus { current: CurrentBinding, owner_handle: String, epoch: u64 },
     Restore { current: CurrentBinding, server_id: String, workspace_id: String },
     Invoke { current: CurrentBinding, owner_handle: String, epoch: u64, call: ConversationCall },
+    GuestInvoke { current: CurrentBinding, owner_handle: String, epoch: u64, call: guest::GuestCall },
+    GuestMediaDownload { current: CurrentBinding, owner_handle: String, epoch: u64, message_id: String, part_id: String },
     Keepalive { current: CurrentBinding, owner_handle: String, epoch: u64 },
     MediaDownload { current: CurrentBinding, owner_handle: String, epoch: u64, binding: ConversationMediaDownloadBindingV1 },
-    MediaUpload { current: CurrentBinding, owner_handle: String, epoch: u64, binding: ConversationMediaUploadBindingV1 },
+    MediaUpload { current: CurrentBinding, owner_handle: String, epoch: u64, binding: ConversationMediaUploadBindingV1,
+        #[serde(default)] selected_image: bool },
     FileDownload { current: CurrentBinding, owner_handle: String, epoch: u64, binding: ConversationFileDownloadBindingV1 },
     FileUpload { current: CurrentBinding, owner_handle: String, epoch: u64, binding: ConversationFileUploadBindingV1 },
     Close { owner_handle: String, epoch: u64 },
@@ -109,6 +115,7 @@ pub(crate) enum Request {
 struct Owner {
     host: u64, handle: String, epoch: u64, active: AtomicBool, scope: NativeScope, state: Mutex<State>,
     authentication_gate: Mutex<()>, publication_gate: Mutex<()>, pool: RemoteControlPool,
+    guest_relay: Mutex<guest::Relay>,
 }
 #[derive(Clone)]
 struct State {
@@ -172,7 +179,8 @@ fn select(host: u64, handle: &str, epoch: u64, current: Option<&CurrentBinding>)
 fn install(host: u64, scope: NativeScope, state: State) -> Result<Arc<Owner>> {
     let epoch = NEXT_EPOCH.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_add(1)).map_err(|_| STALE)?;
     let owner = Arc::new(Owner {host,handle:random_hex::<16>()?,epoch,active:AtomicBool::new(true),scope,state:Mutex::new(state),
-        authentication_gate:Mutex::new(()),publication_gate:Mutex::new(()),pool:RemoteControlPool::default()});
+        authentication_gate:Mutex::new(()),publication_gate:Mutex::new(()),pool:RemoteControlPool::default(),
+        guest_relay:Mutex::new(guest::Relay::default())});
     owner.check()?;
     let mut owners = owners().lock().map_err(|_| STALE)?;
     if let Some(old) = owners.insert(host, owner.clone()) { old.active.store(false, Ordering::Release); old.pool.clear(); }
@@ -374,6 +382,37 @@ fn metadata_path(scope: &NativeScope, server: &str, workspace: &str) -> PathBuf 
         &scope.device_id, server, workspace)).expect("string tuple"));
     scope.metadata_dir.join(format!("{digest:x}.json"))
 }
+fn saved_member_state(scope:&NativeScope,server_id:&str,workspace_id:&str)->Result<State> {
+    let path=metadata_path(scope,server_id,workspace_id);
+    if fs::metadata(&path).map_err(|_| "server.account_login_required")?.len()>524_288 {return Err("server.client_metadata_invalid");}
+    let metadata:Metadata=serde_json::from_slice(&fs::read(path).map_err(|_|"server.account_login_required")?)
+        .map_err(|_|"server.client_metadata_invalid")?;
+    if metadata.schema_version!=1 || metadata.person_id!=scope.current.formal_person_id || metadata.device_id!=scope.device_id
+        || metadata.server_license.claims.server_id!=server_id || metadata.server_license.claims.workspace_id!=workspace_id {
+        return Err("server.client_metadata_invalid");
+    }
+    verify_known_server_license(&metadata.server_license).map_err(|_|"server.invitation_invalid")?;
+    let mut state=fresh_state(metadata.server_license,metadata.locator);
+    state.card=metadata.member_card;
+    state.application_id=metadata.application_id;
+    validate_card_binding(scope,&state)?;
+    Ok(state)
+}
+fn restore_prepared_selector(scope:&NativeScope,state:&mut State)->Result<()> {
+    // A new invitation supplies the route, not a login. Only the explicit refresh
+    // may select a saved grant, and never across a different signing key or TLS pin.
+    let target=&state.license.claims;
+    let pin=pin_for_state(state)?;
+    let saved=saved_member_state(scope,&target.server_id,&target.workspace_id)?;
+    if saved.license.claims.server_public_key!=target.server_public_key ||
+        saved.license.claims.tls_server_name!=target.tls_server_name ||
+        saved.license.claims.tls_certificate_sha256!=pin.fingerprint().as_str() {
+        return Err("server.account_login_required");
+    }
+    state.card=saved.card;
+    state.application_id=saved.application_id;
+    Ok(())
+}
 fn save_metadata(owner: &Owner, state: &State) -> Result<()> {
     diagnostic("native_persistence",||save_metadata_inner(owner,state))
 }
@@ -414,7 +453,7 @@ fn validate_card(scope: &NativeScope, state: &State) -> Result<()> {
     Ok(())
 }
 #[derive(Clone,Copy)]
-enum AuthenticationReason {Explicit,Missing,ReplaceGeneration(u64)}
+enum AuthenticationReason {Explicit,RefreshPrepared,Missing,ReplaceGeneration(u64)}
 fn authenticate(owner: &Owner, password: Option<ServerAccountAuthentication>, deadline:Instant) -> Result<Value> {
     authenticate_for(owner,password,deadline,AuthenticationReason::Explicit)
 }
@@ -426,7 +465,7 @@ fn authenticate_inner(owner: &Owner, password: Option<ServerAccountAuthenticatio
     owner.check()?;
     if Instant::now()>=deadline {return Err("remote.connection_failed");}
     let mut state=owner.state.lock().map_err(|_|STALE)?.clone();
-    let may_reuse=match reason {AuthenticationReason::Explicit=>false,AuthenticationReason::Missing=>true,
+    let may_reuse=match reason {AuthenticationReason::Explicit|AuthenticationReason::RefreshPrepared=>false,AuthenticationReason::Missing=>true,
         AuthenticationReason::ReplaceGeneration(generation)=>state.authentication_generation!=generation};
     if may_reuse && session_view_inner(owner,&state).is_ok() {return session_view(owner,&state);}
     {
@@ -438,6 +477,10 @@ fn authenticate_inner(owner: &Owner, password: Option<ServerAccountAuthenticatio
     }
     owner.pool.clear();
     let explicit_password = password.is_some();
+    if matches!(reason,AuthenticationReason::RefreshPrepared) && !explicit_password &&
+        state.policy.is_some() && state.card.is_none() && state.application_id.is_none() {
+        restore_prepared_selector(&owner.scope,&mut state)?;
+    }
     if password.is_none() { validate_card_binding(&owner.scope, &state)?; }
     let account = match password {
         Some(account) => Some(account),
@@ -731,15 +774,7 @@ pub(crate) fn dispatch(host: u64, request: Request, account_secret: &[u8], join_
         }
         Request::Restore {current,server_id,workspace_id} => {
             let scope = capture(host,&current)?;
-            let path = metadata_path(&scope,&server_id,&workspace_id);
-            if fs::metadata(&path).map_err(|_| "server.account_login_required")?.len() > 524_288 { return Err("server.client_metadata_invalid"); }
-            let metadata: Metadata = serde_json::from_slice(&fs::read(path).map_err(|_| "server.account_login_required")?).map_err(|_| "server.client_metadata_invalid")?;
-            if metadata.schema_version != 1 || metadata.person_id != scope.current.formal_person_id || metadata.device_id != scope.device_id
-                || metadata.server_license.claims.server_id != server_id || metadata.server_license.claims.workspace_id != workspace_id { return Err("server.client_metadata_invalid"); }
-            verify_known_server_license(&metadata.server_license).map_err(|_| "server.invitation_invalid")?;
-            let mut state = fresh_state(metadata.server_license,metadata.locator);
-            state.card=metadata.member_card; state.application_id=metadata.application_id;
-            validate_card_binding(&scope,&state)?;
+            let state=saved_member_state(&scope,&server_id,&workspace_id)?;
             let owner = install(host,scope,state)?;
             authenticate(&owner,None,Instant::now()+Duration::from_secs(15))
         }
@@ -750,13 +785,25 @@ pub(crate) fn dispatch(host: u64, request: Request, account_secret: &[u8], join_
             auth.validate().map_err(|_| INVALID)?;
             authenticate(&owner,Some(auth),Instant::now()+Duration::from_secs(15))
         }
-        Request::ConnectRefresh {current,owner_handle,epoch} | Request::RegistrationStatus {current,owner_handle,epoch} => {
+        Request::ConnectRefresh {current,owner_handle,epoch} => {
+            let owner = select(host,&owner_handle,epoch,Some(&current))?;
+            authenticate_for(&owner,None,Instant::now()+Duration::from_secs(15),AuthenticationReason::RefreshPrepared)
+        }
+        Request::RegistrationStatus {current,owner_handle,epoch} => {
             let owner = select(host,&owner_handle,epoch,Some(&current))?;
             authenticate(&owner,None,Instant::now()+Duration::from_secs(15))
         }
         Request::Invoke {current,owner_handle,epoch,call} => {
             let owner = select(host,&owner_handle,epoch,Some(&current))?;
             invoke(&owner,&call,attempted)
+        }
+        Request::GuestInvoke {current,owner_handle,epoch,call} => {
+            let owner = select(host,&owner_handle,epoch,Some(&current))?;
+            guest::invoke(&owner,&call,attempted)
+        }
+        Request::GuestMediaDownload {current,owner_handle,epoch,message_id,part_id} => {
+            let owner = select(host,&owner_handle,epoch,Some(&current))?;
+            guest::download(&owner,&message_id,&part_id)
         }
         Request::Keepalive {current,owner_handle,epoch}=>{
             let owner=select(host,&owner_handle,epoch,Some(&current))?;
@@ -766,9 +813,9 @@ pub(crate) fn dispatch(host: u64, request: Request, account_secret: &[u8], join_
             let owner=select(host,&owner_handle,epoch,Some(&current))?;
             media::download(&owner,binding)
         }
-        Request::MediaUpload {current,owner_handle,epoch,binding}=>{
+        Request::MediaUpload {current,owner_handle,epoch,binding,selected_image}=>{
             let owner=select(host,&owner_handle,epoch,Some(&current))?;
-            media::upload(&owner,binding)
+            media::upload(&owner,binding,selected_image)
         }
         Request::FileDownload {current,owner_handle,epoch,binding}=>{
             let owner=select(host,&owner_handle,epoch,Some(&current))?;
@@ -871,6 +918,7 @@ pub(crate) unsafe fn call(host: u64, input: *const u8, input_len: usize,
         let input = unsafe {crate::input_bytes_with_limit(input,input_len,393_216)}.ok_or(INVALID)?;
         let request: Request = diagnostic("native_dto",||serde_json::from_slice(input).map_err(|_| INVALID))?;
         if let Request::Invoke {call,..} = &request {mutation_id=call.mutation_id().map(str::to_owned);}
+        if let Request::GuestInvoke {call,..} = &request {mutation_id=call.mutation_id().map(str::to_owned);}
         let secret = |ptr: *const u8, len: usize, limit: usize| -> Result<zeroize::Zeroizing<Vec<u8>>> {
             if len == 0 { return Ok(zeroize::Zeroizing::new(Vec::new())); }
             if ptr.is_null() || len > limit { return Err(INVALID); }

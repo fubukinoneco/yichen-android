@@ -1,6 +1,7 @@
 package com.yichen.android.workspace
 
 import android.os.Looper
+import android.os.SystemClock
 import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,6 +41,7 @@ class WorkspaceTransport internal constructor(
 
     private val stateGate = Any()
     private val socket = AtomicReference<Socket?>(null)
+    private var socketActivityMillis: Long? = null // Guarded by stateGate.
     private val epoch = AtomicLong(0)
     private val sessionHandle = AtomicReference<String?>(null)
     @Volatile private var session: JSONObject? = null
@@ -54,11 +56,14 @@ class WorkspaceTransport internal constructor(
     private var failureObserver: ((JSONObject) -> Unit)? = null
     private var failureContext: JSONObject? = null
     private var pendingActivationPermit = activationPermit
+    private var activationControlPinned = false
     private var appearanceBinding: AppearanceTransportBinding? = null
     private var pendingAppearanceRetirement: AppearanceTransportBinding? = null
     private var scopeStatusUnsupported = false
+    @Volatile private var rosterUnsupported = false
     private var contentCapability: Boolean? = null
     private var filesCapability: Boolean? = null
+    @Volatile private var presentationCapability: Boolean? = null
 
     /** Issued only by this transport from its current authenticated socket, never a locator DTO. */
     internal class AppearanceTransportBinding internal constructor(
@@ -394,12 +399,35 @@ class WorkspaceTransport internal constructor(
     internal fun invalidateSession(code:String) {if(invalidatesSession(code)) close()}
 
     private fun batchTls(locator:WorkspaceLocator,peer:JSONObject,expectedEpoch:Long):SSLSocket {
-        val factory=tlsForChecks ?: return openTls(locator,peer,expectedEpoch)
-        val tls=factory(locator,peer,expectedEpoch)
-        synchronized(stateGate) {
-            try {live(expectedEpoch);socket.set(tls)} catch(error:Exception) {tls.close();throw error}
-        }
+        val tls=tlsForChecks?.invoke(locator,peer,expectedEpoch)?.also { checked ->
+            synchronized(stateGate) {
+                try {live(expectedEpoch);socket.set(checked)} catch(error:Exception) {checked.close();throw error}
+            }
+        } ?: openTls(locator,peer,expectedEpoch)
+        recordSocketActivity(tls,expectedEpoch)
         return tls
+    }
+
+    private fun recordSocketActivity(tls: SSLSocket, expectedEpoch: Long) {
+        synchronized(stateGate) {
+            if (epoch.get() == expectedEpoch && socket.get() === tls) socketActivityMillis = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun refreshIndependentControlSocket(verified: JSONObject, expectedEpoch: Long): Long {
+        if (activationControlPinned) return expectedEpoch
+        val stale = synchronized(stateGate) {
+            live(expectedEpoch)
+            val tls = socket.get() as? SSLSocket ?: throw WorkspaceException("workspace.disconnected")
+            tls.isClosed || socketActivityMillis?.let { SystemClock.elapsedRealtime() - it >= CONTROL_IDLE_REUSE_MS } == true
+        }
+        if (!stale) return expectedEpoch
+        val locator = WorkspaceProtocol.locator(connectedLocator ?: throw WorkspaceException("workspace.session_required"))
+        // No business frame was sent. Reopen pinned TLS without renewing the authenticated session.
+        val reopenedEpoch = releaseSocket(expectedEpoch)
+        verifyLocalCredential(native("public_credential", JSONObject(), reopenedEpoch))
+        batchTls(locator, verified, reopenedEpoch)
+        return reopenedEpoch
     }
 
     @Synchronized
@@ -414,6 +442,23 @@ class WorkspaceTransport internal constructor(
             catch (failure: WorkspaceException) {
                 if (operation == "scope_status" && failure.code == "workspace.operation_unsupported") scopeStatusUnsupported = true
                 throw failure
+            }
+        }
+    }
+
+    @Synchronized
+    internal fun readRoster(peer: JSONObject): WorkspaceRoster? {
+        if (clientVersion != WorkspaceOriginProtocol.CLIENT_VERSION || rosterUnsupported) return null
+        val operation = WorkspaceOriginProtocol.ROSTER_OPERATION
+        return observed(wireOperation(operation)) {
+            var roster: WorkspaceRoster? = null
+            try {
+                callUnobserved(peer, operation, JSONObject()) { roster = it }
+                roster
+            } catch (failure: WorkspaceException) {
+                if (failure.code != "workspace.operation_unsupported") throw failure
+                rosterUnsupported = true
+                null
             }
         }
     }
@@ -440,6 +485,22 @@ class WorkspaceTransport internal constructor(
         }
     }
 
+    internal fun presentationSupported(peer: JSONObject): Boolean {
+        if (clientVersion != WorkspaceOriginProtocol.CLIENT_VERSION) return false
+        presentationCapability?.let { return it }
+        return try {
+            WorkspacePresentationProtocol.capabilities(call(peer, WorkspacePresentationProtocol.CAPABILITIES, JSONObject()))
+            true.also { presentationCapability = it }
+        } catch (failure: WorkspaceException) {
+            if (failure.code != "workspace.operation_unsupported") throw failure
+            false.also { presentationCapability = it }
+        }
+    }
+
+    internal fun presentationSession(): String? = sessionHandle.get()?.takeIf {
+        presentationCapability == true && current() && session?.let(::sessionCurrent) == true && holdsSession(it)
+    }
+
     private fun wireOperation(operation: String) =
         if (operation == WorkspaceOriginProtocol.KEEPALIVE_OPERATION) operation else "pdi.$operation"
 
@@ -455,21 +516,24 @@ class WorkspaceTransport internal constructor(
             if (!holdsSession(handle) || connectedPeerInput != WorkspaceProtocol.canonical(peer))
                 throw WorkspaceException("workspace.scope_changed")
         }
-        unchanged()
-        val paused = runtime.invoke("activation_pause", JSONObject().put("session_handle", handle))
-        unchanged()
-        require(paused.keys().asSequence().toSet() == setOf("paused", "activation_handle") && paused.opt("paused") == true)
-        val phase = workspaceString(paused, "activation_handle", 512)
-        val stopped = callUnobserved(peer, "stop_accepting", JSONObject().put("accepting", false))
-        unchanged()
-        if (stopped.opt("accepting") != false) throw WorkspaceException("workspace.peer_stop_unconfirmed")
-        settleAccepted(handle)
-        unchanged()
-        val permit = runtime.invoke("activation_prepare_v3", JSONObject().put("session_handle", handle)
-            .put("activation_handle", phase).put("stop_response", JSONObject().put("accepting", false)))
-        unchanged()
-        require(permit.keys().asSequence().toSet() == setOf("activation_permit"))
-        workspaceString(permit, "activation_permit", 512)
+        activationControlPinned = true
+        try {
+            unchanged()
+            val paused = runtime.invoke("activation_pause", JSONObject().put("session_handle", handle))
+            unchanged()
+            require(paused.keys().asSequence().toSet() == setOf("paused", "activation_handle") && paused.opt("paused") == true)
+            val phase = workspaceString(paused, "activation_handle", 512)
+            val stopped = callUnobserved(peer, "stop_accepting", JSONObject().put("accepting", false))
+            unchanged()
+            if (stopped.opt("accepting") != false) throw WorkspaceException("workspace.peer_stop_unconfirmed")
+            settleAccepted(handle)
+            unchanged()
+            val permit = runtime.invoke("activation_prepare_v3", JSONObject().put("session_handle", handle)
+                .put("activation_handle", phase).put("stop_response", JSONObject().put("accepting", false)))
+            unchanged()
+            require(permit.keys().asSequence().toSet() == setOf("activation_permit"))
+            workspaceString(permit, "activation_permit", 512)
+        } finally { activationControlPinned = false }
     }
 
     /** Only this authenticated TLS reload may seed the private ephemeral source seal. */
@@ -516,7 +580,8 @@ class WorkspaceTransport internal constructor(
         native("release_issued_sources", JSONObject().put("session_handle", handle).put("source_handles", handles), expectedEpoch)
     }
 
-    private fun callUnobserved(peer: JSONObject, operation: String, input: JSONObject): JSONObject {
+    private fun callUnobserved(peer: JSONObject, operation: String, input: JSONObject,
+        onRoster: ((WorkspaceRoster) -> Unit)? = null): JSONObject {
         background()
         if(operation !in WorkspaceProtocol.OPERATIONS) throw WorkspaceException("workspace.operation_unsupported")
         val payload = if (operation == WorkspaceOriginProtocol.LIVE_POLL_OPERATION) JSONObject(WorkspaceProtocol.canonical(input)) else input
@@ -529,14 +594,20 @@ class WorkspaceTransport internal constructor(
             if(state!=null && !sessionCurrent(state)) throw WorkspaceException("workspace.session_expired")
             if(state==null || connectedPeerId!=peerId || connectedLocator!=peer.optString("locator") ||
                 connectedPeerInput!=WorkspaceProtocol.canonical(peer) || socket.get()==null) connect(peer,desiredTtl)
-            val expectedEpoch=epoch.get()
+            val original = if (operation in setOf("file_publish_v1","content_publish_v1")) payload.getJSONObject("request") else payload
+            if (operation in setOf("publish","file_publish_v1","content_publish_v1") && original.has("reply_to_message_id")) {
+                val handle = sessionHandle.get() ?: throw WorkspaceException("workspace.session_required")
+                if (!presentationSupported(peer)) throw WorkspaceException("workspace.reply_unsupported")
+                if (!holdsSession(handle)) throw WorkspaceException("workspace.scope_changed")
+            }
+            var expectedEpoch=epoch.get()
             live(expectedEpoch)
             val authenticated=session ?: throw WorkspaceException("workspace.session_required")
             val verified=verifiedPeer ?: throw WorkspaceException("workspace.session_required")
             diagnosticSource(verified)
             val credential=native("public_credential",JSONObject(),expectedEpoch)
             verifyLocalCredential(credential)
-            (if (operation == "file_publish_v1") payload.getJSONObject("request").getJSONObject("author") else payload.optJSONObject("author"))?.let {author ->
+            original.optJSONObject("author")?.let {author ->
                 if(author.optString("actor_id")!=WorkspaceOriginProtocol.nativeHumanActor(credential,clientVersion) || author.optString("actor_kind")!="human" ||
                     author.optString("source_device_id")!=credential.getString("device_id") ||
                     author.optString("source_workspace_id")!=credential.getString("source_workspace_id")) throw WorkspaceException("workspace.author_mismatch")
@@ -546,6 +617,9 @@ class WorkspaceTransport internal constructor(
             val requestId=WorkspaceProtocol.id()
             val trace=trace()
             val sessionOperation = operation in OnlineSessionProtocol.operations
+            val optionalOperation = sessionOperation || operation == "scope_status" ||
+                operation == WorkspaceOriginProtocol.ROSTER_OPERATION || operation in WorkspacePresentationProtocol.operations ||
+                operation in WorkspaceContentProtocol.operations || operation in WorkspaceFilesProtocol.operations
             val sourceWorkspace = verified.getString("workspace_id")
             if (sessionOperation) OnlineSessionProtocol.request(operation, payload, "personal", sourceWorkspace)
             val mutation=operation in WorkspaceProtocol.MUTATIONS
@@ -569,15 +643,17 @@ class WorkspaceTransport internal constructor(
                     .put("request_fingerprint",WorkspaceProtocol.sha256(WorkspaceProtocol.canonical(payload).toByteArray(Charsets.UTF_8)))
                     .put("scope","pdi.$operation"))
             }
-            val tls=socket.get() as? SSLSocket ?: throw WorkspaceException("workspace.disconnected")
             val messageId=WorkspaceProtocol.id()
             val frame=WorkspaceProtocol.encodeFrame(WorkspaceProtocol.envelope(messageId,JSONObject().put("kind","session").put("request",request)))
+            expectedEpoch=refreshIndependentControlSocket(verified,expectedEpoch)
+            if(!sessionCurrent(authenticated)) throw WorkspaceException("workspace.session_expired")
+            val tls=socket.get() as? SSLSocket ?: throw WorkspaceException("workspace.disconnected")
             live(expectedEpoch)
             submitted=mutation
             val response=exchangeFrame(tls,messageId,frame,expectedEpoch)
             if(response.optString("kind")=="failure") {
                 val failure=response.optJSONObject("error") ?: throw WorkspaceException("workspace.protocol_invalid",mutation)
-                submitted=false;remoteFailure(failure,mutation, sessionOperation || operation == "scope_status" || operation in WorkspaceContentProtocol.operations || operation in WorkspaceFilesProtocol.operations)
+                submitted=false;remoteFailure(failure,mutation,optionalOperation)
             }
             if(response.optString("kind")!="session") WorkspaceProtocol.fail("incompatible")
             val result=response.optJSONObject("response") ?: WorkspaceProtocol.fail()
@@ -587,7 +663,7 @@ class WorkspaceTransport internal constructor(
             val outcome=result.optJSONObject("outcome") ?: WorkspaceProtocol.fail()
             if(outcome.optString("status")=="failed") {
                 val failure=outcome.optJSONObject("error") ?: throw WorkspaceException("workspace.protocol_invalid",mutation)
-                submitted=false;remoteFailure(failure,mutation, sessionOperation || operation == "scope_status" || operation in WorkspaceContentProtocol.operations || operation in WorkspaceFilesProtocol.operations)
+                submitted=false;remoteFailure(failure,mutation,optionalOperation)
             }
             if(outcome.optString("status")!="succeeded") WorkspaceProtocol.fail()
             val data=outcome.optJSONObject("data") ?: WorkspaceProtocol.fail()
@@ -602,6 +678,9 @@ class WorkspaceTransport internal constructor(
                         receipt.opt("origin") !in setOf("executed", "reused")) WorkspaceProtocol.fail()
                     OnlineSessionProtocol.receipt(operation, payload, data, "personal", sourceWorkspace)
                 }
+            } else if (operation == WorkspaceOriginProtocol.ROSTER_OPERATION) {
+                val roster = WorkspaceRoster.read(data, verified.getString("person_id"), verified.getString("device_id"), sourceWorkspace)
+                onRoster?.invoke(roster)
             } else WorkspaceProtocol.validateResult(operation,payload,data,clientVersion)
             if (operation == WorkspaceOriginProtocol.LIVE_POLL_OPERATION) data.optJSONObject("event")?.let {
                 if (it.get("workspace_id") != verified.get("workspace_id")) WorkspaceProtocol.fail("source_mismatch")
@@ -704,7 +783,7 @@ class WorkspaceTransport internal constructor(
                 tls.soTimeout=remaining.coerceAtMost(WorkspaceProtocol.IO_TIMEOUT_MS.toLong()).coerceAtLeast(1).toInt()
             }
             live(expectedEpoch)
-            return WorkspaceProtocol.unwrap(value,id)
+            return WorkspaceProtocol.unwrap(value,id).also { recordSocketActivity(tls,expectedEpoch) }
         } finally {timeout.cancel(false)}
     }
 
@@ -752,16 +831,21 @@ class WorkspaceTransport internal constructor(
     }
 
     /** End a bounded TLS batch without retiring its native session or presence evidence. */
-    fun releaseSocket() {
+    fun releaseSocket() { releaseSocket(null) }
+
+    private fun releaseSocket(expectedEpoch: Long?): Long {
         val retired=synchronized(stateGate) {
-            epoch.incrementAndGet()
+            expectedEpoch?.let(::live)
+            val nextEpoch=epoch.incrementAndGet()
             val binding=appearanceBinding
             if (binding != null && appearancePort != null) pendingAppearanceRetirement=binding
             appearanceBinding=null
-            socket.getAndSet(null) to binding
+            socketActivityMillis=null
+            Triple(socket.getAndSet(null),binding,nextEpoch)
         }
         try {retired.first?.close()} catch(_:Exception) {}
         retired.second?.let(::retireAppearance)
+        return retired.third
     }
 
     override fun close() {
@@ -770,7 +854,9 @@ class WorkspaceTransport internal constructor(
             val binding=appearanceBinding
             if (binding != null && appearancePort != null) pendingAppearanceRetirement=binding
             val value=Triple(socket.getAndSet(null),sessionHandle.getAndSet(null),binding)
-            session=null;verifiedPeer=null;localCredential=null;connectedPeerId=null;connectedLocator=null;contentCapability=null;filesCapability=null
+            socketActivityMillis=null
+            session=null;verifiedPeer=null;localCredential=null;connectedPeerId=null;connectedLocator=null;contentCapability=null;filesCapability=null;presentationCapability=null
+            rosterUnsupported = false
             appearanceBinding=null
             connectedResult=null;connectedPeerInput=null
             value
@@ -855,8 +941,10 @@ class WorkspaceTransport internal constructor(
     }
 
     companion object {
+        // A Personal Host closes control TLS after 15 seconds idle. Leave time for the next frame to reach it.
+        private const val CONTROL_IDLE_REUSE_MS = 12_000L
         private val DIAGNOSTIC_ID = Regex("[A-Za-z0-9_-]{1,256}")
-        private val DIAGNOSTIC_CODE = Regex("(?:(?:workspace|remote|identity|mobile|xingshi)\\.[A-Za-z0-9_.-]{1,128}|transfer\\.request_not_found)")
+        private val DIAGNOSTIC_CODE = Regex("(?:(?:workspace|remote|identity|mobile|xingshi)\\.[A-Za-z0-9_.-]{1,128}|transfer\\.request_not_found|conversation\\.(?:target_offline|files_target_unsupported|file_not_found|session_closed|session_revision_conflict|mutation_conflict|not_found|forbidden|invalid_request))")
         private fun invalidatesSession(code:String):Boolean = code.startsWith("identity.") || code in setOf(
             "workspace.scope_changed", "workspace.identity_unavailable", "workspace.session_required",
             "workspace.session_expired", "workspace.session_handle_stale", "workspace.peer_handle_stale",

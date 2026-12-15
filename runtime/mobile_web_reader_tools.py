@@ -6,9 +6,9 @@ from core.beichen_hub.capabilities.provider import CapabilityRegistration
 from core.beichen_hub.capabilities.execution_evidence import ToolExecutionOriginKind
 from core.beichen_hub.contracts import CapabilityDefinition, CapabilityExposureMode, CapabilityFailurePolicy, CapabilitySideEffect
 from core.beichen_hub.errors import HubRuntimeError
+from mobile_web_citations import CAPABILITY_ID, TOOL_NAME, add_public_read_receipt, canonical_public_url, native_read_can_cite
 from mobile_web_reader import MAX_TEXT_CHARS, read_webpage
 
-CAPABILITY_ID = "xsy.network.read_webpage"
 PACKAGE_ID = "beichen.behavior.information.documents"
 SCHEMA = {"type": "object", "properties": {
     "url": {"type": "string", "minLength": 1, "maxLength": 4096, "description": "要读取正文的公开HTTP/HTTPS页面链接。"},
@@ -47,7 +47,7 @@ class MobileWebReaderProvider:
         install_web_reader_metadata()
     def load(self):
         return (CapabilityRegistration(definition=CapabilityDefinition(capability_id=CAPABILITY_ID,
-            llm_name="xsy_network_read_webpage", description=DESCRIPTION, package_id=PACKAGE_ID,
+            llm_name=TOOL_NAME, description=DESCRIPTION, package_id=PACKAGE_ID,
             input_schema=SCHEMA, strict=True, side_effect=CapabilitySideEffect.READ,
             failure_policy=CapabilityFailurePolicy.CONTINUE, timeout_seconds=30), handler=self),)
     def execute(self, arguments, context):
@@ -65,7 +65,19 @@ class MobileWebReaderProvider:
             record = self.host.trusted_run(str(context.run_id), read_only=True)
             if record.root_event != context.root_event or record.state.status.value != "running":
                 raise HubRuntimeError("mobile.web_reader.run_revoked", "Web reading requires the original active Run.")
-        with self.host.identity.authenticated_operation(): validate()
-        result = self.read(arguments["url"], max_chars=arguments.get("max_chars", 12000), cancelled=context.is_cancelled)
-        with self.host.identity.authenticated_operation(): validate()
-        return {**result, "route": "webpage_read_succeeded" if result.get("success") is True else "webpage_read_failed"}
+            return record
+        url = canonical_public_url(arguments["url"])
+        with self.host.identity.authenticated_operation():
+            record = validate()
+            inspect = url is not None and native_read_can_cite(self.host, record, context, binding)
+        kwargs = {"inspect_public": True} if inspect else {}
+        result = self.read(arguments["url"], max_chars=arguments.get("max_chars", 12000),
+                           cancelled=context.is_cancelled, **kwargs)
+        with self.host.identity.authenticated_operation():
+            record = validate()
+            result = dict(result)
+            public_body = result.pop("_native_citation_body", None) is True
+            output = {**result, "route": "webpage_read_succeeded" if result.get("success") is True else "webpage_read_failed"}
+            if inspect and public_body and native_read_can_cite(self.host, record, context, binding):
+                return add_public_read_receipt(output, url=url)
+            return output

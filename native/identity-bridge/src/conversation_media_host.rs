@@ -1,6 +1,6 @@
 //! Reuse the original private PDI capture and its retirement/epoch fences.
 use super::*;
-use crate::conversation_media_client::{Request as MediaRequest,Command,Task};
+use crate::conversation_media_client::{Request as MediaRequest,Command,PersonalSelectedImage,Task};
 use yichen_contracts::*;
 use yichen_contracts::TransferManagementRequest as Action;
 
@@ -27,11 +27,13 @@ impl Host {
     pub(crate) fn conversation_media_control(&mut self,request:&MediaRequest)->Result<Value> {
         let (session,endpoint,root)=self.media_current(request)?;
         match &request.command {
-            Command::Capture {binding,local_path,retain_for_run}=>{
+            Command::Capture {binding,local_path,retain_for_run,selected_image_fingerprint}=>{
                 let (context,handle)=Task::capture_identity(&session,binding,local_path.as_deref())?;
+                let personal_image=selected_image_fingerprint.as_deref()
+                    .map(|fingerprint|PersonalSelectedImage::checked(&request.current,&session,binding,fingerprint,&root)).transpose()?;
                 let slot=self.appearance_control.as_mut().expect("authorized capture");
                 if let Some(existing)=slot.media.get_mut(&handle) {
-                    if existing.binding!=*binding || existing.context!=context {return Err("transfer.conflict".into());}
+                    if existing.binding!=*binding || existing.context!=context || existing.personal_image!=personal_image {return Err("transfer.conflict".into());}
                     existing.session.require_same_current(&session,now_ms()?).map_err(str::to_owned)?;
                     if existing.running {return Err("transfer.effect_uncertain".into());}
                     existing.epoch=request.transport_epoch;existing.endpoint=endpoint;
@@ -49,7 +51,7 @@ impl Host {
                     existing.prepared=None;
                     return Ok(json!({"task_handle":handle,"enqueue":existing.enqueue,"descriptor":existing.descriptor,"existing":true,"finish_started":existing.finish_started}));
                 }
-                let mut task=Task::new(session,endpoint,request.transport_epoch,binding.clone(),local_path.clone(),&root)?;
+                let mut task=Task::new(session,endpoint,request.transport_epoch,binding.clone(),local_path.clone(),&root,personal_image)?;
                 task.retain_for_run=*retain_for_run;
                 if *retain_for_run && task.descriptor.direction==TransferDirection::Download && task.destination.is_file() {
                     let lease=crate::conversation_media_client::download_lease(binding,&task.enqueue.operation_id,true);

@@ -1,0 +1,133 @@
+{
+  "esbuild": "0.28.1",
+  "desktopInputs": {
+    "apps/yichen-desktop-ui/src/ai/expression/html-vm-worker.ts": "06a50b4c74c9c20ed3018e746706fc6618ae2262c7117e3d89035e54780239e7",
+    "apps/yichen-desktop-ui/src/ai/expression/html-vm-guest.js": "8003ce9dc70d3780f6f9038f883c4e6b52a35a1654d73d8e8f775076bf29e330",
+    "apps/yichen-desktop-ui/src/ai/expression/html-vm-guest-builtins.js": "3da5c4a8633739b9b1875c78ce228fb72a04e0558d8d16bec446f4607d2a2a67"
+  },
+  "androidHost": {
+    "wasmCompilation": "synchronous",
+    "trustedDomBootstrapMs": 2000
+  },
+  "packages": [
+    {
+      "name": "@jitl/quickjs-ffi-types",
+      "version": "0.32.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@jitl/quickjs-singlefile-cjs-release-sync",
+      "version": "0.32.0",
+      "license": "MIT"
+    },
+    {
+      "name": "boolbase",
+      "version": "2.0.0",
+      "license": "ISC"
+    },
+    {
+      "name": "css-select",
+      "version": "7.0.0",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "css-what",
+      "version": "8.1.0",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "cssomnom",
+      "version": "0.1.12",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "dom-serializer",
+      "version": "2.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "dom-serializer",
+      "version": "3.2.0",
+      "license": "MIT"
+    },
+    {
+      "name": "domelementtype",
+      "version": "2.3.0",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "domelementtype",
+      "version": "3.0.0",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "domhandler",
+      "version": "5.0.3",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "domhandler",
+      "version": "6.0.1",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "domutils",
+      "version": "3.2.2",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "domutils",
+      "version": "4.1.2",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "entities",
+      "version": "4.5.0",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "entities",
+      "version": "7.0.1",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "entities",
+      "version": "9.0.0",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "html-escaper",
+      "version": "3.0.3",
+      "license": "MIT"
+    },
+    {
+      "name": "htmlparser2",
+      "version": "10.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "linkedom",
+      "version": "0.18.15",
+      "license": "ISC"
+    },
+    {
+      "name": "nth-check",
+      "version": "3.0.1",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "name": "quickjs-emscripten-core",
+      "version": "0.32.0",
+      "license": "MIT"
+    },
+    {
+      "name": "uhyphen",
+      "version": "0.2.0",
+      "license": "ISC"
+    }
+  ],
+  "worker": {
+    "bytes": 1257364,
+    "sha256": "fe1ca5ebfaaf9781e2e4b2da32fc202256f358f8007d84c3af14ad30fe6985aa"
+  }
+}

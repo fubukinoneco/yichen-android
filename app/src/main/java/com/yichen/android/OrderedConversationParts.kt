@@ -31,4 +31,24 @@ internal object OrderedConversationParts {
             }
         }
     }
+
+    /** Only adjacent text within this message shares a Markdown source. Media IDs stay untouched. */
+    fun mergeAdjacentText(parts: List<OrderedConversationPart>): List<OrderedConversationPart> = buildList {
+        var index = 0
+        while (index < parts.size) {
+            val first = parts[index++]
+            if (first !is OrderedConversationPart.Text || parts.getOrNull(index) !is OrderedConversationPart.Text) {
+                add(first)
+                continue
+            }
+            add(first.copy(text = buildString {
+                append(first.text)
+                while (index < parts.size) {
+                    val next = parts[index] as? OrderedConversationPart.Text ?: break
+                    append(next.text)
+                    index++
+                }
+            }))
+        }
+    }
 }

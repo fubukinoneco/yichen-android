@@ -164,7 +164,7 @@ internal class ConversationStore(context: Context) {
             check(cursor.moveToFirst())
             arrayOf(cursor.getString(0), cursor.getInt(1), cursor.getInt(2), cursor.getLong(3))
         }
-        val messages = db.query("ui_messages", arrayOf("role", "text", "is_error", "truncated", "progress_phase", "progress_status", "tool_name", "tool_call_id", "audio_path", "input_modality", "source_run_id", "source_inbound_event_id", "attachment_projection"),
+        val messages = db.query("ui_messages", arrayOf("role", "text", "is_error", "truncated", "progress_phase", "progress_status", "tool_name", "tool_call_id", "audio_path", "input_modality", "source_run_id", "source_inbound_event_id", "attachment_projection", "final_response_id"),
             "session_id=?", arrayOf(sessionId), null, null, "position DESC", limit.toString()).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -178,7 +178,7 @@ internal class ConversationStore(context: Context) {
                         cursor.getString(6), cursor.getString(7)), cursor.getString(8), cursor.getString(9),
                     cursor.getString(10), cursor.getString(11),
                     attachment = if (sticker == null && userAttachment == null) ResponseAttachmentProjection.fromStored(storedAttachment) else null,
-                    sticker = sticker, userAttachment = userAttachment))
+                    sticker = sticker, userAttachment = userAttachment, finalResponseId = cursor.getString(13)))
                 }
             }
         }
@@ -198,7 +198,7 @@ internal class ConversationStore(context: Context) {
         val draft = db.rawQuery("SELECT draft FROM ui_conversations WHERE session_id=?", arrayOf(sessionId)).use {
             require(it.moveToFirst()); it.getString(0)
         }
-        if (draft.trim() == submitted) db.update("ui_conversations", ContentValues().apply { put("draft", "") },
+        if (draft == submitted) db.update("ui_conversations", ContentValues().apply { put("draft", "") },
             "session_id=? AND draft=?", arrayOf(sessionId, draft))
     }
 
@@ -321,6 +321,7 @@ internal class ConversationStore(context: Context) {
                 put("input_modality", message.inputModality)
                 put("source_run_id", message.sourceRunId)
                 put("source_inbound_event_id", message.sourceInboundEventId)
+                put("final_response_id", message.finalResponseId)
                 put("attachment_projection", message.userAttachment?.toJson()?.toString()
                     ?: message.sticker?.toJson()?.toString() ?: message.attachment?.toJson()?.toString())
             })
@@ -378,7 +379,7 @@ internal class ConversationStore(context: Context) {
     }
 
     private class Database(context: Context) : SQLiteOpenHelper(context,
-        File(File(context.filesDir, "ui").apply { mkdirs() }, "conversations.sqlite3").absolutePath, null, 6) {
+        File(File(context.filesDir, "ui").apply { mkdirs() }, "conversations.sqlite3").absolutePath, null, 7) {
         override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE ui_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -390,12 +391,12 @@ internal class ConversationStore(context: Context) {
                 "position INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, is_error INTEGER NOT NULL, " +
                 "truncated INTEGER NOT NULL, progress_phase TEXT, progress_status TEXT, tool_name TEXT, tool_call_id TEXT, " +
                 "audio_path TEXT, input_modality TEXT CHECK(input_modality IS NULL OR (input_modality='voice' AND role='USER')), " +
-                "source_run_id TEXT, source_inbound_event_id TEXT, attachment_projection TEXT, PRIMARY KEY(session_id,position))")
+                "source_run_id TEXT, source_inbound_event_id TEXT, attachment_projection TEXT, final_response_id TEXT, PRIMARY KEY(session_id,position))")
             db.execSQL("CREATE TABLE ui_deliveries (response_id TEXT PRIMARY KEY, " +
                 "session_id TEXT NOT NULL REFERENCES ui_conversations(session_id))")
         }
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            require(oldVersion in 1..5 && newVersion == 6) { "Unsupported presentation schema upgrade" }
+            require(oldVersion in 1..6 && newVersion == 7) { "Unsupported presentation schema upgrade" }
             if (oldVersion == 1) for (column in listOf("progress_phase", "progress_status", "tool_name", "tool_call_id"))
                 db.execSQL("ALTER TABLE ui_messages ADD COLUMN $column TEXT")
             if (oldVersion < 3) db.execSQL("ALTER TABLE ui_messages ADD COLUMN audio_path TEXT")
@@ -405,7 +406,9 @@ internal class ConversationStore(context: Context) {
                 db.execSQL("ALTER TABLE ui_messages ADD COLUMN source_run_id TEXT")
                 db.execSQL("ALTER TABLE ui_messages ADD COLUMN source_inbound_event_id TEXT")
             }
-            db.execSQL("ALTER TABLE ui_messages ADD COLUMN attachment_projection TEXT")
+            if (oldVersion < 6) db.execSQL("ALTER TABLE ui_messages ADD COLUMN attachment_projection TEXT")
+            // Never infer a final-delivery binding from a legacy row's role or its neighbours.
+            db.execSQL("ALTER TABLE ui_messages ADD COLUMN final_response_id TEXT")
         }
     }
 

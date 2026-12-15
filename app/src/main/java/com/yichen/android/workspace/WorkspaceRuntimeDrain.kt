@@ -8,6 +8,20 @@ internal fun interface WorkspaceRuntimePort {
     fun prepareLocal() { throw WorkspaceException("workspace.runtime_prepare_unavailable") }
 }
 
+/** Confirms a previous write, never grants permission to receive. */
+internal class WorkspaceAcceptanceReceipt {
+    data class Key(val session: String, val permission: Long, val accepting: Boolean, val profile: String?)
+    var confirmed: Key? = null
+
+    fun matches(key: Key, observation: JSONObject?): Boolean {
+        if (key != confirmed || observation == null) return false
+        val expected = if (key.accepting) "eligible" else "disabled"
+        val server = observation.getJSONObject("server").getString("state")
+        return observation.getJSONObject("personal").getString("state") == expected &&
+            (server == "absent" || server == expected)
+    }
+}
+
 /** One existing source/session batch, not an owner, queue, transport or executor. */
 internal class WorkspaceRuntimeDrain(
     private val runtime: WorkspaceRuntimePort,
@@ -24,7 +38,11 @@ internal class WorkspaceRuntimeDrain(
     private val observeScopeStatus: ((JSONObject?) -> Unit)? = null,
     private val uploadMedia: ((JSONObject) -> Unit)? = null,
     private val hydrateMedia: ((JSONObject) -> JSONArray)? = null,
+    private val observeUnconfirmedPublication: () -> Unit = {},
+    private val acceptance: WorkspaceAcceptanceReceipt = WorkspaceAcceptanceReceipt(),
 ) {
+    private var permissionRevision = -1L
+
     /** Activation settles only original accepted debt; it never discovers input. */
     fun settleAccepted(session: String) {
         check(active())
@@ -38,10 +56,19 @@ internal class WorkspaceRuntimeDrain(
         var published = publishedProfileRevision
         if (!active()) return published
         var enabled: Boolean? = null
+        val canObserve = clientVersion == WorkspaceOriginProtocol.CLIENT_VERSION && observeScopeStatus != null
+        var priorStop: WorkspaceAcceptanceReceipt.Key? = null
         try {
             enabled = authorized(session)
-            if (enabled == false) call("stop_accepting", JSONObject().put("accepting", false))
-        } catch (failure: Exception) { failed(failure) }
+            if (enabled == false) {
+                // A real OFF edge must precede settlements and profile preparation.
+                val key = WorkspaceAcceptanceReceipt.Key(session, permissionRevision, false, null)
+                if (canObserve && acceptance.confirmed == key) priorStop = key else stopAccepting(session)
+            }
+        } catch (failure: Exception) {
+            acceptance.confirmed = null
+            failed(failure)
+        }
         // Accepted output runs first: slow local preparation cannot consume its
         // entire bounded background batch or turn a metadata failure into loss.
         try { outbound(session) } catch (failure: Exception) { failed(failure) }
@@ -50,12 +77,14 @@ internal class WorkspaceRuntimeDrain(
             try { reproveAcceptedSources(session) } catch (failure: Exception) { failed(failure) }
             try { reproveWorkbenchFeedback(session) } catch (failure: Exception) { failed(failure) }
         }
+        var status: JSONObject? = null
         if (active() && clientVersion == WorkspaceOriginProtocol.CLIENT_VERSION && observeScopeStatus != null) {
             try {
                 val observation = call("scope_status", JSONObject())
                 check(active())
                 WorkspaceOriginProtocol.scopeStatus(observation)
                 observeScopeStatus.invoke(observation)
+                status = observation
             } catch (failure: Exception) {
                 observeScopeStatus.invoke(null)
                 // Old Hosts remain unknown, never disabled. The transport remembers unsupported once.
@@ -64,6 +93,7 @@ internal class WorkspaceRuntimeDrain(
         }
         try {
             if (!active()) return published
+            if (priorStop != null && !acceptance.matches(priorStop, status)) stopAccepting(session)
             val binding = runtime.invoke("bind_peer", JSONObject().put("session_handle", session))
             check(active())
             if (clientVersion == WorkspaceOriginProtocol.CLIENT_VERSION) {
@@ -83,6 +113,7 @@ internal class WorkspaceRuntimeDrain(
             val avatar = workspaceAvatarString(profile)
             avatar?.let(validateAvatar)
             if (revision != published) {
+                if (enabled == true) acceptance.confirmed = null
                 val registered = call("profile_publish", JSONObject().put("revision", revision)
                     .put("display_name", name).put("avatar_data_url", avatar ?: JSONObject.NULL))
                 check(active())
@@ -90,10 +121,16 @@ internal class WorkspaceRuntimeDrain(
                 published = revision
             }
             if (enabled == true && authorized(session)) {
-                call("start_accepting", JSONObject().put("accepting", true))
+                val key = WorkspaceAcceptanceReceipt.Key(session, permissionRevision, true, revision)
+                if (!acceptance.matches(key, status)) {
+                    acceptance.confirmed = null
+                    val result = call("start_accepting", JSONObject().put("accepting", true))
+                    check(active() && result.opt("accepting") == true)
+                    acceptance.confirmed = key
+                }
                 check(active())
                 receive(session)
-            } else if (enabled == true) call("stop_accepting", JSONObject().put("accepting", false))
+            } else if (enabled == true) stopAccepting(session)
         } catch (failure: Exception) {
             failed(failure)
         }
@@ -103,8 +140,15 @@ internal class WorkspaceRuntimeDrain(
     private fun authorized(session: String): Boolean {
         val permission = runtime.invoke("receive_authorization", JSONObject().put("session_handle", session))
         check(active())
-        workspaceLong(permission, "revision").also { require(it >= 0) }
+        permissionRevision = workspaceLong(permission, "revision").also { require(it >= 0) }
         return permission.opt("join_connected_servers") as? Boolean ?: error("workspace.invalid_receive_authorization")
+    }
+
+    private fun stopAccepting(session: String) {
+        acceptance.confirmed = null
+        val result = call("stop_accepting", JSONObject().put("accepting", false))
+        check(active() && result.opt("accepting") == false)
+        acceptance.confirmed = WorkspaceAcceptanceReceipt.Key(session, permissionRevision, false, null)
     }
 
     private fun receive(session: String) {
@@ -137,7 +181,7 @@ internal class WorkspaceRuntimeDrain(
             if (!active()) return
             try {
             if (!authorized(session)) {
-                call("stop_accepting", JSONObject().put("accepting", false))
+                stopAccepting(session)
                 return
             }
             val request = JSONObject().put("scope", scopes.getJSONObject(index)).put("cursor", JSONObject.NULL).put("limit", 40)
@@ -180,7 +224,7 @@ internal class WorkspaceRuntimeDrain(
                 available.add(WorkspaceProtocol.canonical(issued.get("delivery")))
             }
             if (!authorized(session)) {
-                call("stop_accepting", JSONObject().put("accepting", false))
+                stopAccepting(session)
                 return
             }
             val admission = JSONObject().put("session_handle", session).put("source_handles", handles)
@@ -356,6 +400,7 @@ internal class WorkspaceRuntimeDrain(
             val eventId = workspaceString(delivery, "event_id", 256)
             val conversation = workspaceString(delivery, "conversation_id", 256)
             val sha = workspaceString(delivery, "output_sha256", 64).also { require(it.matches(Regex("[0-9a-f]{64}"))) }
+            val receiptOnly = delivery.opt("receipt_only") as? Boolean ?: throw WorkspaceException("workspace.delivery_invalid")
             require(!delivery.has("legacy_unsupported") || delivery.opt("legacy_unsupported") is Boolean)
             val legacyUnsupported = delivery.opt("legacy_unsupported") == true
             val originDelivery = delivery.optJSONObject("delivery")
@@ -364,16 +409,34 @@ internal class WorkspaceRuntimeDrain(
                 require(clientVersion == WorkspaceOriginProtocol.CLIENT_VERSION)
                 WorkspaceOriginProtocol.delivery(originDelivery)
             } else require(clientVersion == WorkspaceProtocol.CLIENT_VERSION)
+            fun settlement() = JSONObject().put("session_handle", session).put("response_id", responseId).put("lease_id", leaseId)
+            fun notPublished(code: String, failure: Exception) {
+                if (active() && failure is WorkspaceException && !failure.outcomeUnknown) {
+                    runCatching { runtime.invoke("settle_outbound", settlement().put("accepted", false).put("error_code", code)) }
+                        .onFailure { if (it !== failure) failure.addSuppressed(it) }
+                }
+            }
+            var canReportUnsent = !legacyUnsupported && !receiptOnly
             try {
                 val receiptRequest = JSONObject().put("publication_id", publication)
                 originDelivery?.let { receiptRequest.put("delivery", it) }
                 var result = call("ai_receipt", receiptRequest)
                 require(workspaceString(result, "publication_id", 256) == publication)
-                if (result.getString("status") == "not_found") {
-                    check(active())
+                if (originDelivery != null) require(WorkspaceProtocol.canonical(result.getJSONObject("delivery")) ==
+                    WorkspaceProtocol.canonical(originDelivery))
+                val status = workspaceString(result, "status", 32)
+                require(status in setOf("published", "not_found", "pending"))
+                check(active())
+                if (status != "published") {
+                    val names = setOf("status", "publication_id") + if (originDelivery == null) emptySet() else setOf("delivery")
+                    require(result.keys().asSequence().toSet() == names)
+                    if (!legacyUnsupported && receiptOnly) {
+                        observeUnconfirmedPublication()
+                        continue
+                    }
+                    if (status != "not_found") continue
                     if (legacyUnsupported) {
-                        runtime.invoke("settle_outbound", JSONObject().put("session_handle", session).put("response_id", responseId)
-                            .put("lease_id", leaseId).put("accepted", false)
+                        runtime.invoke("settle_outbound", settlement().put("accepted", false)
                             .put("error_code", "workspace.legacy_publication_unsupported").put("publication_receipt", result))
                         continue
                     }
@@ -383,23 +446,40 @@ internal class WorkspaceRuntimeDrain(
                     originDelivery?.let { publishRequest.put("delivery", it) }
                     val output = delivery.getJSONObject("output")
                     val content = output.optJSONObject("content")
-                    if (content != null) {
+                    val publicationOperation = if (content != null) {
                         require(originDelivery != null && output.keys().asSequence().toSet() == setOf("version", "content") && output.opt("version") == 1)
                         WorkspaceContentProtocol.content(content)
                         WorkspaceContentProtocol.capabilities(call("content_capabilities", JSONObject()))
                         check(active())
                         (uploadMedia ?: throw WorkspaceException("workspace.media_transfer_unavailable"))(delivery)
                         check(active())
-                        result = call("content_ai_publish_v1", publishRequest)
+                        "content_ai_publish_v1"
                     } else {
                         require(!delivery.has("media_sources"))
-                        result = call("ai_publish", publishRequest)
+                        "ai_publish"
+                    }
+                    // The native write must complete before the network mutation. A lost receipt
+                    // can then leave only a lookup, even after this client and lease are replaced.
+                    canReportUnsent = false
+                    val permit = runtime.invoke("begin_outbound_publication", settlement()
+                        .put("publication_receipt", result).put("output_sha256", sha))
+                    require(permit.keys().asSequence().toSet() == setOf("dispatch_started") &&
+                        permit.opt("dispatch_started") is Boolean)
+                    if (permit.opt("dispatch_started") != true) {
+                        observeUnconfirmedPublication()
+                        continue
+                    }
+                    check(active())
+                    try {
+                        result = call(publicationOperation, publishRequest)
+                    } catch (failure: WorkspaceException) {
+                        notPublished("workspace.transport_dispatch_no_effect", failure)
+                        throw failure
                     }
                 }
+                canReportUnsent = false
                 require(workspaceString(result, "publication_id", 256) == publication)
-                val status = workspaceString(result, "status", 32)
-                require(status in setOf("published", "not_found", "pending"))
-                if (status != "published") continue
+                require(workspaceString(result, "status", 32) == "published")
                 if (originDelivery != null) require(WorkspaceProtocol.canonical(result.getJSONObject("delivery")) ==
                     WorkspaceProtocol.canonical(originDelivery))
                 require(workspaceString(result, "source_device_id", 256) == sourceDevice &&
@@ -409,13 +489,10 @@ internal class WorkspaceRuntimeDrain(
                     workspaceString(result, "output_sha256", 64) == sha)
                 workspaceString(result, "receipt_id", 256)
                 check(active())
-                runtime.invoke("settle_outbound", JSONObject().put("session_handle", session).put("response_id", responseId)
-                    .put("lease_id", leaseId).put("accepted", true).put("publication_receipt", result))
+                runtime.invoke("settle_outbound", settlement().put("accepted", true).put("publication_receipt", result))
             } catch (failure: Exception) {
+                if (canReportUnsent) notPublished("workspace.transport_not_published", failure)
                 failed(failure)
-                if (!legacyUnsupported && active() && failure is WorkspaceException && !failure.outcomeUnknown)
-                    runtime.invoke("settle_outbound", JSONObject().put("session_handle", session).put("response_id", responseId)
-                        .put("lease_id", leaseId).put("accepted", false).put("error_code", "workspace.transport_not_published"))
                 if (!active()) return
             }
         }

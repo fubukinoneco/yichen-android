@@ -14,6 +14,7 @@ from core.beichen_hub.contracts import (
     CapabilitySideEffect, ProtocolNodeType,
 )
 from core.beichen_hub.errors import HubRuntimeError
+from mobile_conversation_expression import PURPOSE as EXPRESSION_PURPOSE, local_guide_addendum
 from mobile_operating_guidance import BEICHEN_GUIDE_ID, YICHEN_GUIDE_ID
 from mobile_sequence_guidance import (
     COMPONENT_GUIDE_ID, PET_GUIDE_ID, PHONE_GUIDE_ID, SEQUENCE_GUIDE_ID,
@@ -226,12 +227,15 @@ class MobileGuidanceReader:
 
         for dependency in selected.requires:
             include(dependency)
+        body = selected.body
+        if identifier == YICHEN_GUIDE_ID and selected.purpose == EXPRESSION_PURPOSE:
+            body += local_guide_addendum(context)
         result = {"guide_id": identifier, "version": guide.version, "title": guide.title,
             "requested_guide_id": requested_id, "requested_purpose": requested_purpose,
             "purpose": selected.purpose, "matched": matched,
             "breadcrumb": list(reversed(breadcrumbs)),
             "children": [item.card() for item in guide.sections if item.parent == selected.purpose],
-            "required_sections": required, "body": selected.body, "read_only": True}
+            "required_sections": required, "body": body, "read_only": True}
         if serialized_output_bytes(result) > GUIDANCE_RESULT_MAX_BYTES:
             raise HubRuntimeError("mobile.guidance.result_too_large",
                 "The complete requested guide section exceeds the model output budget; no body was truncated. "

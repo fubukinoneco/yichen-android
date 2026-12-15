@@ -21,6 +21,7 @@ pub(crate) enum Command {
     Commit { path:String, lease:String, sha256:Option<String>, size_bytes:Option<u64> },
     Publish { path:String, lease:String, source_path:String, source_lease:String, sha256:String, size_bytes:u64 },
     Bind { path:String, lease:String, next_lease:String, scope:String },
+    RetainImageDraft { scope:String, media_id:String, sha256:String, size_bytes:u64 },
     Coordinate { path:String, lease:String, next_lease:String, scope:String, journal:String, operation:String, fingerprint:String },
     Advance { lease:String, phase:OwnerPhase },
     Abort { lease:String, keep_origin:bool },
@@ -29,6 +30,12 @@ pub(crate) enum Command {
     CloseScope { scope:String },
     Inspect { path:String },
     Owners { after:Option<String>, limit:u32 },
+    #[serde(skip_deserializing)]
+    RequireServerImage { path:String, journal:String, operation:String, media_id:String, sha256:String, size_bytes:u64 },
+    #[serde(skip_deserializing)]
+    RequirePersonalImage { scope:String, journal:String, operation:String, fingerprint:String, media_id:String, sha256:String, size_bytes:u64 },
+    #[serde(skip_deserializing)]
+    RequireGuestRunImage { scope:String, run_id:String, sha256:String, size_bytes:u64 },
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,7 +66,7 @@ fn valid_path(path:&str)->bool {
             if name.strip_prefix("att_").and_then(|s|s.strip_suffix(".bin")).is_some_and(|id|hex(id,32)) {return true;}
             let Some(stem)=name.strip_suffix(".bin") else {return false;};
             if let Some((kind,digest))=stem.split_once('-') {
-                if matches!(kind,"meme"|"sticker"|"file") {return hex(digest,64);}
+                if matches!(kind,"meme"|"sticker"|"file"|"image") {return hex(digest,64);}
             }
             let Some((prefix,digest))=stem.rsplit_once('-') else {return false;};
             hex(digest,64) && (prefix.starts_with("remote-") || prefix.starts_with("server-"))
@@ -228,7 +235,8 @@ pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
     if fs::symlink_metadata(&state).is_ok_and(|m|!m.is_file() || m.file_type().is_symlink()) {return Err(INVALID.into());}
     let mut registry=match fs::read(&state) {Ok(bytes) if bytes.len()<=8*1024*1024=>serde_json::from_slice::<Registry>(&bytes).map_err(|_|INVALID)?,Ok(_)=>return Err(INVALID.into()),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Registry {version:1,..Registry::default()},Err(_)=>return Err(INVALID.into())};
     if registry.version!=1 || registry.entries.len()>MAX_RECORDS || registry.entries.iter().any(|(p,e)|!valid_path(p) || !(hex(&e.sha256,64) || e.sha256.is_empty() && (e.expired || e.leases.values().all(|l|l.state=="writing"))) || e.size_bytes>1024*1024*1024) {return Err(INVALID.into());}
-    let mut dirty=!matches!(&command,Command::Inspect {..}|Command::Owners {..});
+    let mut dirty=!matches!(&command,Command::Inspect {..}|Command::Owners {..}|Command::RequireServerImage {..}
+        |Command::RequirePersonalImage {..}|Command::RequireGuestRunImage {..});
     // A writing lease cannot have escaped to a business caller. Handoff leases are never guessed away.
     let mut processes=BTreeMap::new();
     for (relative,entry) in &mut registry.entries {
@@ -324,9 +332,23 @@ pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
             }
             json!({"ok":true})
         },
+        Command::RetainImageDraft {scope,media_id,sha256,size_bytes}=>{
+            if !scope.starts_with("personal:") || !text_id(&scope) || !hex(&media_id,32) || !hex(&sha256,64) {return Err(INVALID.into());}
+            let path=format!("deliveries/image-{sha256}.bin");
+            owned_file(root,&path)?;
+            let entry=registry.entries.get_mut(&path).filter(|entry|!entry.expired && entry.sha256==sha256 && entry.size_bytes==size_bytes).ok_or(INVALID)?;
+            let next=format!("image-draft:{media_id}");
+            if entry.leases.contains_key(&next) {return Err(INVALID.into());}
+            let previous=entry.leases.remove(&format!("prepared:{media_id}")).filter(|lease|
+                !lease.closed && lease.state=="protected" && lease.coordination.is_none() && lease.process==process_token()).ok_or(INVALID)?;
+            if !previous.scope.starts_with("picker:") {return Err(INVALID.into());}
+            entry.leases.insert(next,Lease {scope,state:"protected".into(),process:process_token(),closed:false,coordination:None});
+            json!({"ok":true})
+        },
         Command::Coordinate {path,lease,next_lease,scope,journal,operation,fingerprint}=>{
             let id=next_lease.rsplit(':').next().unwrap_or("");
-            let origin=lease==format!("draft:{id}") || lease==format!("remote-draft:{id}") || lease==format!("prepared:{id}");
+            let image_draft=lease==format!("image-draft:{id}") && scope.starts_with("personal:") && path.starts_with("deliveries/image-");
+            let origin=lease==format!("draft:{id}") || lease==format!("remote-draft:{id}") || lease==format!("prepared:{id}") || image_draft;
             let namespace=(scope.starts_with("personal:") && journal.starts_with("personal:")) || (scope.starts_with("server:") && journal.starts_with("server:"));
             let remote=path.starts_with("deliveries/") && origin && namespace && hex(id,32) && next_lease==format!("send:{operation}:{id}");
             let local=path.strip_prefix("uploads/").and_then(|s|s.split_once('.')).is_some_and(|(token,_)|
@@ -343,6 +365,7 @@ pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
                     }
                 } else if let Some(origin)=entry.leases.remove(&lease) {
                     if origin.state=="writing" || origin.coordination.is_some() {return Err(INVALID.into());}
+                    if image_draft && (origin.closed || origin.scope!=scope) {return Err(INVALID.into());}
                     if origin.process!=process_token() && alive(&origin.process) {return Err("mobile.payload_cache.busy".into());}
                     let coordination=Coordination {journal,operation,fingerprint,origin_lease:lease,origin_scope:origin.scope,phase:OwnerPhase::Preparing};
                     entry.leases.insert(next_lease,Lease {scope,state:"protected".into(),process:process_token(),closed:false,coordination:Some(coordination)});
@@ -388,6 +411,43 @@ pub(crate) fn request(root:&Path,command:Command)->Result<Value> {
         },
         Command::Release {lease}=>{for entry in registry.entries.values_mut() {if let Some(value)=entry.leases.get(&lease) {coordinated_control(value)?;}entry.leases.remove(&lease);}json!({"ok":true})},
         Command::CloseScope {scope}=>{for entry in registry.entries.values_mut() {entry.leases.retain(|_,l| {if l.scope!=scope {return true;}l.closed=true;l.state!="cached"});}json!({"ok":true})},
+        Command::RequireServerImage {path,journal,operation,media_id,sha256,size_bytes}=>{
+            if path!=format!("deliveries/image-{sha256}.bin") || !hex(&operation,32) || !hex(&media_id,32) {return Err(INVALID.into());}
+            let entry=registry.entries.get(&path).filter(|entry|!entry.expired && entry.sha256==sha256 && entry.size_bytes==size_bytes).ok_or(INVALID)?;
+            let lease=entry.leases.get(&format!("send:{operation}:{media_id}")).ok_or(INVALID)?;
+            let bound=lease.coordination.as_ref().ok_or(INVALID)?;
+            if lease.closed || !lease.scope.starts_with("server:") || bound.journal!=journal || bound.operation!=operation
+                || bound.origin_lease!=format!("prepared:{media_id}") || !matches!(bound.phase,OwnerPhase::EffectStarted|OwnerPhase::EffectComplete) {
+                return Err(INVALID.into());
+            }
+            coordinated_control(lease)?;
+            json!({"ok":true})
+        },
+        Command::RequirePersonalImage {scope,journal,operation,fingerprint,media_id,sha256,size_bytes}=>{
+            if !scope.starts_with("personal:") || !journal.starts_with("personal:") || !hex(&sha256,64)
+                || !hex(&operation,32) || !hex(&fingerprint,64) || !hex(&media_id,32) {return Err(INVALID.into());}
+            let entry=registry.entries.get(&format!("deliveries/image-{sha256}.bin")).filter(|entry|
+                !entry.expired && entry.sha256==sha256 && entry.size_bytes==size_bytes).ok_or(INVALID)?;
+            let lease=entry.leases.get(&format!("send:{operation}:{media_id}")).ok_or(INVALID)?;
+            let bound=lease.coordination.as_ref().ok_or(INVALID)?;
+            if lease.closed || lease.scope!=scope || bound.origin_scope!=scope || bound.journal!=journal ||
+                bound.operation!=operation || bound.fingerprint!=fingerprint || bound.origin_lease!=format!("image-draft:{media_id}") ||
+                !matches!(bound.phase,OwnerPhase::EffectStarted|OwnerPhase::EffectComplete) {return Err(INVALID.into());}
+            coordinated_control(lease)?;
+            json!({"ok":true})
+        },
+        Command::RequireGuestRunImage {scope,run_id,sha256,size_bytes}=>{
+            if !scope.starts_with("local:server-guest:") || !hex(&sha256,64)
+                || !run_id.strip_prefix("run_").is_some_and(|id|hex(id,32)) {return Err(INVALID.into());}
+            let path=format!("deliveries/file-{sha256}.bin");
+            owned_file(root,&path)?;
+            let entry=registry.entries.get(&path).filter(|entry|
+                !entry.expired && entry.sha256==sha256 && entry.size_bytes==size_bytes).ok_or(INVALID)?;
+            let lease=entry.leases.get(&format!("run:{run_id}")).ok_or(INVALID)?;
+            if lease.closed || lease.scope!=scope || lease.state!="protected"
+                || lease.coordination.is_some() || lease.process!=process_token() {return Err(INVALID.into());}
+            json!({"ok":true})
+        },
         Command::Inspect {path}=>{
             let target=owned_file(root,&path)?;let known=registry.entries.contains_key(&path);let available=target.is_file();
             inspected=Some(path);
@@ -438,6 +498,41 @@ mod tests {
         assert!(valid_path(&format!("uploads/{}.png","a".repeat(32))));
         assert!(valid_path(&format!("deliveries/meme-{}.bin","a".repeat(64))));
         for path in ["uploads/../old.png","../uploads/x.bin","deliveries/old-user.bin","uploads/a/b.png","deliveries/.hidden.bin"] {assert!(!valid_path(path));}
+    }
+    #[test]
+    fn guest_run_image_proof_rejects_other_run_scope_staged_and_private_cache_entries() {
+        let root=std::env::temp_dir().join(format!("guest-run-image-{}",yichen_interconnect::client::random_hex::<16>().unwrap()));
+        fs::create_dir_all(root.join("deliveries")).unwrap();
+        let bytes=b"synthetic-image-snapshot";
+        let sha256=format!("{:x}",Sha256::digest(bytes));
+        let path=format!("deliveries/file-{sha256}.bin");
+        let meme=format!("deliveries/meme-{sha256}.bin");
+        let run_id=format!("run_{}","a".repeat(32));
+        let other_run=format!("run_{}","b".repeat(32));
+        let lease=format!("run:{run_id}");
+        let scope=format!("local:server-guest:{}:direct:{}","b".repeat(64),"e".repeat(32));
+        let require=|run:&str,scope:&str,size_bytes:u64|Command::RequireGuestRunImage {
+            scope:scope.into(),run_id:run.into(),sha256:sha256.clone(),size_bytes,
+        };
+        let reserve=|path:&str|Command::Reserve {path:path.into(),lease:lease.clone(),scope:scope.clone(),
+            sha256:Some(sha256.clone()),size_bytes:Some(bytes.len() as u64)};
+        let commit=|path:&str|Command::Commit {path:path.into(),lease:lease.clone(),sha256:None,size_bytes:None};
+        // Even a byte-identical private media entry with the same Run is not an approved generated PNG.
+        request(&root,reserve(&meme)).unwrap();fs::write(root.join(&meme),bytes).unwrap();
+        request(&root,commit(&meme)).unwrap();
+        assert!(request(&root,require(&run_id,&scope,bytes.len() as u64)).is_err());
+        request(&root,reserve(&path)).unwrap();fs::write(root.join(&path),bytes).unwrap();
+        assert!(request(&root,require(&run_id,&scope,bytes.len() as u64)).is_err());
+        request(&root,commit(&path)).unwrap();
+        assert!(request(&root,require(&run_id,&scope,bytes.len() as u64)).is_ok());
+        assert!(request(&root,require(&other_run,&scope,bytes.len() as u64)).is_err());
+        assert!(request(&root,require(&run_id,&scope.replace(":direct:",":group:"),bytes.len() as u64)).is_err());
+        assert!(request(&root,require(&run_id,&scope,0)).is_err());
+        assert!(serde_json::from_value::<Command>(json!({"action":"require_guest_run_image","scope":scope,
+            "run_id":run_id,"sha256":sha256,"size_bytes":bytes.len()})).is_err());
+        request(&root,Command::CloseScope {scope:scope.clone()}).unwrap();
+        assert!(request(&root,require(&run_id,&scope,bytes.len() as u64)).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn shared_sha_protected_owner_survives_other_scope_and_tombstone_is_exact() {
@@ -577,6 +672,75 @@ mod tests {
         assert_eq!(request(&root,Command::Abort {lease:send.clone(),keep_origin:false}).unwrap_err(),"mobile.payload_cache.effect_uncertain");
         assert!(root.join(&path).exists());request(&root,Command::Advance {lease:send.clone(),phase:OwnerPhase::EffectComplete}).unwrap();
         request(&root,Command::Abort {lease:send,keep_origin:false}).unwrap();assert_eq!(request(&root,Command::Owners {after:None,limit:128}).unwrap()["owners"][0]["state"],"cached");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn selected_server_image_requires_an_active_send_for_the_original_source() {
+        let root=std::env::temp_dir().join(format!("server-image-lease-{}",yichen_interconnect::client::random_hex::<16>().unwrap()));
+        fs::create_dir_all(root.join("deliveries")).unwrap();
+        let digest=format!("{:x}",Sha256::digest(b"image"));
+        let path=format!("deliveries/image-{digest}.bin");
+        let id="1".repeat(32);
+        let operation="2".repeat(32);
+        let origin=format!("prepared:{id}");
+        let send=format!("send:{operation}:{id}");
+        let journal="server:original";
+        let require=|journal:&str| Command::RequireServerImage {
+            path:path.clone(),journal:journal.into(),operation:operation.clone(),media_id:id.clone(),sha256:digest.clone(),size_bytes:5,
+        };
+        let input=json!({"action":"require_server_image","path":path,"journal":journal,"operation":operation,
+            "media_id":id,"sha256":digest,"size_bytes":5});
+        assert!(serde_json::from_value::<Command>(input).is_err(),"the check is native only");
+        assert!(request(&root,require(journal)).is_err());
+        request(&root,Command::Reserve {path:path.clone(),sha256:Some(digest.clone()),size_bytes:Some(5),lease:origin.clone(),scope:"picker:hashed".into()}).unwrap();
+        fs::write(root.join(&path),b"image").unwrap();
+        request(&root,Command::Commit {path:path.clone(),lease:origin.clone(),sha256:None,size_bytes:None}).unwrap();
+        assert!(request(&root,require(journal)).is_err(),"a cached picker result alone is not a send");
+        request(&root,Command::Coordinate {path:path.clone(),lease:origin,next_lease:send.clone(),scope:"server:workspace:thread".into(),
+            journal:journal.into(),operation:operation.clone(),fingerprint:"3".repeat(64)}).unwrap();
+        request(&root,Command::Advance {lease:send.clone(),phase:OwnerPhase::Durable}).unwrap();
+        assert!(request(&root,require(journal)).is_err());
+        request(&root,Command::Advance {lease:send.clone(),phase:OwnerPhase::EffectStarted}).unwrap();
+        assert_eq!(request(&root,require(journal)).unwrap()["ok"],true);
+        assert!(request(&root,require("server:other-source")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn selected_personal_image_requires_original_conversation_fingerprint_and_effect_phase() {
+        let root=std::env::temp_dir().join(format!("personal-image-lease-{}",yichen_interconnect::client::random_hex::<16>().unwrap()));
+        fs::create_dir_all(root.join("deliveries")).unwrap();
+        let sha256=format!("{:x}",Sha256::digest(b"original"));
+        let path=format!("deliveries/image-{sha256}.bin");
+        let media_id="1".repeat(32);
+        let operation="2".repeat(32);
+        let fingerprint="3".repeat(64);
+        let journal=format!("personal:{}","4".repeat(64));
+        let scope="personal:source:conversation";
+        let origin=format!("prepared:{media_id}");
+        let draft=format!("image-draft:{media_id}");
+        let send=format!("send:{operation}:{media_id}");
+        let requires=|scope:&str,journal:&str,fingerprint:&str| Command::RequirePersonalImage {
+            scope:scope.into(),journal:journal.into(),operation:operation.clone(),fingerprint:fingerprint.into(),
+            media_id:media_id.clone(),sha256:sha256.clone(),size_bytes:8,
+        };
+        request(&root,Command::Reserve {path:path.clone(),sha256:Some(sha256.clone()),size_bytes:Some(8),lease:origin.clone(),scope:"picker:hash".into()}).unwrap();
+        fs::write(root.join(&path),b"original").unwrap();
+        request(&root,Command::Commit {path:path.clone(),lease:origin,sha256:None,size_bytes:None}).unwrap();
+        request(&root,Command::RetainImageDraft {scope:scope.into(),media_id:media_id.clone(),sha256:sha256.clone(),size_bytes:8}).unwrap();
+        let coordinate=|scope:&str| Command::Coordinate {path:path.clone(),lease:draft.clone(),next_lease:send.clone(),scope:scope.into(),
+            journal:journal.clone(),operation:operation.clone(),fingerprint:fingerprint.clone()};
+        assert!(request(&root,coordinate("personal:wrong:conversation")).is_err());
+        assert_eq!(request(&root,coordinate(scope)).unwrap()["coordinated"],true);
+        request(&root,Command::Advance {lease:send.clone(),phase:OwnerPhase::Durable}).unwrap();
+        assert!(request(&root,requires(scope,&journal,&fingerprint)).is_err());
+        request(&root,Command::Advance {lease:send.clone(),phase:OwnerPhase::EffectStarted}).unwrap();
+        assert_eq!(request(&root,requires(scope,&journal,&fingerprint)).unwrap()["ok"],true);
+        assert!(request(&root,requires("personal:source:wrong",&journal,&fingerprint)).is_err());
+        assert!(request(&root,requires(scope,"personal:wrong",&fingerprint)).is_err());
+        assert!(request(&root,requires(scope,&journal,&"0".repeat(64))).is_err());
+        assert!(request(&root,Command::RequireServerImage {path:path.clone(),journal:journal.clone(),operation:operation.clone(),media_id:media_id.clone(),sha256:sha256.clone(),size_bytes:8}).is_err());
+        request(&root,Command::CloseScope {scope:scope.into()}).unwrap();
+        assert!(request(&root,requires(scope,&journal,&fingerprint)).is_err());
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

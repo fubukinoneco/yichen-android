@@ -52,6 +52,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 import android.widget.Switch
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -60,6 +61,7 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONArray
 import org.json.JSONObject
+import com.yichen.android.workspace.ConversationDirectory
 import com.yichen.android.workspace.WorkspaceClientOwner
 import com.yichen.android.workspace.WorkspaceIdentityPort
 import com.yichen.android.workspace.WorkspaceAppearancePort
@@ -121,6 +123,7 @@ class MainActivity : Activity() {
     private lateinit var activeTask: TextView
     private lateinit var workbenchRecovery: Button
     private lateinit var input: EditText
+    private var replyComposer: ReplyComposer? = null
     private lateinit var send: ImageButton
     private var composerState: HubUiState? = null
     private var attachmentButton: ImageButton? = null
@@ -129,6 +132,10 @@ class MainActivity : Activity() {
     private var attachmentScroll: ScrollView? = null
     private var attachmentSignature = ""
     private lateinit var messages: LinearLayout
+    private lateinit var streamingRow: LinearLayout
+    private var displayedPreview: NativeChatPreview? = null
+    private var replyHost: LocalReplyHost? = null
+    private var replyScope: String? = null
     private lateinit var conversationScroll: LocalChatScrollView
     private lateinit var historyLoadButton: Button
     private lateinit var emptyConversation: LinearLayout
@@ -142,7 +149,9 @@ class MainActivity : Activity() {
     private var drawer: FrameLayout? = null
     private var drawerScroll: ScrollView? = null
     private var drawerConversations: LinearLayout? = null
-    private var drawerDirectoryTitle: TextView? = null
+    private var drawerSearchTitle: TextView? = null
+    private var drawerPersonalRow: View? = null
+    private var drawerDirectorySource: String? = null
     private var drawerNewConversation: View? = null
     private var drawerPlanning: ComponentWebSurface? = null
     private var authoredComponentsHost: LinearLayout? = null
@@ -167,7 +176,7 @@ class MainActivity : Activity() {
     private var planningCreateButton: ImageButton? = null
     private var planningHeaderTitle: TextView? = null
     private var drawerPlanningShortcut: View? = null
-    private var drawerPlanningExpanded = true
+    private var drawerPlanningExpanded = false
     private var drawerProjectionCompact = false
     private var drawerProjectionContentHeight = 0
     private var drawerImeVisible = false
@@ -343,6 +352,8 @@ class MainActivity : Activity() {
         displayProfile = owner.currentDisplayProfile()
         personalProfile = MobilePersonalProfile(this, { owner.chatBackgroundBinding() }) {
             personalProfilePage?.project(); updatePersonalSummary()
+            window.decorView.findViewWithTag<TextView>("unlockedIdentityNickname")?.text =
+                identityNickname(owner.currentIdentity())
         }
         personaDisplayInfo = MobilePersonaDisplayInfo(this) { owner.chatBackgroundBinding() }
         personalContextScope = workModeIdentityScope(owner.snapshot())
@@ -419,6 +430,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        replyComposer?.dismissTransientUi()
+        ReplyApplicationDialog.close(this)
         resetRootBackConfirmation()
         personalWeather?.setForeground(false)
         super.onPause()
@@ -501,6 +514,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        replyComposer?.close()
+        replyHost?.close()
+        ReplyApplicationDialog.close(this)
         journalSourcePicker.close()
         resetRootBackConfirmation()
         remoteConversationDocuments?.close(); remoteConversationDocuments = null
@@ -566,6 +582,7 @@ class MainActivity : Activity() {
         captureViewState()
         outState.putStringArrayList("ui:navigation", ArrayList(navigation))
         outState.putBoolean("ui:drawer", drawerOpen)
+        outState.putBoolean("ui:drawerPlanning", drawerPlanningExpanded)
         outState.putBoolean("ui:settingsFromDrawer", settingsFromDrawer)
         outState.putString("ui:chatDraft", input.text.toString())
         outState.putString("ui:sessionId", owner.snapshot().selectedConversation.sessionId)
@@ -637,6 +654,7 @@ class MainActivity : Activity() {
             if (maintenanceCanonicalId == null) navigation.removeAll { it == "memory_maintenance" }
         }
         drawerOpen = state.getBoolean("ui:drawer") && navigation.last() in setOf(CHAT, "server_member")
+        drawerPlanningExpanded = state.getBoolean("ui:drawerPlanning")
         settingsFromDrawer = state.getBoolean("ui:settingsFromDrawer")
         drawerScrollPosition = state.getInt("ui:drawerScroll")
         state.getBundle("ui:pageScrolls")?.let { scrolls ->
@@ -780,6 +798,8 @@ class MainActivity : Activity() {
         renderedMessageCount = 0
         renderedMessageOffset = 0L
         renderedSessionId = null
+        replyScope = null
+        displayedPreview = null
         renderedDraft = null
         modelForm = null
         modelStatus = null
@@ -809,7 +829,9 @@ class MainActivity : Activity() {
         drawer = null
         drawerScroll = null
         drawerConversations = null
-        drawerDirectoryTitle = null
+        drawerSearchTitle = null
+        drawerPersonalRow = null
+        drawerDirectorySource = null
         drawerNewConversation = null
         drawerSearchInput = null
         drawerSearchArea = null
@@ -837,16 +859,17 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         workspaceUi = WorkspaceUi(this, owner.workspaceClient(), displayProfile,
             { openDrawer() }, ::showChatWorkspace, openHome = { navigate("home") }, openServer = {
-                navigate("server_member"); serverMemberUi?.showWorkspace()
+                showServerMember(join = false)
             }, loadMedia = owner.workspaceClient()::loadMedia,
             openStickers = ::openRemoteFrameworkStickerPanel,
             pickFiles = { current, selected -> remoteDocuments().pick(current, selected) },
+            pickImages = { current, selected -> remoteDocuments().pickImages(current, selected) },
             saveMedia = { message, part, name, mime, size, current, complete ->
                 remoteDocuments().save(name, mime, size, current, { reply -> owner.workspaceClient().loadMedia(message, part, reply) }, complete)
             },
             serverSelected = { navigation.lastOrNull() == "server_member" },
             serverWorkspaces = owner::serverMemberClient,
-            joinServer = { navigate("server_member"); serverMemberUi?.showJoinForm() }).also {
+            joinServer = { showServerMember(join = true) }).also {
             it.applyAppearance(chatAppearanceValues)
             contentHost.addView(it.chatView, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -862,11 +885,30 @@ class MainActivity : Activity() {
 
     private fun remoteWorkspaceSelected() = owner.workspaceClient().snapshot().selectedPeerId != null
 
+    private fun showServerMember(join: Boolean) {
+        if (navigation.lastOrNull() == "server_member") {
+            if (drawerOpen) closeDrawer()
+        } else navigate("server_member")
+        if (navigation.lastOrNull() != "server_member") return
+        if (join) serverMemberUi?.showJoinForm() else serverMemberUi?.showWorkspace()
+    }
+
     private fun showChatWorkspace() {
         closeDrawer()
         navigation.clear(); navigation.add(CHAT)
         showTopPage()
         renderWorkspaceProjection()
+    }
+
+    private fun openLocalChat() {
+        if (!owner.currentIdentity().optBoolean("authenticated")) return
+        if (navigation.lastOrNull() == CHAT && !remoteWorkspaceSelected()) {
+            closeDrawer()
+            return
+        }
+        // Change only the visible source. Do not retire the connection or its accepted tasks.
+        owner.workspaceClient().selectLocal()
+        showChatWorkspace()
     }
 
     private fun applyWorkspaceVisibility() {
@@ -910,15 +952,22 @@ class MainActivity : Activity() {
 
     private fun renderWorkspaceLabel() {
         frameworkStickerPanel?.refresh()
-        val snapshot = owner.workspaceClient().snapshot()
-        val label = workspaceDisplayLabel(snapshot)
-        drawerWorkspaceButton?.text = "工作区 · $label"
+        updateWorkspacePicker()
     }
 
-    private fun workspaceDisplayLabel(snapshot: com.yichen.android.workspace.WorkspaceSnapshot): String {
-        if (navigation.lastOrNull() == "server_member") return owner.serverWorkspaceLabel()?.let { "服务器 · $it" } ?: "服务器"
-        return if (snapshot.selectedPeerId == null) "本机" else
-            snapshot.peers.find { it.id == snapshot.selectedPeerId }?.let { "远端 · ${it.label}" } ?: "远端"
+    private fun updateWorkspacePicker() {
+        val button = drawerWorkspaceButton ?: return
+        val snapshot = owner.workspaceClient().snapshot()
+        val title = when {
+            navigation.lastOrNull() == "server_member" -> owner.serverWorkspaceLabel()?.let { "服务器 · $it" } ?: "服务器"
+            snapshot.selectedPeerId != null -> snapshot.peers.find { it.id == snapshot.selectedPeerId }
+                ?.let { "个人设备 · ${it.label}" } ?: "个人设备"
+            else -> "切换工作区"
+        }
+        if (button.text != title) {
+            button.text = title
+            button.contentDescription = if (title == "切换工作区") title else "$title，切换工作区"
+        }
     }
 
     private fun buildChatPage(): LinearLayout {
@@ -1013,12 +1062,22 @@ class MainActivity : Activity() {
             tag = "chat:background"
             chatBackground?.attach(this)
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val insets = localChatMediaInsets()
+        val inset = dp(insets.outer)
+        val endInset = inset - dp(insets.hubExtra)
         messages = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val inset = dp(localChatMediaInsets().outer)
-            setPadding(inset, gap(18), inset, gap(16))
+            setPaddingRelative(inset, gap(18), endInset, 0)
             tag = "chat:messages"
         }
+        streamingRow = vertical().apply {
+            setPaddingRelative(inset, 0, endInset, 0)
+            tag = "chat:stream"
+            visibility = View.GONE
+        }
+        if (replyHost == null) replyHost = LocalReplyHost(this, owner::currentLocalChatMediaScope,
+            ::localReplyVisible, owner::replyReady, owner::verifyReply, ::insertReplyFollowUp,
+            owner::allocateRemoteDocumentCode, { work, failed -> owner.remoteDocumentTask(true, work, failed) })
         conversationScroll = LocalChatScrollView(this).apply {
             tag = "chat:scroll"
             isFillViewport = true
@@ -1033,6 +1092,8 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 addView(historyLoadButton)
                 addView(messages)
+                addView(streamingRow)
+                setPadding(0, 0, 0, gap(16))
             }, ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -1298,7 +1359,8 @@ class MainActivity : Activity() {
             tag = "chat:stickers"
             setOnClickListener { openLocalFrameworkStickerPanel() }
         }
-        input = EditText(this).apply {
+        replyComposer?.close()
+        input = ReplyComposerEditText(this).apply {
             tag = "chat:input"
             setHint(R.string.message_hint)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -1307,6 +1369,7 @@ class MainActivity : Activity() {
             isSaveEnabled = false
             filters = arrayOf(InputFilter.LengthFilter(ConversationStore.MAX_DRAFT_CHARS))
         }
+        replyComposer = ReplyComposer(input, displayProfile, ConversationStore.MAX_DRAFT_CHARS)
         microphoneButton = iconButton(android.R.drawable.ic_btn_speak_now, R.string.ui_speech_microphone).apply {
             tag = "chat:microphone"
             fun startFromUi() {
@@ -1333,9 +1396,9 @@ class MainActivity : Activity() {
                 }
                 val tapped = android.os.SystemClock.elapsedRealtime()
                 val submittedDraft = input.text.toString()
-                val text = submittedDraft.trim()
+                val text = submittedDraft
                 val attachments = owner.userAttachments()
-                if (text.isNotEmpty() || attachments.isNotEmpty()) {
+                if (text.isNotBlank() || attachments.isNotEmpty()) {
                     val submittedSession = current.selectedConversation.sessionId
                     val submittedAuthSession = current.identity.optString("auth_session_id")
                     val submittedGeneration = current.identity.optLong("generation")
@@ -1360,7 +1423,8 @@ class MainActivity : Activity() {
             override fun afterTextChanged(value: Editable?) { composerState?.let(::renderComposerAction) }
         })
         container.addView(ChatChrome.composer(this, displayProfile, input,
-            leading = listOfNotNull(attachmentButton, microphoneButton), trailing = listOfNotNull(stickerButton, send)))
+            leading = listOfNotNull(attachmentButton, microphoneButton, replyComposer?.formatButton),
+            trailing = listOfNotNull(stickerButton, send)))
         return container
     }
 
@@ -1693,7 +1757,10 @@ class MainActivity : Activity() {
         overlay.visibility = View.VISIBLE
         contentHost.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         overlay.bringToFront()
+        updateWorkspacePicker()
         renderConversationList(owner.snapshot())
+        if (navigation.lastOrNull() == "server_member") serverMemberUi?.onDrawerOpened()
+        else if (remoteWorkspaceSelected()) workspaceUi?.onDrawerOpened()
         owner.refreshComponentVisibility()
         if (drawerPlanningExpanded) drawerPlanning?.refresh()
         personalWeather?.sync()
@@ -1717,22 +1784,38 @@ class MainActivity : Activity() {
             setOnClickListener { closeDrawer() }
         }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val contents = vertical().apply {
-            setPadding(gap(20), gap(8), gap(20), gap(8))
+            setPadding(gap(12), gap(4), gap(12), gap(8))
             setBackgroundColor(Palette.surface)
             isClickable = true
         }
-        val upper = vertical().apply { setPadding(gap(20), gap(8), gap(20), 0) }
+        val upper = vertical().apply { setPadding(gap(12), gap(4), gap(12), 0) }
         val personal = userSummary(true).apply {
             tag = "drawer:personal"
+            setPaddingRelative(gap(10), 0, 0, 0)
         }
+        drawerPersonalRow = personal
         upper.addView(personal,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val directory = ConversationDirectory(this, displayProfile)
+        upper.addView(horizontal().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(directory.home(::openLocalChat).apply { tag = "drawer:local" },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(iconButton(R.drawable.ic_ui_message_plus, R.string.ui_new_conversation).apply {
+                tag = "drawer:new-conversation"
+                drawerNewConversation = this
+                setOnClickListener {
+                    if (navigation.lastOrNull() != CHAT || remoteWorkspaceSelected()) return@setOnClickListener
+                    captureViewState()
+                    if (owner.newConversation()) closeDrawer()
+                }
+            }, squareParams())
+        })
         upper.addView(Button(this).apply {
             drawerWorkspaceButton = this
-            val snapshot = owner.workspaceClient().snapshot()
-            text = "工作区 · ${workspaceDisplayLabel(snapshot)}"
             tag = "drawer:workspaces"
-            textSize = displayProfile.font(15)
+            tooltipText = "切换工作区"
+            textSize = displayProfile.font(16)
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1741,7 +1824,7 @@ class MainActivity : Activity() {
             minHeight = 0
             minimumWidth = dp(displayProfile.touchTarget)
             minimumHeight = dp(displayProfile.touchTarget)
-            setPadding(gap(10), 0, gap(10), 0)
+            setPadding(gap(10) + (dp(displayProfile.conversationIconBox) - dp(displayProfile.toolbarGlyph)) / 2, 0, gap(10), 0)
             setTextColor(Palette.ink)
             background = touchBackground(Color.TRANSPARENT)
             setCompoundDrawablesRelative(sizedIcon(this@MainActivity, R.drawable.ic_category_workspace, dp(displayProfile.toolbarGlyph)), null,
@@ -1750,25 +1833,10 @@ class MainActivity : Activity() {
             compoundDrawablePadding = gap(10)
             setOnClickListener { workspaceUi?.showWorkspaceDialog() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val heading = horizontal().apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, gap(8), 0, gap(8))
-        }
-        heading.addView(label(R.string.ui_conversations, 17f, true).apply {
-            tag = "drawer:directory-title"
-            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
-            drawerDirectoryTitle = this
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        heading.addView(iconButton(R.drawable.ic_ui_message_plus, R.string.ui_new_conversation).apply {
-            tag = "drawer:new-conversation"
-            drawerNewConversation = this
-            setOnClickListener {
-                captureViewState()
-                if (owner.newConversation()) closeDrawer()
-            }
-        }, squareParams())
+        updateWorkspacePicker()
         val planningHeading = horizontal().apply {
             tag = "drawer:planning-toggle"
+            visibility = if (drawerPlanningExpanded) View.VISIBLE else View.GONE
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(displayProfile.touchTarget)
             isFocusable = true; background = touchBackground(Color.TRANSPARENT)
             addView(ImageView(this@MainActivity).apply {
@@ -1804,13 +1872,14 @@ class MainActivity : Activity() {
         }
         val conversations = vertical().apply { tag = "drawer:conversations" }
         drawerConversations = conversations
-        renderConversationList(owner.snapshot())
         contents.addView(planningHeading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         contents.addView(plan, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
             if (drawerPlanningExpanded) ViewGroup.LayoutParams.WRAP_CONTENT else 0))
-        contents.addView(heading, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        contents.addView(conversations, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(4) })
+        contents.addView(directory.section(getString(R.string.ui_search_results)).apply {
+            tag = "drawer:directory-title"
+            drawerSearchTitle = this
+        })
+        contents.addView(conversations)
         val searchArea = vertical().apply {
             setPadding(gap(20), gap(4), gap(20), gap(12))
             setBackgroundColor(Palette.surface)
@@ -1856,25 +1925,45 @@ class MainActivity : Activity() {
             addView(contents)
         }
         drawerScroll = scroll
-        val panel = vertical().apply {
-            setBackgroundColor(Palette.surface)
-            isClickable = true
+        renderConversationList(owner.snapshot())
+        // In a short landscape window a stacked header and search can consume every chat row.
+        val configuration = resources.configuration
+        val split = configuration.screenWidthDp >= 520 && configuration.screenHeightDp < 480
+        val panel = if (split) horizontal().apply {
+            isBaselineAligned = false
+            val rail = vertical().apply {
+                addView(upper)
+                addView(View(this@MainActivity), LinearLayout.LayoutParams(1, 0, 1f))
+                addView(searchArea)
+            }
+            addView(ScrollView(this@MainActivity).apply {
+                isFillViewport = true
+                addView(rail)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.46f))
+            addView(directory.divider(), LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.54f))
+        } else vertical().apply {
             addView(upper, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addDivider(this)
             addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(searchArea, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        overlay.addView(panel, FrameLayout.LayoutParams(
-            (resources.displayMetrics.widthPixels * 0.82f).toInt().coerceAtMost(dp(360)),
+        panel.setBackgroundColor(Palette.surface)
+        panel.isClickable = true
+        fun panelWidth(available: Int) = if (split) (available * 0.90f).toInt().coerceAtMost(dp(660))
+            else (available * 0.82f).toInt().coerceAtMost(dp(360))
+        overlay.addView(panel, FrameLayout.LayoutParams(panelWidth(resources.displayMetrics.widthPixels),
             ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START))
+        updateDrawerPresentation()
         overlay.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-            val width = ((right - left) * 0.82f).toInt().coerceAtMost(dp(360))
+            val width = panelWidth(right - left)
             if (panel.layoutParams.width != width) {
                 panel.layoutParams = (panel.layoutParams as FrameLayout.LayoutParams).apply { this.width = width }
             }
-            updateDrawerPresentation()
         }
-        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateDrawerPresentation() }
+        scroll.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            scroll.post { if (drawerScroll === scroll) updateDrawerPresentation() }
+        }
         return overlay
     }
 
@@ -1885,6 +1974,9 @@ class MainActivity : Activity() {
         val compact = displayProfile.drawerUsesSearchPresentation(
             local && drawerSearchQuery.isNotEmpty(), local && drawerImeVisible && drawerSearchInput?.hasFocus() == true)
         val changed = compact != drawerProjectionCompact
+        val editing = compact && drawerImeVisible
+        drawerPersonalRow?.visibility = if (editing) View.GONE else View.VISIBLE
+        drawerWorkspaceButton?.visibility = if (editing) View.GONE else View.VISIBLE
         if (changed) {
             drawerProjectionCompact = compact
             drawerPersonalIcon?.visibility = if (compact) View.GONE else View.VISIBLE
@@ -1893,7 +1985,7 @@ class MainActivity : Activity() {
         }
         drawerPlanningShortcut?.visibility = View.VISIBLE
         drawerPlanningShortcut?.isSelected = drawerPlanningExpanded
-        drawerPlanningHeading?.visibility = if (compact) View.GONE else View.VISIBLE
+        drawerPlanningHeading?.visibility = if (compact || !drawerPlanningExpanded) View.GONE else View.VISIBLE
         drawerPlanningHeading?.contentDescription = if (drawerPlanningExpanded) "收起规划" else "展开规划"
         drawerPlanningToggle?.rotation = if (drawerPlanningExpanded) 180f else 0f
         val showPlanning = drawerPlanningExpanded && !compact
@@ -1943,8 +2035,19 @@ class MainActivity : Activity() {
         val container = drawerConversations ?: return
         val server = navigation.lastOrNull() == "server_member"
         val remote = !server && remoteWorkspaceSelected()
-        drawerDirectoryTitle?.setText(if (!server && !remote && drawerSearchQuery.isNotEmpty())
-            R.string.ui_search_results else R.string.ui_conversations)
+        if (drawerOpen) {
+            val source = when {
+                server -> "server:${owner.serverMemberClient().snapshot().scopeEpoch}"
+                remote -> "personal:${owner.workspaceClient().snapshot().selectedPeerId}"
+                else -> "local"
+            }
+            if (drawerDirectorySource != null && drawerDirectorySource != source) {
+                drawerScrollPosition = 0
+                drawerScroll?.scrollTo(0, 0)
+            }
+            drawerDirectorySource = source
+        }
+        drawerSearchTitle?.visibility = if (!server && !remote && drawerSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
         drawerNewConversation?.visibility = if (server || remote) View.GONE else View.VISIBLE
         drawerSearchArea?.visibility = if (server || remote) View.GONE else View.VISIBLE
         if (server || remote) {
@@ -1966,16 +2069,19 @@ class MainActivity : Activity() {
         }
         container.removeAllViews()
         val visibleRows = if (drawerSearchQuery.isEmpty()) state.conversations else drawerSearchPage?.items.orEmpty()
+        val repeated = visibleRows.groupingBy { it.label }.eachCount()
         visibleRows.forEach { conversation ->
             val selected = conversation.sessionId == state.selectedConversation.sessionId
+            val number = conversation.sequence.takeIf { (repeated[conversation.label] ?: 0) > 1 }
+            val spokenName = if (number == null) conversation.label else "${conversation.label}，序号 $number"
             val row = horizontal().apply {
                 tag = "conversation:${conversation.sessionId}"
                 isSelected = selected
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(displayProfile.conversationRowMin)
-                setPadding(gap(8), gap(6), gap(4), gap(6))
+                minimumHeight = dp(displayProfile.touchTarget)
+                setPadding(gap(10), 0, 0, 0)
                 background = touchBackground(if (selected) Palette.userSurface else Color.TRANSPARENT)
-                contentDescription = conversation.label
+                contentDescription = spokenName
                 isFocusable = true
                 setOnClickListener {
                     if (owner.selectConversation(conversation.sessionId)) closeDrawer()
@@ -1987,20 +2093,29 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(dp(displayProfile.conversationIconBox), dp(displayProfile.conversationIconBox)))
             row.addView(TextView(this).apply {
                 text = conversation.label
-                textSize = displayProfile.font(15)
+                textSize = displayProfile.font(17)
                 setTextColor(Palette.ink)
                 if (selected) setTypeface(typeface, Typeface.BOLD)
-                maxLines = 2
+                maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                tooltipText = spokenName
                 setPadding(gap(10), 0, gap(4), 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (number != null) row.addView(TextView(this).apply {
+                text = "#$number"
+                textSize = displayProfile.font(14)
+                setTextColor(Palette.muted)
+                maxWidth = dp(64)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.START
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
             row.addView(iconButton(R.drawable.ic_ui_more_vertical, R.string.ui_conversation_actions).apply {
                 tag = "conversation:menu:${conversation.sessionId}"
-                contentDescription = getString(R.string.ui_conversation_actions_named, conversation.label)
+                contentDescription = getString(R.string.ui_conversation_actions_named, spokenName)
                 setOnClickListener { showConversationMenu(this, conversation) }
             }, squareParams())
-            container.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap(4) })
+            container.addView(row)
         }
         val searchPage = drawerSearchPage
         val previous = if (drawerSearchQuery.isEmpty()) state.previousConversations else searchPage != null && searchPage.offset > 0
@@ -2210,10 +2325,11 @@ class MainActivity : Activity() {
                 openHome = { navigate("home") }, changed = { renderWorkspaceLabel() }, openWorkspaces = { workspaceUi?.showWorkspaceDialog() },
                 loadMedia = owner.serverMemberClient()::loadMedia, openStickers = ::openRemoteFrameworkStickerPanel,
                 pickFiles = { current, selected -> remoteDocuments().pick(current, selected) },
+                pickImages = { current, selected -> remoteDocuments().pickImages(current, selected) },
                 saveMedia = { message, part, name, mime, size, current, complete ->
                     remoteDocuments().save(name, mime, size, current, { reply -> owner.serverMemberClient().loadMedia(message, part, reply) }, complete)
                 }, openDrawer = { openDrawer() }, closeDrawer = { closeDrawer() },
-                openLocal = { owner.workspaceClient().selectLocal(); showChatWorkspace() })
+                openLocal = ::openLocalChat)
             serverMemberUi = ui
             ui.applyAppearance(chatAppearanceValues)
             contentHost.addView(ui.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -2895,6 +3011,7 @@ class MainActivity : Activity() {
             page.addView(header)
             addDivider(page)
             val contents = vertical().apply { setPadding(contentInset(), gap(12), contentInset(), gap(28)) }
+            val guidance = IdentityGuidance(this, displayProfile, ::commandButton)
             identityNotice = label(if (checking) R.string.ui_identity_checking else R.string.ui_identity_wait, 14f).apply {
                 tag = "identity:status"; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             }.also { contents.addView(it) }
@@ -2940,6 +3057,8 @@ class MainActivity : Activity() {
                     tag = "identity:backup"; setOnClickListener { launchIdentityBackup() }
                     contents.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(20) })
                 })
+                contents.addView(guidance.backup().view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(8) })
                 identityCommands.add(commandButton(R.string.ui_identity_lock, R.drawable.ic_ui_shield, false).apply {
                     tag = "identity:lock"; setOnClickListener { owner.lockIdentity() }
                     contents.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(12) })
@@ -2965,6 +3084,9 @@ class MainActivity : Activity() {
                     contents.addView(identityModeControls(listOf("create" to R.string.ui_identity_new_user,
                         "import" to R.string.ui_identity_existing), identityMode, "identity:registration-modes", ::selectMode))
                 }
+                val deviceGuide = guidance.crossDevice(identityMode == "unlock")
+                contents.addView(deviceGuide.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(8) })
                 if (identityMode == "import") {
                     identityImportLabel = label(R.string.ui_identity_file_none, 13f).also { contents.addView(it) }
                     identityCommands.add(commandButton(R.string.ui_identity_select_file, R.drawable.ic_ui_layers, false).apply {
@@ -3017,38 +3139,55 @@ class MainActivity : Activity() {
                         setTextColor(Palette.muted)
                     })
                 }
+                fun submitIdentity(confirmedCreation: Boolean) {
+                    val current = owner.snapshot()
+                    val mode = identityMode
+                    if (identityGate !== page || identityGateKey != key || current.identityBusy || identityImportPicking ||
+                        current.identity.optBoolean("native_identity_unknown") ||
+                        current.identity.optString("state") != kind ||
+                        current.identity.optLong("generation") != identity.optLong("generation") ||
+                        confirmedCreation && mode != "create") return
+                    val accountName = account?.text?.toString()?.trim() ?: selectedIdentityAccount
+                    val missing = when {
+                        accountName.isBlank() -> account
+                        display != null && display.text.isBlank() -> display
+                        device != null && device.text.isBlank() -> device
+                        password.text.isEmpty() -> password
+                        else -> null
+                    }
+                    if (missing != null || accountName.isBlank()) {
+                        (missing ?: password).apply { error = getString(R.string.ui_identity_fields_required); requestFocus() }
+                        return
+                    }
+                    if (confirmation != null && !android.text.TextUtils.equals(confirmation.text, password.text)) {
+                        confirmation.error = getString(R.string.ui_identity_password_mismatch); confirmation.requestFocus()
+                        return
+                    }
+                    if (mode == "import" && selectedIdentityImport == null) {
+                        identityImportLabel?.text = getString(R.string.ui_identity_file_none)
+                        return
+                    }
+                    if (mode == "create" && !confirmedCreation) {
+                        deviceGuide.collapse()
+                        hideKeyboard()
+                        guidance.confirmCreation(page, onExisting = { selectMode("import") },
+                            onCreate = { submitIdentity(confirmedCreation = true) })
+                        return
+                    }
+                    val secret = password.text.toString()
+                    clearIdentitySecrets()
+                    hideKeyboard()
+                    when (mode) {
+                        "unlock" -> owner.unlockIdentity(accountName, secret,
+                            if (rememberLoginSelected) rememberLoginDays else 0)
+                        "import" -> selectedIdentityImport?.let { owner.importIdentity(it, accountName, secret, device!!.text.toString().trim()) }
+                        "create" -> owner.createIdentity(accountName, display!!.text.toString().trim(), secret, device!!.text.toString().trim())
+                    }
+                }
                 val command = when (identityMode) { "unlock" -> R.string.ui_identity_login; "import" -> R.string.ui_identity_existing; else -> R.string.ui_identity_register }
                 val submit = commandButton(command, R.drawable.ic_ui_check).apply {
                     tag = "identity:submit"
-                    setOnClickListener {
-                        val secret = password.text.toString()
-                        val accountName = account?.text?.toString()?.trim() ?: selectedIdentityAccount
-                        val missing = when {
-                            accountName.isBlank() -> account
-                            display != null && display.text.isBlank() -> display
-                            device != null && device.text.isBlank() -> device
-                            secret.isEmpty() -> password
-                            else -> null
-                        }
-                        if (missing != null || accountName.isBlank()) {
-                            (missing ?: password).apply { error = getString(R.string.ui_identity_fields_required); requestFocus() }
-                            return@setOnClickListener
-                        }
-                        if (confirmation != null && confirmation.text.toString() != secret) {
-                            confirmation.error = getString(R.string.ui_identity_password_mismatch); confirmation.requestFocus(); return@setOnClickListener
-                        }
-                        if (identityMode == "import" && selectedIdentityImport == null) {
-                            identityImportLabel?.text = getString(R.string.ui_identity_file_none); return@setOnClickListener
-                        }
-                        clearIdentitySecrets()
-                        hideKeyboard()
-                        when (identityMode) {
-                            "unlock" -> owner.unlockIdentity(accountName, secret,
-                                if (rememberLoginSelected) rememberLoginDays else 0)
-                            "import" -> selectedIdentityImport?.let { owner.importIdentity(it, accountName, secret, device!!.text.toString().trim()) }
-                            else -> owner.createIdentity(accountName, display!!.text.toString().trim(), secret, device!!.text.toString().trim())
-                        }
-                    }
+                    setOnClickListener { submitIdentity(confirmedCreation = false) }
                     contents.addView(this, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(24) })
                 }
                 identityCommands.add(submit)
@@ -3095,7 +3234,11 @@ class MainActivity : Activity() {
             setTextColor(Palette.muted)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }.also { contents.addView(it) }
-        contents.addView(label(R.string.ui_identity_name, 20f, true).apply { text = identity.optString("display_name"); setPadding(0, gap(18), 0, gap(8)) })
+        contents.addView(label(R.string.ui_identity_name, 20f, true).apply {
+            tag = "unlockedIdentityNickname"
+            text = identityNickname(identity)
+            setPadding(0, gap(18), 0, gap(8))
+        })
         contents.addView(label(R.string.ui_identity_account, 14f).apply { text = identity.optString("account_name") })
         val remembered = identity.optJSONObject("remembered_login")
         contents.addView(label(R.string.ui_remember_disabled, 13f).apply {
@@ -3108,6 +3251,9 @@ class MainActivity : Activity() {
             tag = "identity:export"; setOnClickListener { launchIdentityBackup() }
             identityPageCommands.add(this)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = gap(24) })
+        contents.addView(IdentityGuidance(this, displayProfile, ::commandButton).backup().view,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = gap(8) })
         contents.addView(commandButton(R.string.ui_identity_lock, R.drawable.ic_ui_shield, false).apply {
             tag = "identity:lock"; setOnClickListener { owner.lockIdentity() }
             identityPageCommands.add(this)
@@ -3210,6 +3356,7 @@ class MainActivity : Activity() {
     @Deprecated("Android activity result compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (replyHost?.result(requestCode, resultCode, data) == true) return
         if (requestCode == JournalSourcePicker.REQUEST) {
             journalSourcePicker.result(data.takeIf { resultCode == RESULT_OK })
             return
@@ -4100,6 +4247,10 @@ class MainActivity : Activity() {
         backgroundSummary?.text = getString(R.string.ui_background_permission_summary, getString(exact), notification)
     }
 
+    private fun identityNickname(identity: JSONObject): String =
+        personalProfile?.values()?.nickname?.takeIf { identity.optBoolean("authenticated") && it.isNotBlank() }
+            ?: identity.optString("display_name")
+
     private fun memoryScope(state: HubUiState) = state.identity.takeIf {
         it.optBoolean("authenticated") && it.optBoolean("formal_ready") && !it.optBoolean("native_identity_unknown")
     }?.optString("auth_session_id")?.takeIf { it.isNotBlank() }
@@ -4585,8 +4736,12 @@ class MainActivity : Activity() {
         }
         composerState = state
         val selectedSessionId = state.selectedConversation.sessionId
-        val selectedChanged = renderedSessionId != selectedSessionId
+        val scope = owner.currentLocalChatMediaScope(selectedSessionId)
+        replyComposer?.bindScope(scope)
+        val selectedChanged = renderedSessionId != selectedSessionId || replyScope != scope
         if (selectedChanged) {
+            ReplyApplicationDialog.close(this)
+            replyScope = scope
             renderedSessionId = selectedSessionId
             messages.removeAllViews()
             renderedMessageCount = 0
@@ -4667,6 +4822,7 @@ class MainActivity : Activity() {
         renderUserAttachments()
         renderComposerAction(state)
         input.isEnabled = !state.busy
+        replyComposer?.syncAvailability()
         input.setHint(if (selectedOwnsRun && state.pendingInteraction?.kind == "input") R.string.ui_input_reply else R.string.message_hint)
         modelForm?.setAvailable(!state.busy && state.activeRunId == null, owner.currentConfig() != null)
         modelAvailability?.visibility = if (state.busy || state.activeRunId != null) View.VISIBLE else View.GONE
@@ -4720,20 +4876,21 @@ class MainActivity : Activity() {
             messages.removeAllViews(); renderedMessageCount = 0
         }
         renderedMessageOffset = state.messageOffset
-        val chatMessages = owner.conversationDebugMessages(state)
-        val presentation = ChatMediaProjection.mediaSlots(chatMessages, ::localMediaGroupKey, owner::localMediaDescriptor,
-            ChatMediaDecoder::supportsImage)
+        val presentation = owner.conversationDebugMessages(state)
         val retained = renderedMessageCount.coerceAtMost(state.messages.size)
         if (renderedMessageCount > state.messages.size ||
             renderedPresentation.drop(removed).take(retained) != presentation.take(retained)) {
             messages.removeAllViews()
             renderedMessageCount = 0
         }
+        val rowsChanged = selectedChanged || removed != 0 || renderedMessageCount != state.messages.size
         while (renderedMessageCount < state.messages.size) {
             addMessage(presentation[renderedMessageCount], selectedSessionId)
             renderedMessageCount += 1
         }
         renderedPresentation = presentation
+        replyHost?.sync(messages, rowsChanged)
+        showPreview(owner.currentPreview(selectedSessionId), selectedSessionId)
         if (!selectedChanged && (removedHeight > 0 || previousHistoryVisibility != historyLoadButton.visibility))
             conversationScroll.preserveForLeadingChange(removedHeight, previousHeaderHeight, ::historyHeaderHeight)
         val renderDuration = android.os.SystemClock.elapsedRealtime() - renderStarted
@@ -4824,6 +4981,11 @@ class MainActivity : Activity() {
     }
 
     private fun updateMemeChatVisibility() {
+        replyHost?.visibilityChanged()
+        if (!localReplyVisible() && ::streamingRow.isInitialized) {
+            showPreview(null, "")
+            replyComposer?.dismissTransientUi()
+        }
         val visible = activityForeground && navigation.lastOrNull() == CHAT && !remoteWorkspaceSelected()
         memeChatImages.forEach { it.setPresentationVisible(visible) }
         frameworkStickerChatImages.forEach { it.setPresentationVisible(visible) }
@@ -4834,7 +4996,36 @@ class MainActivity : Activity() {
     private fun localMediaGroupKey(message: ChatMessage): String? =
         (message.attachment?.responseId ?: message.userAttachment?.batchId ?: message.sticker?.token)?.let { "${message.role}:$it" }
 
-    private fun addMessage(message: ChatMessage, sessionId: String) {
+    private fun localReplyVisible() = activityForeground && navigation.lastOrNull() == CHAT && !drawerOpen &&
+        !remoteWorkspaceSelected() && !isFinishing && !isDestroyed
+
+    private fun insertReplyFollowUp(prompt: String) {
+        if (!localReplyVisible() || !input.isEnabled) return
+        val at = input.selectionEnd.takeIf { it >= 0 } ?: input.length()
+        val addition = (if (at > 0 && input.text[at - 1] != '\n') "\n" else "") + prompt
+        if (input.length() + addition.length > ConversationStore.MAX_DRAFT_CHARS) {
+            Toast.makeText(this, R.string.local_reply_draft_full, Toast.LENGTH_SHORT).show()
+            return
+        }
+        input.text.insert(at, addition)
+        input.setSelection(at + addition.length)
+        input.requestFocus()
+    }
+
+    private fun showPreview(frame: NativeChatPreview?, sessionId: String) {
+        val before = displayedPreview
+        if (frame == before) return
+        displayedPreview = frame
+        if (frame == null || frame.runId != before?.runId || frame.invocation != before.invocation) {
+            streamingRow.removeAllViews()
+            streamingRow.visibility = if (frame != null) View.VISIBLE else View.GONE
+            if (frame != null) addMessage(ChatMessage(MessageRole.HUB, frame.text), sessionId, streaming = true)
+        } else streamingRow.findViewWithTag<LocalReplyBody>("chat:body")?.render(frame.text, false,
+            chatAppearanceValues.textColor(), chatAppearanceValues.textSize(displayProfile.font(16)),
+            chatAppearanceValues.fontWeight)
+    }
+
+    private fun addMessage(message: ChatMessage, sessionId: String, streaming: Boolean = false) {
         if (isConfirmationNotice(message)) {
             messages.addView(ChatSystemNoticeView(this, displayProfile, message), LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -4894,21 +5085,27 @@ class MainActivity : Activity() {
                 for (reasoning in message.reasoning) append(ChatMessage(MessageRole.SYSTEM,
                     "", progress = ChatProgress("thinking", "success"), reasoning = listOf(reasoning)))
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        if (message.text.isNotEmpty() && mediaItem == null) row.addView(TextView(this).apply {
-            text = message.text
-            if (message.role != MessageRole.SYSTEM) {
-                tag = "chat:body"
-                setTextColor(chatAppearanceValues.textColor())
-                textSize = chatAppearanceValues.textSize(displayProfile.font(16))
-                typeface = Typeface.create(Typeface.SANS_SERIF, chatAppearanceValues.fontWeight, false)
-            } else {
+        if (message.text.isNotEmpty() && mediaItem == null) {
+            if (message.role == MessageRole.SYSTEM) row.addView(TextView(this).apply {
+                text = message.text
                 setTextColor(Palette.ink)
                 textSize = displayProfile.font(16)
+                setTextIsSelectable(true)
+                setPadding(0, gap(5), 0, 0)
+                breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
+            }) else {
+                val body = LocalReplyBody(this).apply { tag = "chat:body" }
+                val style = chatAppearanceValues
+                val size = style.textSize(displayProfile.font(16))
+                val final = message.role == MessageRole.HUB && message.finalResponseId != null &&
+                    !message.isError && !message.previewTruncated
+                if (streaming || final) body.render(message.text, final, style.textColor(), size, style.fontWeight)
+                else body.renderShared(message.text, style.textColor(), size, style.fontWeight)
+                row.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT))
+                if (final) replyHost?.attach(body, sessionId, message, displayProfile)
             }
-            setTextIsSelectable(true)
-            setPadding(0, gap(5), 0, 0)
-            breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
-        })
+        }
         if (mediaItem != null) (row as ChatMediaMessageGroupView).append(mediaItem)
         message.audioPath?.let { path ->
             row.addView(horizontal().apply {
@@ -4922,9 +5119,10 @@ class MainActivity : Activity() {
                 }, squareParams())
             })
         }
-        messages.addView(row, LinearLayout.LayoutParams(
+        (if (streaming) streamingRow else messages).addView(row, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = gap(10)
+            if (message.role != MessageRole.HUB) marginEnd = dp(chatInsets.hubExtra)
             if (message.role == MessageRole.USER && chatInsets.userStart > 0) marginStart = dp(chatInsets.userStart)
         })
     }
@@ -4934,16 +5132,13 @@ class MainActivity : Activity() {
         workspaceUi?.applyAppearance(value)
         serverMemberUi?.applyAppearance(value)
         if (!::messages.isInitialized) return
-        for (index in 0 until messages.childCount) {
-            val row = messages.getChildAt(index)
+        for (parent in listOf(messages, streamingRow)) for (index in 0 until parent.childCount) {
+            val row = parent.getChildAt(index)
             val user = row.tag == "chat:bubble:user"
             if (!user && row.tag != "chat:bubble:hub") continue
             (row.background as? GradientDrawable)?.setColor(value.bubbleColor(user))
-            row.findViewWithTag<TextView>("chat:body")?.apply {
-                setTextColor(value.textColor())
-                textSize = value.textSize(displayProfile.font(16))
-                typeface = Typeface.create(Typeface.SANS_SERIF, value.fontWeight, false)
-            }
+            row.findViewWithTag<LocalReplyBody>("chat:body")?.restyle(value.textColor(),
+                value.textSize(displayProfile.font(16)), value.fontWeight)
         }
         updateChatIdentityPresentation()
     }
@@ -5313,6 +5508,7 @@ internal data class ChatMessage(
     val attachment: ResponseAttachmentProjection? = null,
     val sticker: FrameworkStickerProjection? = null,
     val userAttachment: UserAttachmentProjection? = null,
+    val finalResponseId: String? = null,
 ) {
     init {
         require(sticker == null || role == MessageRole.USER && attachment == null)
@@ -5473,14 +5669,10 @@ private class HubOwner private constructor(private val context: Context) {
         if (bridge == null) throw WorkspaceException("workspace.identity_unavailable")
         val result = call(method,*arguments,keepFailureReceipt=true)
         MobileAppearanceDiagnostics.observe(result)
-        if (method == "server_member_appearance") com.yichen.android.workspace.server.ServerMemberDiagnostics.native(result)
         if (result.opt("ok") == false) {
             val code=result.optString("error","workspace.appearance_unavailable")
-            if (method == "server_member_appearance") throw com.yichen.android.workspace.server.ServerMemberException(code,
-                result.opt("effect") == "unknown" || code == "transfer.effect_uncertain")
             throw WorkspaceException(code,code == "transfer.effect_uncertain")
         }
-        if (method == "server_member_appearance") result.remove("diagnostics")
         return result
     }
     private val workspaceIdentityPort by lazy { object : WorkspaceIdentityPort {
@@ -5529,6 +5721,9 @@ private class HubOwner private constructor(private val context: Context) {
             override fun <T> executeMaintenance(task: () -> T, complete: (Result<T>) -> Unit, rejected: () -> Unit) {
                 serverExecute(MobileBridgeLane.SERVER_MEMBER_MAINTENANCE, task, complete, rejected)
             }
+            override fun <T> executeGuest(task: () -> T, complete: (Result<T>) -> Unit, rejected: () -> Unit) {
+                serverExecute(MobileBridgeLane.SERVER_MEMBER_GUEST, task, complete, rejected)
+            }
             override fun executeRetirement(task: () -> Unit) {
                 serverExecute(MobileBridgeLane.IDENTITY, task, {}, {}, retirement = true)
             }
@@ -5545,17 +5740,18 @@ private class HubOwner private constructor(private val context: Context) {
         beforeRemoteIntent = { workspaces.disconnect() },
         historyStore = com.yichen.android.workspace.WorkspaceStore.shared(File(context.noBackupFilesDir.canonicalFile, "workspace_client")),
         payloadCache = ::mediaPayloadCache,
-        appearance = object : com.yichen.android.workspace.server.ServerAppearancePort {
-            override fun selectedSource(session: com.yichen.android.workspace.server.ServerMemberSession):
-                com.yichen.android.workspace.server.ServerAppearanceSource? {
-                val source = pixelAppearanceOwner.selectedSource() ?: return null
-                return com.yichen.android.workspace.server.ServerAppearanceSource(
-                    source.assets.associate { it.id to it.byteLength }, source.current) { assetId ->
-                    if (assetId == null) appearanceCall("server_member_appearance", session.ownerHandle, session.epoch, source)
-                    else appearanceCall("server_member_appearance", session.ownerHandle, session.epoch, source, assetId)
-                }
+        guestControl = object : com.yichen.android.workspace.server.ServerGuestControl {
+            override fun prepare(onReady: () -> Unit, onFailure: (String) -> Unit) =
+                ensureExecutionReady(onReady, onFailure)
+
+            override fun call(operation: String, session: com.yichen.android.workspace.server.ServerMemberSession): JSONObject {
+                check(Looper.myLooper() != Looper.getMainLooper()) { "server_member.background_required" }
+                val module = bridge ?: throw IllegalStateException("server_member.identity_unavailable")
+                return JSONObject(module.callAttr("server_guest_control", operation, session.ownerHandle, session.epoch).toString())
             }
-        }).also {
+        },
+        // Mobile server membership is chat-only. Personal device appearance stays on PDI.
+        appearance = null).also {
             com.yichen.android.workspace.server.ServerMemberDiagnostics.sink = { event ->
                 val fields = JSONObject().put("stage", event.stage).put("error_code", event.code)
                     .put("duration_ms", event.durationMillis).put("correlation", event.correlation).put("ok", event.ok)
@@ -5575,7 +5771,7 @@ private class HubOwner private constructor(private val context: Context) {
     private val bridgeInitializationLock = Any()
     @Volatile private var bridge: PyObject? = null
     private var observer: ((HubUiState) -> Unit)? = null
-    private var quickObserver: ((QuickConversationState) -> Unit)? = null
+    @Volatile private var quickObserver: ((QuickConversationState) -> Unit)? = null
     @Volatile private var quickVisible: () -> Boolean = { false }
     private var quickMicrophoneRequested = false
     private fun chatPresentationVisible() = foreground || quickVisible()
@@ -5585,6 +5781,9 @@ private class HubOwner private constructor(private val context: Context) {
     })
     @Volatile private var foreground = false
     @Volatile private var conversationDebugVisible = false
+    private var nativePreview: NativeChatPreview? = null
+    private var pendingNativePreviewPoll: (() -> Boolean)? = null
+    private var cancelledPreviewRun: String? = null
     private var conversationDebugRevision = -1L
     private var conversationDebugEnabled = false
     private var conversationDebugEntries = emptyList<ConversationDebugEntry>()
@@ -5769,7 +5968,10 @@ private class HubOwner private constructor(private val context: Context) {
             scheduleWorkbenchMaintenance()
         }, onWorkspaceOutputReady = { sourceWorkspaceId, authSession, generation ->
             workspaces.requestOutboundDrain(sourceWorkspaceId, authSession, generation)
-        })
+        },
+        // The worker only checks for an attached consumer. Actual View visibility is main-thread only.
+        hasNativePreviewConsumer = { (foreground && conversationDebugVisible) || quickObserver != null },
+        onNativePreviewReady = ::onNativePreviewReady)
     private val workbenchCompletionDrain = WorkbenchCompletionDrain()
     private var workbenchMaintenancePending: Long? = null
     private var workbenchMaintenanceSequence = 0L
@@ -6029,6 +6231,47 @@ private class HubOwner private constructor(private val context: Context) {
         return "$auth|${identity.optLong("generation")}\u0000$sessionId"
     }
 
+    fun currentPreview(sessionId: String): NativeChatPreview? = nativePreview?.takeIf {
+        ((foreground && conversationDebugVisible) || quickVisible()) && !closing && !identityBusy && !pollPaused && !hasError &&
+            it.runId == activeRunId && activeRunSessionId == sessionId && currentLocalChatMediaScope(sessionId) != null
+    }
+
+    private fun onNativePreviewReady(runId: String, sessionId: String, invocationId: String) {
+        val ticket = requestScopeFence.capture() ?: return
+        fun current() = requestScopeFence.accepts(ticket) && executionNeedsPoll && !closing && !identityBusy &&
+            !pollPaused && !hasError && runId != cancelledPreviewRun && activeRunId == runId &&
+            activeRunSessionId == sessionId && selectedProjection.metadata.sessionId == sessionId &&
+            nativePreview?.invocation != invocationId && ((foreground && conversationDebugVisible) || quickVisible())
+        if (!current()) return
+        if (pollPending) pendingNativePreviewPoll = ::current
+        else schedulePoll(0L)
+    }
+
+    private fun takeNativePreviewPollHint(): Boolean {
+        val hint = pendingNativePreviewPoll
+        pendingNativePreviewPoll = null
+        return hint?.invoke() == true
+    }
+
+    fun replyReady(responseId: String) = foreground && conversationDebugVisible && !closing &&
+        !identityBusy && responseId !in pendingAcks && responseId !in ackInFlight
+
+    fun verifyReply(key: ReplyProofTarget, source: String, complete: (JSONObject?) -> Unit) {
+        val scope = currentLocalChatMediaScope(key.session)
+        val ticket = requestScopeFence.capture()
+        if (scope == null || ticket == null || !replyReady(key.response)) return complete(null)
+        val generation = conversationDebugGeneration
+        enqueue(lane = MobileBridgeLane.LOCAL_METADATA,
+            onDiscarded = { complete(null) },
+            task = { call("read_reply_projection", key.session, key.run, key.response, key.hash,
+                ticket.scope.session, ticket.scope.generation, source) },
+            success = { result ->
+                complete(result.takeIf { generation == conversationDebugGeneration &&
+                    currentLocalChatMediaScope(key.session) == scope && replyReady(key.response) })
+            },
+            failure = { complete(null) })
+    }
+
     fun localMediaDescriptor(message: ChatMessage): ChatMediaDescriptor? = message.localChatMediaDescriptor()
 
     fun localMediaItem(message: ChatMessage, sessionId: String, saveActivity: MainActivity? = null,
@@ -6103,6 +6346,7 @@ private class HubOwner private constructor(private val context: Context) {
             manualConversationInputAllowed(activeRunId, activeRunSessionId,
                 selectedProjection.metadata.sessionId, pendingInteraction?.kind)
         val canAddMedia = canSend && userAttachmentPort.snapshot().size < MobileUserAttachmentPort.MAX_FILES
+        val live = if (usable && quickVisible()) currentPreview(selectedProjection.metadata.sessionId) else null
         return QuickConversationState(quickKey(), selectedProjection.metadata.label, status, usable, canSend,
             canSend && !recoveryRequired,
             microphoneRecording, microphoneBusy, microphoneStartedAt,
@@ -6112,7 +6356,8 @@ private class HubOwner private constructor(private val context: Context) {
             microphoneBusy || executionDemand != null || (activeRunId != null && !busy && !closing), canEdit = canEdit,
             attachments = if (formalIdentityAvailable()) userAttachments() else emptyList(),
             canAttach = canAddMedia, canUseStickers = canAddMedia,
-            hasActiveTask = microphoneBusy || executionDemand != null || activeRunId != null)
+            hasActiveTask = microphoneBusy || executionDemand != null || activeRunId != null,
+            liveId = live?.let { it.runId + ":" + it.invocation }, liveText = live?.text)
     }
 
     private fun quickStickerScope(key: String): String? {
@@ -6153,15 +6398,16 @@ private class HubOwner private constructor(private val context: Context) {
             return localMediaItem(message, selectedProjection.metadata.sessionId,
                 current = { visible() && mediaScope(key) == scope })?.takeIf { it.descriptor.isImage }
         }
-        override fun send(value: String, key: String, accepted: () -> Unit) {
+        override fun send(value: String, key: String, restore: () -> Unit, accepted: () -> Unit) {
             if (!quickVisible() || key != quickKey() || !quickState().canSend) return
             val attachmentTokens = userAttachments().map { it.token }
             if (value.isBlank() && attachmentTokens.isEmpty()) return
             val generation = QuickConversationService.dismissalGeneration()
             val current = { quickVisible() && key == quickKey() && generation == QuickConversationService.dismissalGeneration() }
             if (pendingInteraction?.kind == "input" && activeRunSessionId == selectedProjection.metadata.sessionId)
-                interact(value, "", accepted = accepted, stillCurrent = current, attachmentTokens = attachmentTokens)
-            else submit(value, accepted = accepted, stillCurrent = current, attachmentTokens = attachmentTokens)
+                interact(value, "", accepted = accepted, stillCurrent = current, attachmentTokens = attachmentTokens, quickWindow = true)
+            else submit(value, accepted = accepted, stillCurrent = current, attachmentTokens = attachmentTokens,
+                quickWindow = true, restoreQuickDraft = restore)
         }
         override fun beginAttachments(activity: Activity, key: String): Boolean {
             if (!quickVisible() || key != quickKey() || !quickState().canAttach) return false
@@ -6675,6 +6921,7 @@ private class HubOwner private constructor(private val context: Context) {
     fun setConversationDebugVisible(value: Boolean) {
         if (conversationDebugVisible != value) {
             conversationDebugVisible = value
+            if (!value) nativePreview = null
             conversationDebugGeneration++
             conversationDebugHistoryKey = null
             if (!value) conversationDebugEntries = emptyList()
@@ -9690,7 +9937,8 @@ private class HubOwner private constructor(private val context: Context) {
     fun submit(value: String, inputModality: String? = null, accepted: () -> Unit = {},
         stillCurrent: () -> Boolean = { true }, admitted: ((String?, String?) -> Unit)? = null,
         attachmentTokens: List<String> = emptyList(), preserveComposerDraft: Boolean = false,
-        journal: JournalSubmission? = null, voiceTicket: String? = null) {
+        journal: JournalSubmission? = null, voiceTicket: String? = null, quickWindow: Boolean = false,
+        restoreQuickDraft: (() -> Unit)? = null) {
         MobileDiagnosticLog.record("submit.requested", "ready=$ready recovery=$recoveryRequired voice=${inputModality != null}")
         require(inputModality == null || inputModality == VOICE_INPUT_MODALITY)
         require(attachmentTokens.isEmpty() || inputModality == null)
@@ -9724,7 +9972,7 @@ private class HubOwner private constructor(private val context: Context) {
                         preparedUserAttachment(attachment, attachmentBatch)?.let { add(it) }
                     }
                 }
-                if (preserveComposerDraft) conversationStore.append(submittedSessionId, previews)
+                if (preserveComposerDraft || quickWindow) conversationStore.append(submittedSessionId, previews)
                 else conversationStore.acceptSubmissionPreview(submittedSessionId, value, previews)
                 refreshSelectedProjection(submittedSessionId)
             } catch (_: Exception) {
@@ -9737,7 +9985,8 @@ private class HubOwner private constructor(private val context: Context) {
             accepted()
         }
         val restoreDraft = {
-            if (previewAccepted && !preserveComposerDraft && originalScope()) try {
+            if (previewAccepted && quickWindow && originalScope()) restoreQuickDraft?.invoke()
+            if (previewAccepted && !preserveComposerDraft && !quickWindow && originalScope()) try {
                 conversationStore.restoreEmptySubmissionDraft(submittedSessionId, value)
                 refreshSelectedProjection(submittedSessionId)
             } catch (_: Exception) { presentationFailure() }
@@ -9820,8 +10069,12 @@ private class HubOwner private constructor(private val context: Context) {
                     admitted?.invoke(null, "mobile.wake.submission_result_invalid")
                     showFailure("submit response missing run_id", submittedSessionId)
                 } else {
-                    activeRunId = id
-                    activeRunSessionId = submittedSessionId
+                    // A later admission can be queued behind the visible Run.
+                    // Stop, live frames and pending interactions still belong to its predecessor.
+                    if (activeRunId == null) {
+                        activeRunId = id
+                        activeRunSessionId = submittedSessionId
+                    }
                     val previewSaved = previewAccepted || try {
                         addNonempty(MessageRole.USER, value, sessionId = submittedSessionId,
                             inputModality = inputModality)
@@ -9862,6 +10115,9 @@ private class HubOwner private constructor(private val context: Context) {
         }
         val id = activeRunId ?: return
         if (busy || closing) return
+        cancelledPreviewRun = id
+        nativePreview = null
+        pendingNativePreviewPoll = null
         stopSpeech()
         busy = true
         status = text(R.string.status_cancelling)
@@ -9886,7 +10142,7 @@ private class HubOwner private constructor(private val context: Context) {
     fun interact(value: String, decision: String, inputModality: String? = null, accepted: () -> Unit = {},
         stillCurrent: () -> Boolean = { true }, admitted: ((String?, String?) -> Unit)? = null,
         attachmentTokens: List<String> = emptyList(), delegateFrontend: Boolean = false,
-        preserveComposerDraft: Boolean = false, voiceTicket: String? = null) {
+        preserveComposerDraft: Boolean = false, voiceTicket: String? = null, quickWindow: Boolean = false) {
         val pending = pendingInteraction
         val interactionSessionId = activeRunSessionId
         if (pending == null || interactionSessionId == null || !stillCurrent()) {
@@ -9949,7 +10205,7 @@ private class HubOwner private constructor(private val context: Context) {
                         addNonempty(MessageRole.USER, value, sessionId = interactionSessionId,
                             inputModality = inputModality)
                         appendAttachmentPreview(interactionSessionId, inputAttachments)
-                        if (inputModality == null && !preserveComposerDraft) acceptSubmittedDraft(interactionSessionId, value)
+                        if (inputModality == null && !preserveComposerDraft && !quickWindow) acceptSubmittedDraft(interactionSessionId, value)
                     } else addNonempty(MessageRole.USER, text(
                         if (decision == "accepted") R.string.approve_interaction else R.string.reject_interaction),
                         sessionId = interactionSessionId)
@@ -9995,6 +10251,9 @@ private class HubOwner private constructor(private val context: Context) {
         val cursors = JSONObject(activityCursors.toMap()).toString()
         val debugSession = if (foreground && conversationDebugVisible && identityState.optBoolean("authenticated"))
             selectedProjection.metadata.sessionId else ""
+        // The overlay requests only live public text, never the main window's debug projection.
+        val liveSession = if (quickVisible() && formalIdentityAvailable()) selectedProjection.metadata.sessionId else ""
+        val liveGeneration = QuickConversationService.dismissalGeneration()
         val debugTicket = conversationDebugGeneration
         val debugScope = identityState.optString("auth_session_id")
         val pollGeneration = identityState.optLong("generation")
@@ -10003,11 +10262,14 @@ private class HubOwner private constructor(private val context: Context) {
                 pollPending = false
                 if (observeAutomatic && debugScope == identityState.optString("auth_session_id") &&
                     pollGeneration == identityState.optLong("generation")) automaticObservationPending = true
-                schedulePoll()
+                schedulePoll(if (takeNativePreviewPollHint()) 0L else 750L)
             },
             task = { call("poll", receiveDeliveries, cursors,
                 if (foreground && conversationDebugVisible && debugTicket == conversationDebugGeneration &&
-                    debugScope == identityState.optString("auth_session_id")) debugSession else "") },
+                    debugScope == identityState.optString("auth_session_id")) debugSession else "",
+                if (liveGeneration == QuickConversationService.dismissalGeneration() &&
+                    debugScope == identityState.optString("auth_session_id") && pollGeneration == identityState.optLong("generation"))
+                    liveSession else "") },
             success = { result ->
                 pollPending = false
                 try {
@@ -10027,7 +10289,11 @@ private class HubOwner private constructor(private val context: Context) {
                     lastPollSignature = signature
                     completeExecutionDemand()
                     publish()
-                    schedulePoll(ActivityPresentation.pollDelay(unchangedPolls, foreground, outboxDrainNeeded))
+                    schedulePoll(when {
+                        takeNativePreviewPollHint() -> 0L
+                        nativePreview != null && chatPresentationVisible() && unchangedPolls < 4 -> 220L
+                        else -> ActivityPresentation.pollDelay(unchangedPolls, chatPresentationVisible(), outboxDrainNeeded)
+                    })
                 } catch (error: Exception) {
                     pausePolling()
                     if (!failExecutionDemand("component.recovery_failed"))
@@ -10133,10 +10399,19 @@ private class HubOwner private constructor(private val context: Context) {
         if (activeRunId == null) restoreActiveRun(states)
         states.firstOrNull { it.optString("run_id") == activeRunId }?.let { applyRunState(it) }
         if (activeRunId == null && restoreActiveRun(states)) {
+            hasError = false
             states.firstOrNull { it.optString("run_id") == activeRunId }?.let { applyRunState(it) }
         }
         trimSeenResponses()
-        if (debugScope == identityState.optString("auth_session_id") && debugTicket == conversationDebugGeneration)
+        val sameView = debugScope == identityState.optString("auth_session_id") && debugTicket == conversationDebugGeneration
+        val previousPreview = nativePreview
+        nativePreview = if (sameView && ((foreground && conversationDebugVisible) || quickVisible()) &&
+            activeRunId != cancelledPreviewRun)
+            NativeChatPreview.from(states.firstOrNull { it.optString("run_id") == activeRunId }, activeRunId,
+                selectedProjection.metadata.sessionId, previousPreview) { scrub(it) }
+        else null
+        if (nativePreview != previousPreview) unchangedPolls = 0
+        if (sameView)
             acceptConversationDebug(result.optJSONObject("conversation_debug"))
         if (states.any { it.optBoolean("internal_automation") || it.optBoolean("external_workspace") }) {
             val internalActive = states.any {
@@ -10272,7 +10547,10 @@ private class HubOwner private constructor(private val context: Context) {
         val restored = states.filter {
             !it.optBoolean("internal_automation") && !it.optBoolean("external_workspace") &&
                 it.optString("status") in setOf("queued", "running", "waiting_for_input", "waiting_for_confirmation")
-        }.minByOrNull { it.optString("created_at") + it.optString("run_id") } ?: return false
+        }.minWithOrNull(compareBy<JSONObject>(
+            { if (it.optString("status") == "queued") 1 else 0 },
+            { it.optString("created_at") }, { it.optString("run_id") }
+        )) ?: return false
         val runId = restored.optString("run_id").takeIf { it.isNotBlank() } ?: return false
         val runSessionId = restored.optString("session_id")
         require(runSessionId.isNotBlank()) { "Recovered run session_id is required" }
@@ -10303,9 +10581,16 @@ private class HubOwner private constructor(private val context: Context) {
             val item = items.getJSONObject(index)
             when (val kind = item.optString("kind", item.optString("type"))) {
                 "text" -> if (speech?.optBoolean("show_text", true) != false) {
-                    preparedMessage(MessageRole.HUB, item.optString("text"))?.let {
-                        acceptedMessages.add(it)
-                        petReplyParts.add(it.text)
+                    val raw = item.optString("text")
+                    if (raw.isNotBlank()) {
+                        val safe = scrub(raw)
+                        val originalFinal = !routed && response.optString("kind") == "final" &&
+                            safe.length <= LocalReplyDocument.MAX_LENGTH && safe == raw
+                        for (part in LocalReplyDocument.storageParts(safe)) {
+                            acceptedMessages.add(ChatMessage(MessageRole.HUB, part,
+                                finalResponseId = responseId.takeIf { originalFinal }))
+                        }
+                        petReplyParts.add(safe)
                     }
                 }
                 "status" -> {
@@ -10417,9 +10702,9 @@ private class HubOwner private constructor(private val context: Context) {
     private fun preparedMessage(role: MessageRole, value: String, error: Boolean = false): ChatMessage? {
         if (value.isBlank()) return null
         val safe = scrub(value)
-        val truncated = safe.length > MAX_VISIBLE_MESSAGE_CHARS
-        val cut = if (truncated && safe[MAX_VISIBLE_MESSAGE_CHARS - 1].isHighSurrogate())
-            MAX_VISIBLE_MESSAGE_CHARS - 1 else MAX_VISIBLE_MESSAGE_CHARS
+        val limit = if (role == MessageRole.USER) ConversationStore.MAX_DRAFT_CHARS else MAX_VISIBLE_MESSAGE_CHARS
+        val truncated = safe.length > limit
+        val cut = if (truncated && safe[limit - 1].isHighSurrogate()) limit - 1 else limit
         val preview = if (truncated) safe.take(cut) + "\n…" else safe
         return ChatMessage(role, preview, error, truncated)
     }
@@ -10620,6 +10905,8 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     private fun pausePolling() {
+        nativePreview = null
+        pendingNativePreviewPoll = null
         pollPaused = true
         main.removeCallbacks(pollTask)
     }

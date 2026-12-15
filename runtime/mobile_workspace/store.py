@@ -870,7 +870,9 @@ class WorkspaceStore:
     def save_claim(self, source, delivery, output, publication_id, authority):
         output_hash = digest(output)
         with self.database.transaction() as db:
-            db.execute("DELETE FROM mobile_workspace_response_claims WHERE json_extract(delivery_json,'$.lease_expires_at_millis')<=?", (int(time.time() * 1000),))
+            # An expired consumer lease is not evidence about a dispatched publication.
+            db.execute("DELETE FROM mobile_workspace_response_claims WHERE json_extract(delivery_json,'$.lease_expires_at_millis')<=? "
+                "AND json_extract(delivery_json,'$.dispatch_lease_id') IS NULL", (int(time.time() * 1000),))
             existing = db.execute("SELECT * FROM mobile_workspace_response_claims WHERE response_id=?",
                 (delivery.response.response_id,)).fetchone()
             if existing is not None and (existing["source_key"] != source.binding["source_key"]
@@ -880,10 +882,13 @@ class WorkspaceStore:
                 fail("response_claim_capacity_exhausted")
             lease = {"run_id": str(delivery.response.run_id), "consumer_id": delivery.consumer_id, "lease_id": delivery.lease_id,
                 "lease_expires_at_millis": int(delivery.lease_expires_at.timestamp() * 1000)}
+            previous = json.loads(existing["delivery_json"]) if existing is not None else {}
+            if "dispatch_lease_id" in previous:
+                lease["dispatch_lease_id"] = previous["dispatch_lease_id"]
             db.execute("INSERT INTO mobile_workspace_response_claims VALUES (?,?,?,?,?,?,?) ON CONFLICT(response_id) DO UPDATE SET authority_json=excluded.authority_json,delivery_json=excluded.delivery_json",
                 (delivery.response.response_id, source.binding["source_key"], source.incoming["event_id"],
                  canonical(authority), canonical(lease), publication_id, output_hash))
-        return output_hash
+        return output_hash, "dispatch_lease_id" in lease
 
     def claim(self, response_id, *, required=True):
         with self.database.transaction(write=False) as db:
@@ -892,6 +897,19 @@ class WorkspaceStore:
             fail("response_lease_unknown")
         return None if row is None else dict(row)
 
-    def release_claim(self, response_id):
+    def begin_claim_dispatch(self, row, lease):
+        if "dispatch_lease_id" in lease:
+            return False
+        dispatch = {**lease, "dispatch_lease_id": lease["lease_id"]}
         with self.database.transaction() as db:
-            db.execute("DELETE FROM mobile_workspace_response_claims WHERE response_id=?", (response_id,))
+            return db.execute("UPDATE mobile_workspace_response_claims SET delivery_json=? "
+                "WHERE response_id=? AND authority_json=? AND delivery_json=?",
+                (canonical(dispatch), row["response_id"], row["authority_json"], row["delivery_json"])).rowcount == 1
+
+    def release_claim(self, response_id, *, keep_dispatch=False):
+        with self.database.transaction() as db:
+            if keep_dispatch:
+                db.execute("DELETE FROM mobile_workspace_response_claims WHERE response_id=? "
+                    "AND json_extract(delivery_json,'$.dispatch_lease_id') IS NULL", (response_id,))
+            else:
+                db.execute("DELETE FROM mobile_workspace_response_claims WHERE response_id=?", (response_id,))

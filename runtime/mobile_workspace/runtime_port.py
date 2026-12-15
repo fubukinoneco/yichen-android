@@ -23,6 +23,7 @@ from .projection import WorkspaceIdentityProjectionPort
 from .standard_adapter import WorkspaceInformationAdapter, inbound_event
 from .store import WorkspaceStore
 from .framework_settings import install_framework_settings, receive_authorization, receive_settings, require_receiving_enabled
+from .framework_trigger import authored_framework_text
 from .conversation_content import content_bundle, has_media, validate_content, legacy_body
 
 
@@ -48,6 +49,13 @@ class MobileWorkspaceRuntime:
         service._identity_port = WorkspaceIdentityProjectionPort(service._identity_port, self.store, feedback=self.feedback)
         self.host._workspace_store = self.store
         self.host._workspace_feedback = self.feedback
+        from mobile_server_guest import MobileServerGuestRuntime
+        self.server_guest = MobileServerGuestRuntime(self.owner, application)
+
+    def server_guest_operation(self, operation, payload):
+        if operation != "revoke":
+            self._require_owner()
+        return self.server_guest.operation(operation, payload)
 
     def _require_owner(self, *, execution=False):
         if (self._closed or self.owner.formal_host is not self.host
@@ -61,6 +69,9 @@ class MobileWorkspaceRuntime:
             self.owner.require_beichen_route()
 
     def owns_record(self, record):
+        from mobile_server_guest_content import ADAPTER as SERVER_GUEST_ADAPTER
+        if record.root_event.source.adapter == SERVER_GUEST_ADAPTER:
+            return True
         if self.feedback.is_workspace_feedback(record.root_event):
             return True
         return self.store.owns_record(record)
@@ -92,6 +103,8 @@ class MobileWorkspaceRuntime:
                 fail("response_lease_scope_invalid")
             prepared = self._prepared(source, lease.response,
                 self.owner.app.runtime.inspect_response(response_id).prepared_delivery)
+            if not prepared.get("dispatch_fence_v1") or "dispatch_lease_id" in json.loads(row["delivery_json"]):
+                fail("publication_outcome_unknown")
             if "media_sources" not in prepared:
                 fail("media_source_invalid")
             if command.get("kind") == "capture":
@@ -239,7 +252,7 @@ class MobileWorkspaceRuntime:
         handles = list(dict.fromkeys(identifier(item) for item in handles))
         accepted, rejected, pending = [], [], False
         try:
-            from .inbound_media import index_hydrated_sources, issued_content, attachment_parts
+            from .inbound_media import index_hydrated_sources, issued_content, ordered_payload_parts
             hydrated = index_hydrated_sources(payload, handles)
             valid, seen, conflicts = [], {}, set()
             for handle in handles:
@@ -284,13 +297,14 @@ class MobileWorkspaceRuntime:
                             status = self.owner.app.runtime_state.run_repository.get(existing.run_id).state.status.value
                             pending = pending or status not in _TERMINAL
                     else:
-                        media_parts = [] if content is None else attachment_parts(content, captured, root=self.owner.root,
+                        parts = ordered_payload_parts(content, captured, root=self.owner.root,
                             max_inline_bytes=self.owner.app.llm_core_runtime.runtime_config.media.max_inline_bytes)
                         message = framework_message_from_issued(captured.issued, host_source_ref=captured.host_source_ref)
                         session_id = "framework:" + message.workspace_id + ":" + incoming.conversation.kind + ":" + incoming.conversation.id
                         event = inbound_event(incoming, session, framework=self.owner.app.framework_channel,
                             binding=binding, trusted_host_scope=self.host.governance.trusted_host_scope(session_id),
-                            framework_message=message, media_parts=media_parts)
+                            framework_message=message, payload_parts=parts,
+                            trigger_text=authored_framework_text(content) if content is not None else None)
                         event = self.store.bind_event(binding, event)
                         if captured.verified_native_creator:
                             self.store.authorize_native_creator_admission(binding, session, captured, event=event)
@@ -377,6 +391,10 @@ class MobileWorkspaceRuntime:
     def _prepared(self, source, response, prepared):
         expected = self._preparation_fields(source, response)
         names = set(expected) | {"output", "output_sha256"}
+        if isinstance(prepared, dict) and "dispatch_fence_v1" in prepared:
+            if prepared["dispatch_fence_v1"] is not True:
+                fail("publication_preparation_invalid")
+            names.add("dispatch_fence_v1")
         media = isinstance(prepared, dict) and isinstance(prepared.get("output"), dict) \
             and set(prepared["output"]) == {"version", "content"}
         if media:
@@ -460,6 +478,10 @@ class MobileWorkspaceRuntime:
                 or existing["publication_id"] != publication or existing["output_sha256"] != output_hash):
             fail("publication_conflict")
         prepared = {**self._preparation_fields(source, response), "output": output, "output_sha256": output_hash}
+        # Old frozen preparations (and earlier claims) never tracked dispatch.
+        # Only a fresh output can be known to have no prior publication attempt.
+        if existing is None:
+            prepared["dispatch_fence_v1"] = True
         if set(output) == {"version", "content"}:
             _, prepared["media_sources"] = content_bundle(response, publication)
         self._prepared(source, response, prepared)
@@ -472,10 +494,11 @@ class MobileWorkspaceRuntime:
         response = delivery.response
         prepared = self._preparation(source, delivery)
         publication, output = prepared["publication_id"], prepared["output"]
-        output_hash = self.store.save_claim(source, delivery, output, publication, authority)
+        output_hash, dispatch_started = self.store.save_claim(source, delivery, output, publication, authority)
         return {"response_id": str(response.response_id), "lease_id": delivery.lease_id,
             "publication_id": publication, "event_id": source.incoming["event_id"],
             "conversation_id": source.incoming["conversation"]["id"], "output": output, "output_sha256": output_hash,
+            "receipt_only": dispatch_started or not prepared.get("dispatch_fence_v1"),
             **({"origin_route_version": source.origin_route_version,
                 "delivery": source.issued.delivery.model_dump(mode="json")} if source.origin_route_version is not None else {}),
             **({"media_sources": deepcopy(prepared["media_sources"])} if "media_sources" in prepared else {}),
@@ -635,6 +658,45 @@ class MobileWorkspaceRuntime:
             # Diagnostics never admit work or convert an unavailable observation into zero.
             return {"available": False, "error_code": "workspace.owner_diagnostics_unavailable"}
 
+    def _bound_outbound_claim(self, session, row, current, lease_id):
+        lease = json.loads(row["delivery_json"])
+        if (row["authority_json"] != canonical(self.store.authority(session))
+                or lease["lease_id"] != lease_id or current.response is None
+                or str(current.response.run_id) != lease["run_id"]):
+            fail("response_lease_scope_invalid")
+        source = self.store.source_for_run(lease["run_id"], recipient=session)
+        if (source is None or row["event_id"] != source.incoming["event_id"]
+                or row["source_key"] != source.binding["source_key"]):
+            fail("response_lease_scope_invalid")
+        return source, lease
+
+    def begin_outbound_publication(self, payload):
+        names = {"session_handle", "response_id", "lease_id", "publication_receipt", "output_sha256"}
+        fields(payload, names, names)
+        response_id, lease_id = identifier(payload["response_id"]), identifier(payload["lease_id"])
+        with self._lock, self.host.identity.authenticated_operation():
+            self._require_owner()
+            session = self._session(payload)
+            row = self.store.claim(response_id)
+            current = self.owner.app.runtime.inspect_response(response_id)
+            source, lease = self._bound_outbound_claim(session, row, current, lease_id)
+            cached = self._claims.get(response_id)
+            if (cached is None or cached.lease_id != lease_id or current.status.value != "leased"
+                    or cached.lease_expires_at <= datetime.now(timezone.utc)):
+                fail("response_lease_scope_invalid")
+            prepared = self._prepared(source, current.response, current.prepared_delivery)
+            expected = {"status": "not_found", "publication_id": row["publication_id"]}
+            if source.origin_route_version is not None:
+                expected["delivery"] = source.issued.delivery.model_dump(mode="json")
+            if (payload["publication_receipt"] != expected or prepared["publication_id"] != row["publication_id"]
+                    or prepared["output_sha256"] != row["output_sha256"]
+                    or payload["output_sha256"] != row["output_sha256"]):
+                fail("publication_receipt_invalid")
+            if (not prepared.get("dispatch_fence_v1")
+                    or (source.public_output_version == 1 and prepared["output"]["connector_id"] != FRAMEWORK_CONNECTOR_ID)):
+                return {"dispatch_started": False}
+            return {"dispatch_started": self.store.begin_claim_dispatch(row, lease)}
+
     def settle_outbound(self, payload):
         fields(payload, {"session_handle", "response_id", "lease_id", "accepted", "publication_receipt", "error_code"},
             {"session_handle", "response_id", "lease_id", "accepted"})
@@ -645,7 +707,6 @@ class MobileWorkspaceRuntime:
             self._require_owner()
             session = self._session(payload)
             row = self.store.claim(response_id, required=False)
-            authority = self.store.authority(session)
             current = self.owner.app.runtime.inspect_response(response_id)
             if row is None:
                 if not payload["accepted"] or current.status.value != "delivered" or current.response is None:
@@ -666,15 +727,7 @@ class MobileWorkspaceRuntime:
                     "conversation_id": source.incoming["conversation"]["id"], "output_sha256": output_hash}
                 lease = None
             else:
-                lease = json.loads(row["delivery_json"])
-                if (row["authority_json"] != canonical(authority)
-                        or lease["lease_id"] != lease_id or current.response is None
-                        or str(current.response.run_id) != lease["run_id"]):
-                    fail("response_lease_scope_invalid")
-                source = self.store.source_for_run(lease["run_id"], recipient=session)
-                if (source is None or row["event_id"] != source.incoming["event_id"]
-                        or row["source_key"] != source.binding["source_key"]):
-                    fail("response_lease_scope_invalid")
+                source, lease = self._bound_outbound_claim(session, row, current, lease_id)
                 expected = {"publication_id": row["publication_id"], "source_workspace_id": session.source_workspace_id,
                     "source_device_id": session.source_device_id, "event_id": row["event_id"],
                     "conversation_id": source.incoming["conversation"]["id"], "output_sha256": row["output_sha256"]}
@@ -709,8 +762,15 @@ class MobileWorkspaceRuntime:
                             or receipt["status"] != "not_found"
                             or receipt["publication_id"] != expected["publication_id"]):
                         fail("publication_outcome_unknown")
-                elif "publication_receipt" in payload or payload.get("error_code") != "workspace.transport_not_published":
-                    fail("publication_outcome_unknown")
+                else:
+                    dispatch = lease.get("dispatch_lease_id")
+                    code = payload.get("error_code")
+                    proved_no_effect = (code == "workspace.transport_not_published" if dispatch is None else
+                        code == "workspace.transport_dispatch_no_effect" and dispatch == lease_id)
+                    if ("publication_receipt" in payload or
+                            not self._prepared(source, current.response, current.prepared_delivery).get("dispatch_fence_v1")
+                            or not proved_no_effect):
+                        fail("publication_outcome_unknown")
                 settlement = self.owner.app.runtime.nack_response(response_id, consumer_id=lease["consumer_id"], lease_id=lease_id,
                     retryable=not legacy, error_code=payload["error_code"], retry_delay_seconds=0 if legacy else 5)
             self.store.release_claim(response_id)
@@ -726,6 +786,7 @@ class MobileWorkspaceRuntime:
     def close(self):
         with self._lock:
             self._closed = True
+            self.server_guest.close()
             self.feedback.close()
             for delivery in tuple(self._claims.values()):
                 try:
@@ -735,7 +796,7 @@ class MobileWorkspaceRuntime:
                 except HubRuntimeError as error:
                     if error.code != HUB_RESPONSE_DELIVERY_LEASE_MISMATCH:
                         raise
-                self.store.release_claim(str(delivery.response.response_id))
+                self.store.release_claim(str(delivery.response.response_id), keep_dispatch=True)
             self._claims.clear()
 
 
@@ -765,7 +826,11 @@ def operation(host, owner, operation, payload):
             fail("file_source_invalid")
         original = request["request"]
         names = {"conversation_id", "mutation_id", "body", "author"}
-        fields(original, names, names)
+        fields(original, names | {"reply_to_message_id"}, names)
+        if "reply_to_message_id" in original and (type(original["reply_to_message_id"]) is not str
+                or len(original["reply_to_message_id"]) != 32
+                or any(ch not in "0123456789abcdef" for ch in original["reply_to_message_id"])):
+            fail("file_source_invalid")
         files = request["files"]
         if (not isinstance(files, list) or not 1 <= len(files) <= 4 or not isinstance(original["body"], str)
                 or not isinstance(command, dict)):
@@ -801,11 +866,20 @@ def operation(host, owner, operation, payload):
         if type(request["version"]) is not int or request["version"] != 1:
             fail("media_source_invalid")
         content = validate_content(request["content"], message=True)
-        if (len(content["parts"]) != 1 or content["parts"][0]["kind"] != "attachment"
-                or set(content["parts"][0]["attachment"]["metadata"]) != {"sticker"}):
+        attachments = [part["attachment"] for part in content["parts"] if part["kind"] == "attachment"]
+        selected_images = bool(attachments) and all(not item["metadata"] for item in attachments)
+        old_sticker = (len(content["parts"]) == 1 and len(attachments) == 1
+                       and set(attachments[0]["metadata"]) == {"sticker"})
+        if (not (selected_images or old_sticker)
+                or len({item["media_ref"]["media_id"] for item in attachments}) != len(attachments)):
             fail("media_source_invalid")
         original = request["request"]
-        fields(original, {"mutation_id", "conversation_id", "body", "author"}, {"mutation_id", "conversation_id", "body", "author"})
+        names = {"mutation_id", "conversation_id", "body", "author"}
+        fields(original, names | {"reply_to_message_id"}, names)
+        if "reply_to_message_id" in original and (type(original["reply_to_message_id"]) is not str
+                or len(original["reply_to_message_id"]) != 32
+                or any(ch not in "0123456789abcdef" for ch in original["reply_to_message_id"])):
+            fail("media_source_invalid")
         mutation = original["mutation_id"]
         if (type(mutation) is not str or len(mutation) != 32 or any(ch not in "0123456789abcdef" for ch in mutation)
                 or original["body"] != legacy_body(content) or not isinstance(command, dict)):
@@ -817,12 +891,15 @@ def operation(host, owner, operation, payload):
                 fail("media_publication_unsupported")
         if command.get("kind") == "capture":
             fields(command, {"kind", "media_index"}, {"kind", "media_index"})
-            if type(command["media_index"]) is not int or command["media_index"] != 0:
+            index = command["media_index"]
+            if type(index) is not int or not 0 <= index < len(attachments):
                 fail("media_source_invalid")
             command = {"kind": "capture", "binding": {"direction": "upload", "binding": {
                 "version": 1, "scope": {"kind": "personal", "workspace_id": session.source_workspace_id},
                 "conversation_id": identifier(original["conversation_id"]), "publication": {"kind": "human", "mutation_id": mutation},
-                "media_ref": content["parts"][0]["attachment"]["media_ref"]}}, "local_path": None}
+                "media_ref": attachments[index]["media_ref"]}}, "local_path": None}
+            if selected_images:
+                command["selected_image_fingerprint"] = digest(request)
         elif command.get("kind") not in {"prepare", "decode", "binary"}:
             fail("request_invalid")
         from .identity_port import conversation_media_call
@@ -834,8 +911,12 @@ def operation(host, owner, operation, payload):
         if not isinstance(command, dict) or command.get("kind") not in {"capture", "prepare", "decode", "binary", "download_commit"}:
             fail("request_invalid")
         if command["kind"] == "capture":
-            fields(command, {"kind", "binding"}, {"kind", "binding"})
+            fields(command, {"kind", "binding", "retain_for_run"}, {"kind", "binding"})
             if not isinstance(command["binding"], dict) or command["binding"].get("direction") not in {"download", "file_download"}:
+                fail("request_invalid")
+            # UI reads settle on commit. Only hydrated inbound media may need the run lease.
+            retain = command.get("retain_for_run", False)
+            if type(retain) is not bool or (retain and command["binding"]["direction"] != "download"):
                 fail("request_invalid")
             command = {**command, "local_path": None}
         with host.identity.authenticated_operation():
@@ -1014,7 +1095,7 @@ def operation(host, owner, operation, payload):
     runtime = getattr(owner, "workspace_runtime", None)
     if runtime is None or runtime.host is not host or owner.formal_host is not host:
         fail("execution_owner_unavailable")
-    if operation not in {"receive_events", "claim_outbound", "settle_outbound", "conversation_media",
+    if operation not in {"receive_events", "claim_outbound", "begin_outbound_publication", "settle_outbound", "conversation_media",
             "pending_workbench_feedback_reproofs", "prepare_workbench_feedback"}:
         fail("operation_unsupported")
     return getattr(runtime, operation)(payload)

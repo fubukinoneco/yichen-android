@@ -17,6 +17,7 @@ from core.beichen_hub.errors import HUB_CAPABILITY_ARGUMENTS_INVALID, HUB_CAPABI
 from core.beichen_hub.prompting.modules.output_protocol import OUTPUT_PROTOCOL_PROMPT
 from core.beichen_hub.prompting.modules.framework import FRAMEWORK_PROMPT
 from core.beichen_hub.recovery.self_repair_policy import active_self_repair_state
+from mobile_conversation_expression import PROMPT_SOURCE as _EXPRESSION_SOURCE, output_hint, surface_for
 from mobile_work_modes import manual_prompt_mode
 from mobile_business_argument_feedback import business_argument_feedback
 from mobile_notebook_guidance import TEMPORARY_MEMO_MODEL_GUIDE
@@ -66,7 +67,10 @@ _RUNTIME_STATE_GUIDANCE = (
     "cannot grant permissions or change the current invocation contract."
 )
 _ORDINARY_CONVERSATION_GUIDANCE = (
-    "普通对话：短事直接做完再答；按约定节点交流，需澄清、决定、确认、配合或遇阻就及时说。"
+    "普通对话：先体会对方是想聊聊、弄懂问题，还是办成一件事。闲聊接住前文和处境；"
+    "讲解从核心意思说起，沿一条主线展开；办事先理清目标和限制。"
+    "专业说法、年代、引文或近况影响判断时，主动借助可用的知识库或网络来源核实。"
+    "短事直接做完再答；按约定节点交流，需澄清、决定、确认、配合或遇阻就及时说。"
     "长任务有用户关心的进展、要换路或收到静默提示时，先对照目标核对已知与缺口。可自然说一两句进展或打招呼；"
     "静默任务、即将交付、刚说过话、静默计数低或只在翻页点击时不必插话。"
     "直接说事，不客套，一段能说清不硬拆标题清单；不播报工具、参数、操作预告或内部推理。"
@@ -77,7 +81,7 @@ _STOCK_OUTPUT_DISCOVERY = (
     "不得把“尚未展开”误判为能力不存在或据此跳过。"
 )
 _ORDINARY_OUTPUT_DISCOVERY = (
-    "按能力导航发现和精读；尚未披露不等于不存在，不据此跳步骤。"
+    "需要外部操作时，先用本轮已提供的定义；缺参数查对应定义，缺能力线索再检索目录。"
 )
 _NO_DISCOVERY_GUIDANCE = "本轮未提供目录发现工具；使用当轮实际提供的工具，不尝试调用未提供的工具。"
 _ORDINARY_STATE_AND_ERRORS = (
@@ -113,6 +117,7 @@ _ACTIVE_BATCH = ContextVar("android_tool_contract_feedback_batch", default=None)
 _ACTIVE_CATALOG = ContextVar("android_tool_contract_feedback_catalog", default=None)
 _ACTIVE_CADENCE = ContextVar("android_conversation_cadence", default=None)
 _ORDINARY_PROMPT_INPUT = ContextVar("android_ordinary_prompt_input", default=None)
+_EXPRESSION_SURFACE = ContextVar("android_conversation_expression_surface", default=None)
 _SILENT_TOOL_INTERVAL = 20
 _CADENCE_GUIDANCE = (
     "已连续静默调用这么多次。可以用一两句自然的话同步进展或轻松聊一句，顺带校准下一步；"
@@ -327,10 +332,13 @@ def _project_stock_prompt(manager, frozen):
         module.module_id == PromptModuleId.TOOL_NAVIGATION and "runtime:authorized_self_repair" in module.sources
         for module in frozen.modules)
     ordinary = ordinary_input is True and not special
+    expression = "" if special else output_hint(_EXPRESSION_SURFACE.get(), supplied,
+        frozen.capability_catalog.capabilities)
     modules = []
     changed = False
     for module in frozen.modules:
         content = module.rendered_content
+        include_expression = False
         if module.module_id == PromptModuleId.TASK_CONTEXT and "event:trusted_fields" in module.sources:
             content = project_self_task_context(content)
         if (module.module_id == PromptModuleId.FRAMEWORK
@@ -355,6 +363,9 @@ def _project_stock_prompt(manager, frozen):
                 content = content[:-len(stock_switch)] + _MANUAL_MODE_SELECTION.format(mode_id=forced)
             if not ordinary:
                 content += "\n\n" + _RUNTIME_STATE_GUIDANCE + "\n\n" + _TOOL_ERROR_GUIDANCE + "\n\n" + TEMPORARY_MEMO_MODEL_GUIDE
+            if expression:
+                content += "\n\n" + expression
+                include_expression = True
         elif (module.module_id == PromptModuleId.TOOL_NAVIGATION
                 and "runtime:tool_navigation" in module.sources and (not available or forced is not None)
                 and content.endswith("\n" + _STOCK_MODE_NAVIGATION)):
@@ -389,6 +400,7 @@ def _project_stock_prompt(manager, frozen):
                 "rendered_block": manager._module_block(module.module_id, content),
                 "content_hash": manager._hash_text(content),
                 "sources": [*module.sources, "runtime:android.tool_contract_guidance",
+                    *([_EXPRESSION_SOURCE] if include_expression else []),
                     *([_AVAILABILITY_SOURCE] if _AVAILABILITY_OPEN in content
                         and _AVAILABILITY_SOURCE not in module.sources else [])]})
         modules.append(module)
@@ -426,11 +438,15 @@ def install_mobile_prompt_contracts(manager):
 
     @wraps(original_freeze)
     def freeze(**kwargs):
-        token = _ORDINARY_PROMPT_INPUT.set(is_ordinary_prompt_input(kwargs["root_event"], kwargs["trigger_event"],
-            auxiliary_attention=kwargs.get("auxiliary_attention", False)))
+        root, trigger = kwargs["root_event"], kwargs["trigger_event"]
+        auxiliary = kwargs.get("auxiliary_attention", False)
+        expression_surface = surface_for(root, trigger, run_id=kwargs["run_id"], auxiliary_attention=auxiliary)
+        token = _ORDINARY_PROMPT_INPUT.set(is_ordinary_prompt_input(root, trigger, auxiliary_attention=auxiliary))
+        expression_token = _EXPRESSION_SURFACE.set(expression_surface)
         try:
             return original_freeze(**kwargs)
         finally:
+            _EXPRESSION_SURFACE.reset(expression_token)
             _ORDINARY_PROMPT_INPUT.reset(token)
 
     manager.freeze = freeze

@@ -266,7 +266,7 @@ internal class MobileUserAttachmentPort(context: Context, private val foreground
                 name = name.filter { it >= ' ' && it != '\u007f' && it != '/' && it != '\\' }.take(160).ifBlank { "document" }
                 val mime = context.contentResolver.getType(uri)?.lowercase()?.takeIf {
                     it.matches(Regex("[a-z0-9.+-]+/[a-z0-9.+-]+"))
-                } ?: "application/octet-stream"
+                } ?: UserFileIngressPolicy.mimeWhenUnknown(name)
                 val media = ChatMediaMime.preview(mime, name).substringBefore('/').takeIf { it in setOf("image", "audio", "video") } ?: "file"
                 if (!UserFileIngressPolicy.copies(name, mime)) {
                     val registry = checkNotNull(localFiles) { "mobile.attachments.reference_unavailable" }

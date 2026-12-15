@@ -176,7 +176,7 @@ internal object MobileDiagnosticLog {
     }
 
     private val workspaceIdentifier = Regex("[A-Za-z0-9_-]{1,256}")
-    private val workspaceCode = Regex("(?:(?:workspace|remote|identity|mobile|xingshi)\\.[A-Za-z0-9_.-]{1,128}|transfer\\.request_not_found)")
+    private val workspaceCode = Regex("(?:(?:workspace|remote|identity|mobile|xingshi)\\.[A-Za-z0-9_.-]{1,128}|transfer\\.request_not_found|conversation\\.(?:target_offline|files_target_unsupported|file_not_found|session_closed|session_revision_conflict|mutation_conflict|not_found|forbidden|invalid_request))")
     private val workspaceRunStatuses = setOf("queued", "running", "waiting_for_input", "waiting_for_confirmation",
         "completed", "failed", "cancelled", "timed_out")
     private val workspaceDeliveryStatuses = setOf("pending", "leased", "delivered", "dead_letter", "publication_uncertain")
@@ -185,6 +185,11 @@ internal object MobileDiagnosticLog {
         "pdi.profile", "pdi.profile_publish", "pdi.pull", "pdi.ack", "pdi.ai_publish", "pdi.ai_receipt",
         "pdi.start_accepting", "pdi.stop_accepting", "pdi.participants", "pdi.groups", "pdi.group_members",
         "pdi.group_create", "pdi.group_dissolve", "pdi.group_receipt", "pdi.event_source", "pdi.relay_scopes",
+        "pdi.roster", "pdi.scope_status", "pdi.session_list", "pdi.session_create", "pdi.session_rename", "pdi.session_close",
+        "pdi.presentation_capabilities_v1", "pdi.presentation_history_v1", "pdi.content_capabilities",
+        "pdi.content_history_v1", "pdi.content_event_source_v1", "pdi.content_publish_v1", "pdi.content_ai_publish_v1",
+        "pdi.content_receipt_v1", "pdi.file_capabilities_v1", "pdi.file_prepare_v1", "pdi.file_publish_v1",
+        "pdi.file_receipt_v1", "pdi.file_metadata_v1",
         "workspace.connection.keepalive", "pdi.live_poll", "pdi.conversation_media.transfer")
 
     fun recordWorkspaceFailure(value: org.json.JSONObject) {

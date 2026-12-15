@@ -8,12 +8,14 @@ internal object WorkspaceOriginProtocol {
     const val CLIENT_VERSION = "yichen.pdi.client.v3"
     const val KEEPALIVE_OPERATION = "workspace.connection.keepalive"
     const val LIVE_POLL_OPERATION = "live_poll"
+    const val ROSTER_OPERATION = "roster"
     const val CONTACT_GRACE_MILLIS = 20L * 60 * 1000
     private val V3_CAPABILITIES = listOf(
         "pdi.client_only.v1", "pdi.conversation.v1", "pdi.directory.v1", "pdi.pixel_ai_appearance.v1",
         "pdi.presence.v1", "pdi.profile.v1", "pdi.receipt.v1", "pdi.server_origin.v1", "pdi.standard_message.v1",
     )
-    private val OPERATIONS = setOf("relay_scopes", "scope_status", "pull", "event_source", "ack", "ai_publish", "ai_receipt", KEEPALIVE_OPERATION)
+    private val OPERATIONS = setOf("relay_scopes", "scope_status", "pull", "event_source", "ack", "ai_publish", "ai_receipt",
+        KEEPALIVE_OPERATION, ROSTER_OPERATION)
 
     fun capabilities(version: String): List<String> = when (version) {
         WorkspaceProtocol.CLIENT_VERSION -> WorkspaceProtocol.CAPABILITIES
@@ -74,7 +76,7 @@ internal object WorkspaceOriginProtocol {
         if (value.opt("software_id") != "beichen") invalid()
     }
 
-    private fun hostSource(value: JSONObject) {
+    fun hostSource(value: JSONObject) {
         exact(value, "person_id", "device_id", "source_workspace_id")
         hex(value, "person_id", 64); hex(value, "device_id", 32); sourceWorkspace(value)
     }
@@ -119,12 +121,12 @@ internal object WorkspaceOriginProtocol {
             }
             if (event.get("conversation_id") != request.get("conversation_id")) invalid()
             val text = rawString(event, "text")
-            if (text.codePointCount(0, text.length) > 8192 || text.all(::liveWhitespace)) invalid()
+            if (text.codePointCount(0, text.length) > 8192 || text.all(::contractWhitespace)) invalid()
         }
     }
 
     // Rust char::is_whitespace (Unicode White_Space), including NEL which Java's predicate omits.
-    private fun liveWhitespace(value: Char): Boolean = when (value.code) {
+    fun contractWhitespace(value: Char): Boolean = when (value.code) {
         in 0x09..0x0d, 0x20, 0x85, 0xa0, 0x1680, in 0x2000..0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 -> true
         else -> false
     }
@@ -277,7 +279,7 @@ internal object WorkspaceOriginProtocol {
 
     fun validateRequest(operation: String, value: JSONObject) {
         when (operation) {
-            KEEPALIVE_OPERATION -> if (value.length() != 0) WorkspaceProtocol.fail("request_invalid")
+            KEEPALIVE_OPERATION, ROSTER_OPERATION -> if (value.length() != 0) WorkspaceProtocol.fail("request_invalid")
             "relay_scopes", "scope_status" -> if (value.length() != 0) WorkspaceProtocol.fail("invalid_request")
             "pull" -> {
                 exact(value, "scope", "cursor", "limit")
@@ -315,6 +317,7 @@ internal object WorkspaceOriginProtocol {
             }
             "relay_scopes" -> relayScopes(value)
             "scope_status" -> scopeStatus(value)
+            ROSTER_OPERATION -> WorkspaceRoster.validateWire(value)
             "pull" -> {
                 exact(value, "events", "next_cursor")
                 val events = value.optJSONArray("events") ?: invalid()

@@ -36,7 +36,7 @@ internal object WorkspaceProtocol {
         "pdi.profile.v1", "pdi.receipt.v1", "pdi.standard_message.v1",
     )
     val OPERATIONS = setOf("directory", "history", "publish", "receipt", "profile", "profile_publish", "pull", "ack", "ai_publish", "ai_receipt", "start_accepting", "stop_accepting",
-        "participants", "groups", "group_members", "group_receipt", "event_source", "relay_scopes", "scope_status", WorkspaceOriginProtocol.KEEPALIVE_OPERATION, WorkspaceOriginProtocol.LIVE_POLL_OPERATION) + WorkspaceContentProtocol.operations + WorkspaceFilesProtocol.operations + OnlineSessionProtocol.operations
+        "participants", "groups", "group_members", "group_receipt", "event_source", "relay_scopes", "scope_status", WorkspaceOriginProtocol.ROSTER_OPERATION, WorkspaceOriginProtocol.KEEPALIVE_OPERATION, WorkspaceOriginProtocol.LIVE_POLL_OPERATION) + WorkspaceContentProtocol.operations + WorkspaceFilesProtocol.operations + OnlineSessionProtocol.operations + WorkspacePresentationProtocol.operations
     val MUTATIONS = setOf("publish", "profile_publish", "ack", "ai_publish", "start_accepting", "stop_accepting", "content_ai_publish_v1", "content_publish_v1", "file_publish_v1") + OnlineSessionProtocol.mutations
     fun version() = JSONObject().put("major", 0).put("minor", 1)
     fun id() = UUID.randomUUID().toString().replace("-", "")
@@ -153,7 +153,7 @@ internal object WorkspaceProtocol {
 
     fun canonical(value: Any?): String = when (value) {
         null, JSONObject.NULL -> "null"
-        is JSONObject -> value.keys().asSequence().toList().sortedWith(::compareCanonicalKeys).joinToString(",", "{", "}") {
+        is JSONObject -> value.keys().asSequence().toList().sortedWith(::compareUtf8).joinToString(",", "{", "}") {
             canonicalString(it) + ":" + canonical(value.get(it))
         }
         is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { canonical(value.get(it)) }
@@ -194,7 +194,7 @@ internal object WorkspaceProtocol {
         return result.append('"').toString()
     }
 
-    private fun compareCanonicalKeys(left: String, right: String): Int {
+    internal fun compareUtf8(left: String, right: String): Int {
         val a=left.toByteArray(Charsets.UTF_8)
         val b=right.toByteArray(Charsets.UTF_8)
         for(index in 0 until minOf(a.size,b.size)) {
@@ -205,6 +205,9 @@ internal object WorkspaceProtocol {
     }
 
     fun validateResult(operation: String, request: JSONObject, data: JSONObject, clientVersion: String = CLIENT_VERSION) {
+        if (operation in WorkspacePresentationProtocol.operations) {
+            WorkspacePresentationProtocol.result(operation, request, data, clientVersion); return
+        }
         if (operation in OnlineSessionProtocol.operations) {
             if (operation == "session_list") OnlineSessionProtocol.page(request, data, "personal", null)
             else OnlineSessionProtocol.receipt(operation, request, data, "personal", null)
@@ -227,7 +230,8 @@ internal object WorkspaceProtocol {
             WorkspaceOriginProtocol.validateResult(operation, request, data)
             return
         }
-        if (operation in setOf("event_source", "relay_scopes", "scope_status", WorkspaceOriginProtocol.KEEPALIVE_OPERATION)) fail("operation_unsupported")
+        if (operation in setOf("event_source", "relay_scopes", "scope_status", WorkspaceOriginProtocol.ROSTER_OPERATION,
+                WorkspaceOriginProtocol.KEEPALIVE_OPERATION)) fail("operation_unsupported")
         fun items(name: String): JSONArray {
             val array = data.optJSONArray(name) ?: fail()
             if (array.length() > 40) fail("capacity_exceeded")
@@ -241,6 +245,8 @@ internal object WorkspaceProtocol {
         }
         fun message(value: JSONObject) {
             text(value, "message_id");text(value, "conversation_id")
+            val reply = WorkspacePresentationProtocol.replyId(value)
+            if (reply != null && (clientVersion != WorkspaceOriginProtocol.CLIENT_VERSION || reply == value.opt("message_id"))) fail()
             val body = value.opt("body")
             if (body !is String || body.length > 4000 || body.toByteArray(Charsets.UTF_8).size > 16000) fail()
             if (integer(value, "created_at_ms") <= 0) fail()
@@ -285,6 +291,7 @@ internal object WorkspaceProtocol {
                         val value=data.optJSONObject("message") ?: fail();message(value)
                         if (text(value,"mutation_id") != text(request,"mutation_id")) fail()
                         if (operation == "publish" && text(value,"conversation_id") != text(request,"conversation_id")) fail()
+                        if (operation == "publish" && WorkspacePresentationProtocol.replyId(value) != WorkspacePresentationProtocol.replyId(request)) fail()
                         request.optJSONObject("author")?.let {snapshot ->
                             val actual=value.getJSONObject("author")
                             for(key in listOf("actor_id","actor_kind","source_device_id","source_workspace_id")) {
@@ -352,6 +359,9 @@ internal object WorkspaceProtocol {
 
     fun validateRequest(operation:String,payload:JSONObject,clientVersion:String=CLIENT_VERSION) {
         WorkspaceOriginProtocol.capabilities(clientVersion)
+        if (operation in WorkspacePresentationProtocol.operations) {
+            WorkspacePresentationProtocol.request(operation, payload, clientVersion); return
+        }
         if (operation in OnlineSessionProtocol.operations) {
             OnlineSessionProtocol.request(operation, payload, "personal")
             return
@@ -375,7 +385,7 @@ internal object WorkspaceProtocol {
             "directory","pull","participants","groups" -> setOf("cursor","limit")
             "history","group_members" -> setOf("conversation_id","cursor","limit")
             "group_receipt" -> setOf("mutation_id","expected_request_fingerprint")
-            "publish" -> setOf("conversation_id","mutation_id","body","author")
+            "publish" -> setOf("conversation_id","mutation_id","body","author","reply_to_message_id")
             "receipt" -> setOf("mutation_id")
             "profile" -> setOf("actor_id","revision","source_device_id","source_workspace_id")
             "profile_publish" -> setOf("revision","display_name","avatar_data_url")
@@ -395,6 +405,7 @@ internal object WorkspaceProtocol {
             }
             "publish" -> {
                 text(payload,"conversation_id");text(payload,"mutation_id")
+                if (WorkspacePresentationProtocol.replyId(payload) != null && clientVersion != WorkspaceOriginProtocol.CLIENT_VERSION) fail("operation_unsupported")
                 val body=payload.opt("body")
                 if(body !is String || body.isBlank() || body.length>4000 || body.toByteArray(Charsets.UTF_8).size>16000) fail("request_invalid")
                 val author=payload.optJSONObject("author") ?: fail("request_invalid")

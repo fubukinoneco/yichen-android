@@ -4,7 +4,7 @@ use std::path::{Path,PathBuf};
 use std::sync::Arc;
 use std::fs;
 use std::io::Read;
-use serde::Deserialize;
+use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use yichen_contracts::*;
@@ -29,7 +29,8 @@ pub(crate) struct Request {
 #[derive(Deserialize)]
 #[serde(tag="kind",rename_all="snake_case",deny_unknown_fields)]
 pub(crate) enum Command {
-    Capture {binding:ConversationMediaTransferBindingV1,local_path:Option<PathBuf>,#[serde(default)] retain_for_run:bool},
+    Capture {binding:ConversationMediaTransferBindingV1,local_path:Option<PathBuf>,#[serde(default)] retain_for_run:bool,
+        selected_image_fingerprint:Option<String>},
     Prepare {task_handle:String,action:Action},
     Decode {task_handle:String,prepared_handle:String,response_data:Value},
     Binary {task_handle:String},
@@ -55,6 +56,32 @@ pub(crate) struct Task {
     pub receipt:Option<TransferCommitReceipt>,
     pub finish_started:bool,
     pub retain_for_run:bool,
+    pub personal_image:Option<PersonalSelectedImage>,
+}
+#[derive(Clone,PartialEq,Eq)]
+pub(crate) struct PersonalSelectedImage { journal:String,fingerprint:String }
+impl PersonalSelectedImage {
+    pub(crate) fn checked(current:&CurrentBinding,session:&CapturedAppearanceSession,binding:&ConversationMediaTransferBindingV1,
+        fingerprint:&str,root:&Path)->Result<Self> {
+        let ConversationMediaTransferBindingV1::Upload {binding:upload}=binding else {return Err(BAD.into());};
+        let ConversationMediaPublicationV1::Human {mutation_id}=&upload.publication else {return Err(BAD.into());};
+        let source=session.local_source_ref();
+        if current.formal_person_id!=source.person_id ||
+            !matches!(&upload.scope,PdiRelayScopeV1::Personal {workspace_id} if workspace_id==&session.host_source_ref().source_workspace_id) {
+            return Err(BAD.into());
+        }
+        #[derive(Serialize)]
+        struct Identity<'a> {workspace:&'a str,person:&'a str,principal:&'a str}
+        let principal=crate::host::native_device_principal_id(&source.person_id,&source.device_id)?;
+        let identity=serde_json::to_vec(&Identity {workspace:&current.workspace_database_key,person:&source.person_id,principal:&principal}).map_err(|_|BAD)?;
+        let journal=format!("personal:{}",digest(&identity));
+        let reference=&upload.media_ref;
+        crate::media_payload_cache::request(&root.join("documents"),crate::media_payload_cache::Command::RequirePersonalImage {
+            scope:cache_scope(binding),journal:journal.clone(),operation:mutation_id.clone(),fingerprint:fingerprint.into(),
+            media_id:reference.media_id.clone(),sha256:reference.sha256.clone(),size_bytes:reference.byte_length,
+        }).map_err(|_|"transfer.source_unavailable")?;
+        Ok(Self {journal,fingerprint:fingerprint.into()})
+    }
 }
 pub(crate) fn digest(bytes:&[u8])->String {format!("{:x}",Sha256::digest(bytes))}
 
@@ -104,7 +131,7 @@ impl Task {
         Ok((context,operation))
     }
     pub fn new(session:CapturedAppearanceSession,endpoint:Arc<EndpointData>,epoch:u64,
-        binding:ConversationMediaTransferBindingV1,path:Option<PathBuf>,root:&Path)->Result<Self> {
+        binding:ConversationMediaTransferBindingV1,path:Option<PathBuf>,root:&Path,personal_image:Option<PersonalSelectedImage>)->Result<Self> {
         let (context,operation)=Self::capture_identity(&session,&binding,path.as_deref())?;
         let object=binding.object().map_err(|_|BAD)?;
         let receiver=TransferReceiverIntent {preparation_id:operation.clone(),device_id:session.local_source_ref().device_id.clone(),
@@ -114,6 +141,8 @@ impl Task {
                 let deliveries=root.join("documents").join("deliveries");
                 let bytes=match &upload.publication {
                     ConversationMediaPublicationV1::AiReply {..}=>selected_snapshot(path.as_ref().ok_or(BAD)?,&deliveries,&upload.media_ref)?,
+                    ConversationMediaPublicationV1::Human {..} if personal_image.is_some()=>
+                        selected_snapshot(&deliveries.join(format!("image-{}.bin",upload.media_ref.sha256)),&deliveries,&upload.media_ref)?,
                     ConversationMediaPublicationV1::Human {..}=>human_snapshot(&deliveries,&upload.media_ref)?,
                     _=>return Err(BAD.into()),
                 };
@@ -137,7 +166,7 @@ impl Task {
         binding.validate_task(&descriptor,&context.actor).map_err(|_|BAD)?;
         let destination=root.join("documents").join("deliveries").join(format!("remote-{}-{}.bin",binding.blob_ref().id(),binding.blob_ref().sha256()));
         Ok(Self {session,endpoint,epoch,binding,context,descriptor,enqueue:TransferEnqueueRequest {operation_id:operation,resource,chunk_bytes:65_536},
-            bytes,destination,ticket:None,pages:Vec::new(),prepared:None,running:false,staged:false,acceptance:None,receipt:None,finish_started:false,retain_for_run:false})
+            bytes,destination,ticket:None,pages:Vec::new(),prepared:None,running:false,staged:false,acceptance:None,receipt:None,finish_started:false,retain_for_run:false,personal_image})
     }
     pub fn prepare(&mut self,action:Action)->Result<Value> {
         if self.running || self.prepared.is_some() {return Err("transfer.effect_uncertain".into());}
@@ -229,10 +258,11 @@ pub(crate) fn download_lease(binding:&ConversationMediaTransferBindingV1,operati
         format!("inbound:{message}:{}",binding.blob_ref().id())
     } else {format!("download:{operation}")}
 }
-pub(crate) fn cache_reserve(root:&Path,path:&Path,binding:&ConversationMediaTransferBindingV1,lease:&str)->Result<()> {
+pub(crate) fn cache_reserve(root:&Path,path:&Path,binding:&ConversationMediaTransferBindingV1,lease:&str)->Result<bool> {
     let relative=path.strip_prefix(root).map_err(|_|BAD)?.to_str().ok_or(BAD)?.replace('\\',"/");
-    crate::media_payload_cache::request(root,crate::media_payload_cache::Command::Reserve {path:relative,sha256:Some(binding.blob_ref().sha256().into()),
-        size_bytes:Some(binding.blob_ref().byte_length()),lease:lease.into(),scope:cache_scope(binding)})?;Ok(())
+    let reserved=crate::media_payload_cache::request(root,crate::media_payload_cache::Command::Reserve {path:relative,sha256:Some(binding.blob_ref().sha256().into()),
+        size_bytes:Some(binding.blob_ref().byte_length()),lease:lease.into(),scope:cache_scope(binding)})?;
+    Ok(reserved["tracked"]==true)
 }
 pub(crate) fn cache_commit(root:&Path,path:&Path,lease:&str)->Result<()> {
     let relative=path.strip_prefix(root).map_err(|_|BAD)?.to_str().ok_or(BAD)?.replace('\\',"/");

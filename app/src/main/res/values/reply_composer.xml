@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reply_composer_format">文本格式</string>
+    <string name="reply_composer_more">更多格式</string>
+    <string name="reply_composer_blocks">段落和表格</string>
+    <string name="reply_composer_bold">加粗</string>
+    <string name="reply_composer_italic">斜体</string>
+    <string name="reply_composer_strike">删除线</string>
+    <string name="reply_composer_inline_code">行内代码</string>
+    <string name="reply_composer_inline_math">行内公式</string>
+    <string name="reply_composer_display_math">独立公式</string>
+    <string name="reply_composer_heading">标题</string>
+    <string name="reply_composer_quote">引用</string>
+    <string name="reply_composer_bullet">无序列表</string>
+    <string name="reply_composer_numbered">有序列表</string>
+    <string name="reply_composer_code_block">代码块</string>
+    <string name="reply_composer_table">表格</string>
+    <string name="reply_composer_clear">清除格式</string>
+    <string name="reply_composer_undo">撤销格式</string>
+    <string name="reply_composer_redo">恢复格式</string>
+    <string name="reply_composer_not_applied">未应用格式，草稿未更改</string>
+    <string name="reply_composer_table_first">列 1</string>
+    <string name="reply_composer_table_second">列 2</string>
+    <string name="reply_composer_table_cell">内容</string>
+    <item name="reply_composer_selection_bold" type="id"/>
+    <item name="reply_composer_selection_italic" type="id"/>
+    <item name="reply_composer_selection_code" type="id"/>
+    <item name="reply_composer_selection_more" type="id"/>
+</resources>

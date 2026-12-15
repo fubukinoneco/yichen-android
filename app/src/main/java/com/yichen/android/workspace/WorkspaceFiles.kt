@@ -68,7 +68,9 @@ internal object WorkspaceFilesProtocol {
         if (operation == "file_publish_v1") {
             require(WorkspaceProtocol.integer(value, "version") == 1L)
             val original = value.getJSONObject("request")
-            require(original.keys().asSequence().toSet() == setOf("conversation_id", "mutation_id", "body", "author"))
+            val keys = original.keys().asSequence().toSet()
+            require(keys == setOf("conversation_id", "mutation_id", "body", "author") ||
+                keys == setOf("conversation_id", "mutation_id", "body", "author", "reply_to_message_id"))
             WorkspaceProtocol.validateRequest("publish", original, clientVersion)
             hex(original, "conversation_id", 32); hex(original, "mutation_id", 32)
             val files = WorkspaceFiles.from(value.getJSONArray("files"))

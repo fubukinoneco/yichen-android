@@ -340,6 +340,110 @@ def bind_workspace_run(owner, content, incoming, workspace_id, run_id):
             pass
 
 
+def _server_inbound_lease(scope_key, thread_id, message_id):
+    return f"server-inbound:{scope_key}:{thread_id}:{message_id}"
+
+
+def _server_guest_image_references(event, root, workspace_id):
+    from core.beichen_hub.contracts import AttachmentLocatorKind
+    from mobile_workspace.contracts import fail
+    from mobile_workspace.inbound_media import SERVER_GUEST_MEDIA_SOURCE, _relative_path
+
+    refs = set()
+    for part in event.payload.content:
+        attachment = getattr(part, "attachment", None)
+        if attachment is None:
+            continue
+        metadata = attachment.metadata
+        if metadata.get("source") != SERVER_GUEST_MEDIA_SOURCE or metadata.get("server_workspace_id") != workspace_id:
+            fail("media_source_invalid")
+        ref = metadata["media_ref"]
+        relative = _relative_path(ref, server_workspace=workspace_id)
+        if (len(attachment.locators) != 1 or attachment.locators[0].kind != AttachmentLocatorKind.LOCAL_PATH
+                or attachment.locators[0].temporary or attachment.locators[0].value != str(Path(root) / "documents" / relative)
+                or attachment.size_bytes != ref["byte_length"]):
+            fail("media_source_invalid")
+        refs.add((relative, ref["sha256"], ref["byte_length"]))
+    return refs
+
+
+def bind_server_guest_run(owner, event, authority, row, run_id):
+    cache = getattr(owner, "media_payload_cache", None)
+    if cache is None:
+        return
+    thread, message = row["thread_id"], row["message_id"]
+    lease = _server_inbound_lease(authority.key, thread, message)
+    scope = f"server:{authority.workspace_id}:{thread}"
+    for path, _, _ in _server_guest_image_references(event, owner.root, authority.workspace_id):
+        try:
+            cache.bind(path, lease, "run:" + str(run_id), scope)
+        except Exception:
+            # The download's independent lease still protects the accepted source.
+            # Idle settlement can reconcile the original Run, never resubmit it.
+            pass
+
+
+def settle_unadmitted_server_guest_media(owner, store, authority, message):
+    cache = getattr(owner, "media_payload_cache", None)
+    if cache is None:
+        return
+    thread_id, message_id = message["thread_id"], message["message_id"]
+    try:
+        row = store.inbound_media_receipt(authority.key, thread_id, message_id)
+        if row is None or row["state"] == "silent":
+            cache.command("settle", lease=_server_inbound_lease(authority.key, thread_id, message_id))
+    except Exception:
+        pass
+
+
+def _recover_server_inbound_admission(owner, entry):
+    lease, scope = entry.get("lease", ""), entry.get("scope", "")
+    key = re.fullmatch(r"server-inbound:([0-9a-f]{64}):([0-9a-f]{32}):([0-9a-f]{32})", lease)
+    if key is None:
+        return
+    scope_key, thread_id, message_id = key.groups()
+    workspace = re.fullmatch(r"server:([0-9a-f]{32}):" + thread_id, scope)
+    guest = getattr(getattr(owner, "workspace_runtime", None), "server_guest", None)
+    if workspace is None or guest is None or not guest._operation.acquire(blocking=False):
+        return
+    # Do not clear a fresh, native-pinned download while _receive is writing its receipt.
+    try:
+        row = guest.store.inbound_media_receipt(scope_key, thread_id, message_id)
+        with guest._state:
+            active = guest._active or guest._renewing
+        if (row is not None and row["state"] == "received" and active is not None
+                and active.key == scope_key and active.workspace_id == workspace[1] and active.grant == row["grant"]):
+            return
+        cache = owner.media_payload_cache
+        if row is not None and row["run_id"] is not None:
+            from core.beichen_hub.errors import HUB_RUN_NOT_FOUND, HubRuntimeError
+            from mobile_server_guest_content import ADAPTER
+            run_id = row["run_id"]
+            try:
+                record = owner.app.runtime_state.run_repository.get(run_id)
+            except HubRuntimeError as error:
+                if error.code == HUB_RUN_NOT_FOUND:
+                    cache.command("settle", lease=lease)
+                return
+            event = record.root_event
+            target = event.reply_target
+            if (str(record.state.run_id) != run_id or event.source.adapter != ADAPTER
+                    or event.source.instance_id != scope_key or target is None or target.adapter != ADAPTER
+                    or target.instance_id != scope_key or target.address.get("conversation_id") != thread_id
+                    or target.reply_to_external_message_id != message_id):
+                return
+            actual = {(ref["path"], ref["sha256"], ref["size_bytes"]) for ref in entry.get("paths", [])}
+            if actual and actual.issubset(_server_guest_image_references(event, owner.root, workspace[1])):
+                for path, _, _ in actual:
+                    cache.bind(path, lease, "run:" + run_id, scope)
+            return
+        cache.command("settle", lease=lease)
+    except Exception:
+        return
+    finally:
+        guest._operation.release()
+
+
 def settle_idle_runs(owner):
     """A terminal callback alone cannot prove that physical consumers exited."""
     cache = getattr(owner, "media_payload_cache", None)
@@ -384,6 +488,9 @@ def settle_idle_runs(owner):
                     _recover_inbound_admission(owner, entry)
                     continue
                 if entry.get("state") == "cached":
+                    continue
+                if lease.startswith("server-inbound:"):
+                    _recover_server_inbound_admission(owner, entry)
                     continue
                 if lease.startswith(("speech:", "speech-run:")):
                     if not speech_idle:

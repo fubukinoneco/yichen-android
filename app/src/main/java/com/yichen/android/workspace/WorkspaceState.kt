@@ -219,11 +219,15 @@ internal data class WorkspaceAuthor(val actorId: String, val kind: String, val n
 
 internal data class WorkspaceMessage(val id: String, val mutationId: String?, val conversationId: String,
     val body: String, val createdAtMillis: Long, val author: WorkspaceAuthor, val content: WorkspaceContent? = null,
-    val files: WorkspaceFiles? = null) {
+    val files: WorkspaceFiles? = null, val replyToMessageId: String? = null, val responsePart: WorkspaceResponsePart? = null) {
     fun json(): JSONObject = JSONObject().put("message_id", id).put("mutation_id", mutationId ?: JSONObject.NULL)
         .put("conversation_id", conversationId).put("body", body).put("created_at_ms", createdAtMillis)
-        .put("author", author.json()).also { result -> content?.let { result.put("content", it.value()) }; files?.let { result.put("files", it.value()) } }
-    fun cacheJson(): JSONObject = json().also { it.getJSONObject("author").put("avatar_data_url", JSONObject.NULL) }
+        .put("author", author.json()).also { result -> content?.let { result.put("content", it.value()) }; files?.let { result.put("files", it.value()) }
+            replyToMessageId?.let { result.put("reply_to_message_id", it) } }
+    fun cacheJson(): JSONObject = json().also { value ->
+        value.getJSONObject("author").put("avatar_data_url", JSONObject.NULL)
+        responsePart?.let { value.put("response_part", it.json()) }
+    }
     companion object {
         fun from(value: JSONObject): WorkspaceMessage = WorkspaceMessage(
             workspaceString(value, "message_id", 256), workspaceOptionalString(value, "mutation_id", 256),
@@ -231,7 +235,12 @@ internal data class WorkspaceMessage(val id: String, val mutationId: String?, va
                 .also { require(it.toByteArray(Charsets.UTF_8).size <= 64_000) },
             workspaceLong(value, "created_at_ms").also { require(it >= 0) },
             WorkspaceAuthor.from(value.getJSONObject("author")), value.optJSONObject("content")?.let { WorkspaceContent.from(it) },
-            value.optJSONArray("files")?.let { WorkspaceFiles.from(it) })
+            value.optJSONArray("files")?.let { WorkspaceFiles.from(it) }, WorkspacePresentationProtocol.replyId(value))
+
+        fun fromCache(value: JSONObject): WorkspaceMessage = from(value).let { message ->
+            if (message.author.kind == "ai") message.copy(responsePart = WorkspaceResponsePart.read(value.optJSONObject("response_part")))
+            else message
+        }
 
         fun fromFiles(value: JSONObject): WorkspaceMessage = from(value.getJSONObject("message"))
             .copy(files = WorkspaceFiles.from(value.getJSONArray("files")))
@@ -404,10 +413,12 @@ internal data class WorkspacePending(val identity: String, val peerId: String, v
     val createdAtMillis: Long, val author: WorkspaceAuthor, val state: WorkspacePublication = WorkspacePublication.PENDING_MANUAL,
     val message: WorkspaceMessage? = null, val error: String? = null,
     val content: WorkspaceContent? = null, val mediaSources: List<WorkspacePreparedMedia> = emptyList(),
-    val requestFingerprint: String? = null, val files: WorkspaceFiles? = null, val fileText: String? = null) {
+    val requestFingerprint: String? = null, val files: WorkspaceFiles? = null, val fileText: String? = null,
+    val replyToMessageId: String? = null) {
     fun publishRequest(): JSONObject {
         val request = JSONObject().put("conversation_id", conversationId).put("mutation_id", mutationId)
             .put("body", body).put("author", author.json())
+        replyToMessageId?.let { request.put("reply_to_message_id", it) }
         files?.let { return JSONObject().put("version", 1).put("request", request).put("files", it.value()) }
         return content?.let { JSONObject().put("version", 1).put("request", request).put("content", it.value()) } ?: request
     }
@@ -427,7 +438,8 @@ internal object WorkspaceManualPublication {
                 val message = if (row.files != null) WorkspaceMessage.fromFiles(receipt)
                     else if (row.content == null) WorkspaceMessage.from(receipt.getJSONObject("message"))
                     else WorkspaceMessage.fromContent(receipt.getJSONObject("message"))
-                require(message.mutationId == row.mutationId && message.conversationId == row.conversationId && message.body == row.body)
+                require(message.mutationId == row.mutationId && message.conversationId == row.conversationId && message.body == row.body &&
+                    message.replyToMessageId == row.replyToMessageId)
                 if (row.content != null) require(receipt.opt("version") == 1 && receipt.opt("request_fingerprint") == row.requestFingerprint &&
                     message.content == row.content)
                 if (row.files != null) require(receipt.opt("version") == 1 && receipt.opt("request_fingerprint") == row.requestFingerprint && message.files == row.files)
@@ -438,7 +450,8 @@ internal object WorkspaceManualPublication {
             "pending" -> WorkspaceReceiptDecision.WAIT
             "not_found" -> {
                 if (row.content != null || row.files != null) require(receipt.opt("version") == 1 && receipt.opt("request_fingerprint") == row.requestFingerprint)
-                if (explicitTap && verifiedOnline && !((row.content != null || row.files != null) && row.state == WorkspacePublication.PUBLICATION_UNCERTAIN))
+                if (explicitTap && verifiedOnline && !((row.content != null || row.files != null || row.replyToMessageId != null) &&
+                        row.state == WorkspacePublication.PUBLICATION_UNCERTAIN))
                     WorkspaceReceiptDecision.PUBLISH_SAME_ID else WorkspaceReceiptDecision.WAIT
             }
             else -> error("workspace.invalid_receipt")
@@ -447,6 +460,17 @@ internal object WorkspaceManualPublication {
 }
 
 internal data class WorkspaceCachedConversation(val conversationId: String, val title: String, val kind: String)
+internal data class WorkspaceReplyQuote(val messageId: String, val author: String, val excerpt: String)
+internal fun WorkspaceMessage.replyQuote(): WorkspaceReplyQuote {
+    val line = (content?.pureText() ?: body).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val end = line.offsetByCodePoints(0, minOf(120, line.codePointCount(0, line.length)))
+    return WorkspaceReplyQuote(id, author.name, line.substring(0, end))
+}
+
+internal fun WorkspaceContent.pureText(): String? = parts.let { rows ->
+    if ((0 until rows.length()).all { rows.getJSONObject(it).opt("kind") == "text" })
+        (0 until rows.length()).joinToString("") { rows.getJSONObject(it).getString("text") } else null
+}
 internal data class WorkspaceSnapshot(val revision: Long = 0, val identity: String? = null,
     val selectedPeerId: String? = null, val receivePeerId: String? = null, val peers: List<WorkspacePeer> = emptyList(),
     val mode: WorkspacePowerMode = WorkspacePowerMode.NORMAL, val online: Boolean = false,
@@ -458,10 +482,17 @@ internal data class WorkspaceSnapshot(val revision: Long = 0, val identity: Stri
     val groupsHasMore: Boolean = false, val groupPending: List<WorkspaceGroupPending> = emptyList(),
     val localParticipant: WorkspaceParticipantRef? = null, val draftFiles: WorkspaceFiles? = null,
     val cachedConversations: List<WorkspaceCachedConversation> = emptyList(), val selectedCachedConversation: WorkspaceCachedConversation? = null,
-    val selectedSession: OnlineSession? = null) {
+    val selectedSession: OnlineSession? = null, val draftImages: List<WorkspacePositionedMedia> = emptyList(),
+    val replyableIds: Set<String> = emptySet(), val reply: WorkspaceReplyQuote? = null,
+    val roster: WorkspaceRoster? = null, val onlineSessionPage: OnlineSessionPage? = null) {
+    fun rosterEntry(contact: WorkspaceContact) = contact.actorId?.let { roster?.find(contact.deviceId, contact.workspaceId, it) }
+    fun isLocal(contact: WorkspaceContact) = localParticipant?.let {
+        it.deviceId == contact.deviceId && it.workspaceId == contact.workspaceId
+    } == true
     val selectedConversationId get() = selectedSession?.ref?.id ?: selectedGroup?.conversationId ?: selectedContact?.conversationId ?: selectedCachedConversation?.conversationId
     val selectedConversationName get() = selectedSession?.title ?: selectedGroup?.name ?: selectedContact?.name ?: selectedCachedConversation?.title
-    val canSend get() = selectedConversationId != null && selectedCachedConversation == null && selectedSession?.send != false
+    val canSend get() = selectedConversationId != null && selectedCachedConversation == null && selectedSession?.send != false &&
+        selectedContact?.let(::rosterEntry)?.accepting != false
     val receivedFileScope: String?
         get() {
             val conversation = selectedConversationId ?: return null

@@ -16,6 +16,62 @@ internal data class OnlineSession(val ref: OnlineSessionRef, val target: OnlineS
 
 internal data class OnlineSessionPage(val sessions: List<OnlineSession>, val next: String?)
 
+// A list request covers the whole signed-in source, not just the contact that opened it.
+// The owner retains the verified rows. This UI-thread coordinator only shares reads.
+internal class OnlineSessionReads(
+    private val source: () -> String,
+    private val projection: () -> OnlineSessionPage?,
+    private val fetch: (OnlineSessionTarget, String?, (Result<OnlineSessionPage>) -> Unit) -> Unit,
+    private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private class Read(val source: String, val cursor: String?) {
+        val listeners = mutableListOf<(Result<OnlineSessionPage>) -> Unit>()
+    }
+    private var active: Read? = null
+    private var attempted: String? = null
+    private var failure: Throwable? = null
+    private var lastSuccess = 0L
+    val error get() = failure?.takeIf { attempted == source() }
+
+    fun invalidate() {
+        active = null
+        attempted = null
+        failure = null
+    }
+
+    fun recent(): OnlineSessionPage? = projection()?.takeIf {
+        attempted == source() && failure == null && active == null && now() - lastSuccess in 0L..60_000L
+    }
+
+    fun ensure(target: OnlineSessionTarget, revisit: Boolean, changed: () -> Unit) {
+        if (attempted == source() && (!revisit || error != null || recent() != null || active != null)) return
+        read(target, null) { changed() }
+    }
+
+    fun read(target: OnlineSessionTarget, cursor: String?, complete: (Result<OnlineSessionPage>) -> Unit) {
+        val key = source()
+        val existing = active
+        if (existing != null && existing.source == key && existing.cursor == cursor) {
+            existing.listeners.add(complete)
+            return
+        }
+        val request = Read(key, cursor)
+        request.listeners.add(complete)
+        active = request
+        attempted = key
+        fetch(target, cursor) { result ->
+            if (active !== request) return@fetch
+            active = null
+            if (source() != key) { invalidate(); return@fetch }
+            // Never promote a raw page after the owner has discarded its authority.
+            val verified = result.mapCatching { checkNotNull(projection()) }
+            failure = verified.exceptionOrNull()
+            if (verified.isSuccess) lastSuccess = now()
+            request.listeners.forEach { it(verified) }
+        }
+    }
+}
+
 internal object OnlineSessionProtocol {
     val mutations = setOf("session_create", "session_rename", "session_close")
     val operations = mutations + "session_list"

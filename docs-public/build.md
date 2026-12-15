@@ -10,25 +10,18 @@
 
 使用 Windows 10/11 x64 和系统自带的 Windows PowerShell 5.1，或 Windows 上的 PowerShell 7。以下示例在同一个 PowerShell 窗口中依次执行。工具目录可修改，但应选择你有写入权限的目录；源码建议使用较短路径。
 
-先从 [Git 官方 Windows 下载页](https://git-scm.com/install/windows) 下载并安装 x64 Git for Windows。安装时保留从命令行使用 Git 的选项。再从 [GitHub CLI 官方页面](https://cli.github.com/) 下载 Windows MSI，安装完成后重新打开 PowerShell，确认 `git --version` 和 `gh --version` 可执行。已有可访问私有仓库的 Git 凭据时，可跳过 GitHub CLI 安装与登录步骤。
-
-首次使用 GitHub CLI 时，通过浏览器授权登录有仓库权限的账号；不要把 token 写进 URL、命令、脚本或文档。[GitHub CLI 登录说明](https://cli.github.com/manual/gh_auth_login)
+安装 [Git for Windows](https://git-scm.com/install/windows) 后重开 PowerShell，运行 `git --version`。公开源码可直接克隆，无需登录 GitHub。
 
 ```powershell
-gh auth login --hostname github.com --git-protocol https --web
-if ($LASTEXITCODE -ne 0) { throw 'GitHub login failed.' }
-gh auth setup-git
-if ($LASTEXITCODE -ne 0) { throw 'Git credential setup failed.' }
-
-$Source = 'C:\src\yichen-android'
-git -c core.longpaths=true clone --branch v0.2.4 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
+$Source = Join-Path $HOME 'yichen-android'
+git -c core.longpaths=true clone --branch v0.2.8 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
 if ($LASTEXITCODE -ne 0) { throw 'Clone failed. Check repository access and the release tag.' }
 git -C $Source config core.longpaths true
 if ($LASTEXITCODE -ne 0) { throw 'Local Git configuration failed.' }
 Set-Location -LiteralPath $Source
 ```
 
-上面的命令在 `v0.2.4` 标签发布后可用。如果不用 Git，可在浏览器选择对应源码版本，再使用 `Code > Download ZIP`，解压后把 `$Source` 设为包含 `settings.gradle.kts` 的目录。
+如果不用 Git，可在浏览器选择对应源码版本，再使用 `Code > Download ZIP`，解压后把 `$Source` 设为包含 `settings.gradle.kts` 的目录。
 
 ## 2. 安装明确版本的构建工具
 
@@ -209,13 +202,21 @@ if ($LASTEXITCODE -ne 0) { throw 'Source build failed.' }
 
 脚本依次完成：模型完整性检查、`web` 中的 `npm ci`、`web/chart-renderer/build.mjs`、`web/build.mjs`、Gradle `:app:assembleDebug`。首次 npm/Maven/Gradle 插件解析仍需要联网；仓库中的 wheel 与 AAR 不是替代 npm/Maven 缓存。脚本自动新建 `.cache/source-build/`，隔离 Gradle、Android 用户目录、npm、pip 与临时文件，结束时恢复它改动过的当前进程环境变量。`app/build`、`web/node_modules` 等仍是正常的仓库内构建产物。
 
-ARM64 输出为：
+ARM64 的 Gradle 输出为：
 
 ```text
-dist/source/arm64-v8a/yichen-android-0.2.4-source-debug.apk
+app/build/outputs/apk/debug/app-debug.apk
 ```
 
+辅助脚本还会在 `dist/source/arm64-v8a/` 保存副本。这个副本沿用旧文件名，版本请以同一构建的 `output-metadata.json` 为准，不要把文件名当成正式发行版本。
+
 构建 x86_64 模拟器包时，重新运行同一命令并改为 `-Abi x86_64`，输出位于 `dist/source/x86_64/`。每次只构建一个 ABI。
+
+### 回复内的隔离运行资源
+
+普通构建直接使用 `app/src/main/assets/reply_sandbox/` 内已生成的 worker、来源记录与许可，无需安装桌面版。AndroidX JavaScriptEngine 版本为 1.1.1。运行 HTML 还要求手机的系统实现提供所需的隔离、内存和终止能力；不满足时不会回退到可访问本机的 WebView。
+
+如需重新生成，请在另一目录准备匹配的[桌面源码](https://github.com/fubukinoneco/yichen)及锁定依赖，先核对 `SOURCE.json` 中的三份桌面输入摘要与依赖版本。将桌面源码根目录作为参数传给 `node runtime/reply_sandbox/build.mjs`。生成器只用于构建，不随应用运行时代码打入 APK。
 
 ## 5. 签名、安装与失败处理
 

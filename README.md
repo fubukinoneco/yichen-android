@@ -3,7 +3,7 @@
 <h1 align="center">易辰 Harness 安卓版（氖猫代写临时首页）</h1>
 
 > **临时首页（开源测试阶段）**
-> 本页面目前作为 **易辰安卓版** 测试阶段的**临时首页**使用。此源码对应 `0.2.7` / `versionCode 90`。正式安装包以 [GitHub 发行页](https://github.com/fubukinoneco/yichen-android/releases)实际发布的资产为准；核对版本和摘要请看[安装与升级](./docs-public/install.md)。
+> 本页面目前作为 **易辰安卓版** 测试阶段的**临时首页**使用。此源码对应 `0.2.8` / `versionCode 91`。正式安装包以 [GitHub 发行页](https://github.com/fubukinoneco/yichen-android/releases)实际发布的资产为准；核对版本和摘要请看[安装与升级](./docs-public/install.md)。
 
 **易辰安卓版（YiChen Harness for Android）** 是 [易辰（YiChen Harness）](https://github.com/fubukinoneco/yichen) 体系下的独立 Android 客户端，定位为**本地优先（Local-First）的移动个人 AI 工作区与受控 Agent 运行宿主**。它将北辰中枢的长期对话、记忆、标准 Skill 与工具编排、独立 LLM 工作台以及个人日常面板带到手机端，同时为连接自己的可信桌面工作区保留清晰的身份与权限边界。
 
@@ -33,7 +33,9 @@
 
 更多分模块说明：[安装与升级](./docs-public/install.md) · [北辰中枢](./docs-public/beichen.md) · [易辰工作区](./docs-public/framework.md) · [设计理念](./docs-public/design.md) · [隐私与权限](./docs-public/privacy.md) · [发展路线](./docs-public/roadmap.md)
 
-0.2.7 的北辰本机聊天可按设置将图片交给主模型直接看图，或请选定的视觉辅助模型转述。在聊天中录制并发送的新语音消息默认保留录音交给主模型，不先转写。模型和服务仍需支持相应输入，见[本版变更](./CHANGELOG.md)。
+0.2.8 在聊天里加入公式、图表、数据表和临时小程序。如何点选、筛选和运行，见[北辰对话](./docs-public/beichen.md)；与电脑 0.2.4 对接的范围和操作见[工作区连接](./docs-public/framework.md)。
+
+北辰本机聊天可按设置将图片交给主模型直接看图，或请选定的视觉辅助模型转述。在聊天中录制并发送的新语音消息默认保留录音交给主模型，不先转写。模型和服务仍需支持相应输入，见[版本记录](./CHANGELOG.md)。
 
 ### 特色：把手写笔记整理成能继续用的电子稿
 
@@ -71,7 +73,7 @@
 
 ## 四、问题反馈与开源准备
 
-- **测试阶段反馈**：欢迎通过 Issues 反馈问题，请附上**版本号（如 `0.2.6 / code89`）、机型与系统版本、复现步骤、预期与实际现象**。应用内支持导出诊断包（不会自动上传），提交前请自行检查并移除任何密钥、身份备份或私人信息；请勿上传私人日志原件。
+- **测试阶段反馈**：欢迎通过 Issues 反馈问题，请附上**版本号（如 `0.2.8 / code91`）、机型与系统版本、复现步骤、预期与实际现象**。应用内支持导出诊断包（不会自动上传），提交前请自行检查并移除任何密钥、身份备份或私人信息；请勿上传私人日志原件。
 - **版本演进**：详见 [CHANGELOG.md](./CHANGELOG.md)。
 - **作者**：[AtomicGlowCat](https://github.com/fubukinoneco)（与桌面端主仓库 [fubukinoneco/yichen](https://github.com/fubukinoneco/yichen) 同步独立维护）。
 

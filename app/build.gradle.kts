@@ -23,8 +23,8 @@ android {
         applicationId = "com.yichen.android"
         minSdk = 34
         targetSdk = 35
-        versionCode = 90
-        versionName = "0.2.7"
+        versionCode = 91
+        versionName = "0.2.8"
         testInstrumentationRunner = when (yichenTestRunner) {
             "maintenance_registered" -> "com.yichen.android.MaintenanceRegisteredInstrumentation"
             "maintenance" -> "com.yichen.android.MaintenanceInstrumentation"
@@ -140,6 +140,7 @@ for (variant in listOf("debug", "release")) {
 
 dependencies {
     implementation("androidx.webkit:webkit:1.17.1")
+    implementation("androidx.javascriptengine:javascriptengine:1.1.1")
     implementation(files(rootProject.file("third_party/sherpa-onnx/1.13.4/sherpa-onnx-1.13.4.aar")))
 }
 
@@ -167,6 +168,8 @@ chaquopy {
     sourceSets {
         getByName("main") {
             srcDir(rootProject.file("runtime"))
+            // Host-side generators and fixtures. The signed worker is an Android asset.
+            exclude("reply_sandbox/**")
             srcDir(rootProject.file("vendor"))
             srcDir(rootProject.file("upstream_workbench"))
             srcDir(rootProject.file("third_party/mcp-python-sdk/1.30.0"))

@@ -489,6 +489,8 @@ class MobileFormalBeichenRuntime(BeichenHubRuntime):
     def __init__(self, *, formal_host, scheduled_response_router=None,
                  workspace_output_ready=None, workspace_feedback=None, **kwargs):
         super().__init__(**kwargs)
+        from mobile_server_guest import GuestRunProcessor
+        self._processor = GuestRunProcessor(self._processor, formal_host)
         self._formal_host = formal_host
         self._scheduled_response_router = scheduled_response_router
         self._workspace_output_ready = workspace_output_ready

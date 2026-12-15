@@ -1,4 +1,4 @@
-"""Failure-only observation of the ordinary Android primary chat wait."""
+"""Bind an ordinary Android primary chat wait to its exact Core worker."""
 from __future__ import annotations
 
 import json
@@ -26,6 +26,13 @@ class _ChatWait:
         self._stage = "before_worker"
         self._transport_calls = 0
         self._timed_out = self._worker_returned = False
+        self.session_id = None
+        self.preview = None
+
+    def finish_preview(self, outcome):
+        summary = self.preview.close(outcome)
+        self._emit({**summary, "run_id": self.run_id, "invocation_id": self.invocation_id,
+                    "request_id": self.request_id})
 
     def stage(self, stage):
         with self._lock:
@@ -60,6 +67,8 @@ class _ChatWait:
         }
 
     def _emit(self, value):
+        if self._sink is None:
+            return
         try:
             self._sink(json.dumps(value, separators=(",", ":")))
         except Exception:
@@ -92,6 +101,7 @@ class ChatTimeoutDiagnostics:
                 with self._lock:
                     if request_id not in self._pending:
                         observation = _ChatWait(run_id, invocation_id, request_id, self._sink)
+                        observation.session_id = getattr(getattr(root, "session", None), "session_id", None)
                         self._pending[request_id] = observation
             try:
                 return original(context=context, request=request, invocation_id=invocation_id)
@@ -105,6 +115,14 @@ class ChatTimeoutDiagnostics:
                         self._pending.pop(request_id, None)
 
         runner._invoke_primary = invoke_primary
+
+    def visible_preview(self, run_id, session_id):
+        with self._lock:
+            current = [wait for wait in self._pending.values()
+                       if wait.run_id == run_id and wait.session_id == session_id and wait.preview is not None]
+            if len(current) != 1:
+                return None
+            return current[0].preview.snapshot(session_id, current[0].invocation_id)
 
     def worker_for(self, request):
         # Core workers do not inherit the Hub thread's context; use the existing

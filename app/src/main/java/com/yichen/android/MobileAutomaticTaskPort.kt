@@ -25,6 +25,8 @@ internal class MobileAutomaticTaskPort(
     private val onFormalActivityChanged: (Int) -> Unit = {},
     private val onWorkbenchCompletion: () -> Unit = {},
     private val onWorkspaceOutputReady: (String, String, Long) -> Unit = { _, _, _ -> },
+    private val hasNativePreviewConsumer: () -> Boolean = { false },
+    private val onNativePreviewReady: (String, String, String) -> Unit = { _, _, _ -> },
 ) : MobileTaskExecutionService.Host, MobileAutomaticTaskAlarm.Owner {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -61,11 +63,12 @@ internal class MobileAutomaticTaskPort(
         if (originalActiveRunCount() > 0) {
             // A physical TTS/delivery tail is already accepted work, not a new
             // execution admission. Without residency it may run, but cannot start an FGS here.
-            reportLeaseState(MobileTaskExecutionService.reconcileForActiveRuns(context, this, allowStart))
+            reportLeaseState(MobileTaskExecutionService.reconcileForActiveRuns(context, this, allowStart),
+                existingWork = true)
         } else MobileTaskExecutionService.refreshCurrent(this)
     }
 
-    private fun reportLeaseState(state: String) {
+    private fun reportLeaseState(state: String, existingWork: Boolean = false) {
         check(Looper.myLooper() == Looper.getMainLooper())
         // A changing original snapshot is not an execution failure.
         if (state == "mobile.schedule.no_active_work") return
@@ -73,18 +76,20 @@ internal class MobileAutomaticTaskPort(
             reportedLeaseFailure = null
             reportedBackgroundResidency = null
         }
-        if (state == "background_unprotected") {
+        val unprotected = state == "background_unprotected" ||
+            (existingWork && state == "mobile.schedule.notification_permission_required")
+        if (unprotected) {
             val observation = authenticatedScopeDigest() to visibilityCycle
             if (reportedBackgroundResidency == observation) return
             reportedBackgroundResidency = observation
         }
-        if (state.startsWith("mobile.schedule.")) {
+        if (!unprotected && state.startsWith("mobile.schedule.")) {
             val failure = Triple(authenticatedScopeDigest(), visibilityCycle, state)
             if (reportedLeaseFailure == failure) return
             reportedLeaseFailure = failure
         }
         MobileDiagnosticLog.record("foreground.state", "state=$state active=${originalActiveRunCount()} foreground=${foreground()}")
-        onStateChanged(state)
+        onStateChanged(if (unprotected) "background_unprotected" else state)
     }
 
     fun bindCurrentScope(preserveRecoveryScope: String? = null) {
@@ -142,6 +147,15 @@ internal class MobileAutomaticTaskPort(
             if (expected != executionScope()) return@post
             runCatching { onWorkspaceOutputReady(sourceWorkspaceId, authSession, generation) }
                 .onFailure { MobileDiagnosticLog.record("workspace.output_wake.unavailable", "error_type=${it.javaClass.simpleName}") }
+        }
+    }
+
+    fun publishNativePreviewReady(runId: String, sessionId: String, invocationId: String,
+        authSession: String, generation: Long): Boolean {
+        val expected = MobileExecutionDemandProjection.Scope(authSession, generation)
+        if (executionScope() != expected || !hasNativePreviewConsumer()) return false
+        return main.post {
+            if (executionScope() == expected && hasNativePreviewConsumer()) onNativePreviewReady(runId, sessionId, invocationId)
         }
     }
 
@@ -235,6 +249,7 @@ internal class MobileAutomaticTaskPort(
             }
             val event = when (record.optString("category")) {
                 "documents" -> "documents.read"
+                "beichen_native_stream" -> "beichen.native_stream"
                 else -> "search.transport"
             }
             MobileDiagnosticLog.record(event, record.toString())

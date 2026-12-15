@@ -650,6 +650,9 @@ internal class SharedChannelsPage(
         section("模型目录")
         addView(modelContainer)
         val modelControls = mutableListOf<View>()
+        fun supportsNativeStream() = channelOwner == MobileChannelOwner.BEICHEN &&
+            channelRole.selectedItem.toString() == "chat" &&
+            adapter.selectedItem.toString() in setOf("openai", "volcengine", "qwen", "deepseek", "glm")
         fun drawModels() {
             clearSaveFeedback()
             controls.removeAll { (view, _) -> view in modelControls }
@@ -668,6 +671,7 @@ internal class SharedChannelsPage(
                     glyph = R.drawable.ic_ui_pencil) {
                     editModel(model, allowDelete = models.length() > 1, save = { value -> models.put(i, value); drawModels() },
                         delete = { models.remove(i); drawModels() }, modelIndex = i,
+                        nativeStreaming = supportsNativeStream(),
                         openAIReasoning = OpenAIChannelSettings.appliesTo(adapter.selectedItem.toString(), channelRole.selectedItem.toString()),
                         existingIds = (0 until models.length()).filter { it != i }.map { models.getJSONObject(it).getString("model_id") }.toSet())
                 }
@@ -702,6 +706,7 @@ internal class SharedChannelsPage(
         drawModels()
         command("添加模型", R.drawable.ic_ui_pencil, "channels:model-new", editable) {
             editModel(null, false, save = { models.put(it); drawModels() }, delete = {},
+                nativeStreaming = supportsNativeStream(),
                 openAIReasoning = OpenAIChannelSettings.appliesTo(adapter.selectedItem.toString(), channelRole.selectedItem.toString()),
                 existingIds = (0 until models.length()).map { models.getJSONObject(it).getString("model_id") }.toSet())
         }
@@ -715,6 +720,7 @@ internal class SharedChannelsPage(
                     save = { value -> if (index < 0) models.put(value) else models.put(index, value); drawModels() },
                     delete = { if (index >= 0) { models.remove(index); drawModels() } },
                     modelIndex = index, checkpoint = retained,
+                    nativeStreaming = supportsNativeStream(),
                     openAIReasoning = OpenAIChannelSettings.appliesTo(adapter.selectedItem.toString(), channelRole.selectedItem.toString()),
                     existingIds = (0 until models.length()).filter { it != index }.map { models.getJSONObject(it).getString("model_id") }.toSet())
             }
@@ -872,7 +878,7 @@ internal class SharedChannelsPage(
 
     private fun editModel(old: JSONObject?, allowDelete: Boolean, save: (JSONObject) -> Unit, delete: () -> Unit,
                           modelIndex: Int = -1, checkpoint: JSONObject? = null, existingIds: Set<String> = emptySet(),
-                          openAIReasoning: Boolean = false) {
+                          openAIReasoning: Boolean = false, nativeStreaming: Boolean = false) {
         val contents = LinearLayout(context).apply {
             orientation = VERTICAL; setPadding(space(16), space(8), space(16), space(16))
         }
@@ -897,6 +903,18 @@ internal class SharedChannelsPage(
         val tools = CheckBox(context).apply { text = "工具调用"; isChecked = checkpoint?.getBoolean("tools") ?: ("tool_calling" in capabilities); textSize = profile.font(14); minimumHeight = px(profile.touchTarget); isSaveEnabled = false }
         val vision = CheckBox(context).apply { text = "图片输入"; isChecked = checkpoint?.getBoolean("vision") ?: ("vision_input" in capabilities); textSize = profile.font(14); minimumHeight = px(profile.touchTarget); isSaveEnabled = false }
         contents.addView(tools); contents.addView(vision)
+        val streaming = if (nativeStreaming) CheckBox(context).apply {
+            text = context.getString(R.string.ui_native_chat_stream)
+            tag = controlTag("channels:model-streaming")
+            textSize = profile.font(14)
+            minimumHeight = px(profile.touchTarget)
+            isSaveEnabled = false
+            isChecked = checkpoint?.optBoolean("streaming", "streaming" in capabilities)
+                ?: ("streaming" in capabilities)
+            isEnabled = checks["chat"]?.isChecked == true
+            checks["chat"]?.setOnCheckedChangeListener { _, checked -> isEnabled = checked }
+            contents.addView(this)
+        } else null
         val defaults = input(checkpoint?.getString("default_parameters") ?: old?.optJSONObject("default_parameters")?.toString() ?: "{}", "默认参数 JSON")
         defaults.isSingleLine = false; defaults.minLines = 2
         defaults.tag = controlTag("channels:model-default-parameters")
@@ -1008,6 +1026,7 @@ internal class SharedChannelsPage(
         readModelDraft = { JSONObject().put("index", modelIndex).put("model_id", id.text.toString())
             .put("provider_model", provider.text.toString()).put("operations", JSONArray(checks.filterValues { it.isChecked }.keys.toList()))
             .put("tools", tools.isChecked).put("vision", vision.isChecked).put("default_parameters", defaults.text.toString())
+            .put("streaming", streaming?.isChecked)
             .put("advanced_expanded", advancedExpanded) }
         visible.setOnDismissListener {
             controls.removeAll { (view, _) -> view in dialogControls }
@@ -1046,6 +1065,9 @@ internal class SharedChannelsPage(
                         remove("tool_calling"); remove("vision_input")
                         if (tools.isChecked) add("tool_calling")
                         if (vision.isChecked) add("vision_input")
+                        if (streaming != null) {
+                            if (streaming.isChecked && streaming.isEnabled) add("streaming") else remove("streaming")
+                        }
                     }
                     save(JSONObject(old?.toString() ?: "{}").put("model_id", modelId)
                         .put("provider_model", providerModel).put("operations", JSONArray(selected.toList()))

@@ -156,6 +156,12 @@ pub enum ConversationMediaPublicationV1 {
     /// Only the existing native Framework outbox owner may admit this kind.
     /// Network Human/PDI upload authorities reject it.
     NativeReply { response_id: String },
+    /// An independently probed Server guest relay, never a PDI/Host identity.
+    GuestReply {
+        source_workspace_id: String,
+        actor_id: String,
+        publication_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,6 +551,12 @@ impl ConversationMediaUploadBindingV1 {
                 Ok(())
             }
             ConversationMediaPublicationV1::NativeReply {response_id} => crate::validation::validate_identifier("response_id",response_id),
+            ConversationMediaPublicationV1::GuestReply {source_workspace_id,actor_id,publication_id} => {
+                if !matches!(self.scope,PdiRelayScopeV1::Server {..}) {return Err(invalid("scope","guest replies require their registered Server scope"));}
+                lower_hex("source_workspace_id",source_workspace_id,32)?;
+                lower_hex("actor_id",actor_id,32)?;
+                crate::validation::validate_identifier("publication_id",publication_id)
+            }
         }
     }
 }

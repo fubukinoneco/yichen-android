@@ -20,6 +20,7 @@ from core.beichen_hub.errors import (
     HUB_AGENT_TRANSCRIPT_LIMIT,
     HUB_CAPABILITY_EXECUTION_TIMEOUT,
     HUB_LLM_INVOCATION_TIMEOUT,
+    HUB_LLM_OUTPUT_INVALID,
 )
 from core.beichen_hub.runtime import BeichenHubRuntime
 from mobile_formal_scheduling import (
@@ -45,6 +46,15 @@ _MODEL_FAILURE = ContextVar("android_public_model_failure", default=None)
 _CONTINUE_UNFINISHED = "请先确认哪些步骤已完成，再告诉我下一步；已完成的操作不用重做。"
 _CHECK_UNCERTAIN = "请先核对已执行的操作，不要直接重做结果还没确认的写入。"
 _MODEL_TIMEOUT = "模型在等待时限内没有给出完整回复，这次运行已停止。" + _CHECK_UNCERTAIN
+_NO_FINAL = "没有收到可交付的回复，这次运行已停止。" + _CONTINUE_UNFINISHED
+_FINAL_ERROR_DETAILS = {
+    (HUB_AGENT_PROTOCOL_INVALID, "The final model output contained no public result."): _NO_FINAL,
+    (HUB_AGENT_PROTOCOL_INVALID, "The final model output contained no public or internal result."): _NO_FINAL,
+    (HUB_AGENT_PROTOCOL_INVALID, "A formal task requires a public terminal result for its outbox."): _NO_FINAL,
+    (HUB_AGENT_PROTOCOL_INVALID, "The model output reached its token limit before a complete result."):
+        "模型的回复达到了输出上限，本次没有生成完整结果。" + _CONTINUE_UNFINISHED,
+    (HUB_LLM_OUTPUT_INVALID, "The completed chat result contained no actionable output."): _NO_FINAL,
+}
 _BUDGET_STOP_REASONS = {
     "The next lifecycle budget segment requires review.": "继续需要先审核运行额度。",
     "The lifecycle budget was stopped by the safety fuse.": "运行额度已触发安全停止。",
@@ -63,6 +73,8 @@ _TERMINAL_MESSAGES = {
 
 
 def _public_error_message(code, fallback):
+    if (code, fallback) in _FINAL_ERROR_DETAILS:
+        return _FINAL_ERROR_DETAILS[code, fallback]
     if code == "mobile.device_read.phone_progress_stalled":
         return ("我没能确认手机页面有新进展，已经停下了，没有继续盲目点击。"
                 "你可以告诉我手机现在停在哪个界面，或者帮我点一下再继续。")
@@ -105,6 +117,8 @@ def _install_coordinator(coordinator):
 
     @wraps(method)
     def fail(self, work, *, code, public_message, internal_message, model_failure_diagnostic=None):
+        if (code, internal_message) in _FINAL_ERROR_DETAILS:
+            public_message = internal_message
         diagnostic = (model_failure_diagnostic
             if isinstance(model_failure_diagnostic, ModelFailureDiagnostic) else None)
         token = _MODEL_FAILURE.set(diagnostic)

@@ -1,5 +1,6 @@
 //! Message-owned downloads through the original member owner/control pool/h2.
 use super::*;
+use std::path::Path;
 use yichen_contracts::{TransferManagementRequest as Action,TransferManagementResponse as Response};
 use yichen_interconnect::binary_data::{BinaryDataClient,BinaryDataLimits,BinaryRangeRequest};
 use yichen_transfer::client::UploadCursor;
@@ -114,15 +115,18 @@ impl TransferSource for UploadBytes<'_> {
     }
 }
 
-pub(super) fn upload(owner:&Owner,binding:ConversationMediaUploadBindingV1)->Result<Value> {
-    upload_binding(owner,ConversationMediaTransferBindingV1::Upload {binding})
+pub(super) fn upload(owner:&Owner,binding:ConversationMediaUploadBindingV1,selected_image:bool)->Result<Value> {
+    upload_binding(owner,ConversationMediaTransferBindingV1::Upload {binding},selected_image)
 }
 pub(super) fn file_upload(owner:&Owner,binding:ConversationFileUploadBindingV1)->Result<Value> {
-    upload_binding(owner,ConversationMediaTransferBindingV1::FileUpload {binding})
+    upload_binding(owner,ConversationMediaTransferBindingV1::FileUpload {binding},false)
 }
-fn upload_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Result<Value> {
+enum UploadSource<'a> {
+    Human { selected_image: bool },
+    GuestRun { run_id: &'a str, scope: &'a str },
+}
+fn upload_binding(owner:&Owner,media:ConversationMediaTransferBindingV1,selected_image:bool)->Result<Value> {
     media.validate().map_err(|_|INVALID)?;
-    let scope=media.scope();
     let human=match &media {
         ConversationMediaTransferBindingV1::Upload {binding}=>matches!(binding.publication,ConversationMediaPublicationV1::Human {..}),
         ConversationMediaTransferBindingV1::FileUpload {binding}=>matches!(binding.publication,ConversationMediaPublicationV1::Human {..}),
@@ -131,6 +135,40 @@ fn upload_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Result
     if !human {return Err(INVALID);}
     let deadline=Instant::now()+Duration::from_secs(60);
     let snapshot=ensure_authentication(owner,deadline)?;
+    upload_binding_at(owner,media,UploadSource::Human {selected_image},snapshot,deadline)
+}
+
+pub(super) fn upload_guest(owner:&Owner,binding:ConversationMediaUploadBindingV1,
+    run_id:&str,scope:&str,snapshot:AuthSnapshot,deadline:Instant)->Result<()> {
+    if !matches!(&binding.publication,ConversationMediaPublicationV1::GuestReply {source_workspace_id,..}
+        if source_workspace_id==&owner.scope.personal_workspace_id) {return Err(INVALID);}
+    upload_binding_at(owner,ConversationMediaTransferBindingV1::Upload {binding},
+        UploadSource::GuestRun {run_id,scope},snapshot,deadline).map(|_|())
+}
+
+fn guest_png_snapshot(root:&Path, run_id:&str, scope:&str, reference:&ConversationMediaRefV1)
+    ->std::result::Result<Arc<Vec<u8>>,String> {
+    if reference.mime_type!="image/png" || reference.animated || reference.byte_length>8*1024*1024 {
+        return Err("transfer.source_unavailable".into());
+    }
+    let name=format!("file-{}.bin",reference.sha256);
+    crate::media_payload_cache::request(root.parent().ok_or(INVALID)?,
+        crate::media_payload_cache::Command::RequireGuestRunImage {
+            scope:scope.into(),run_id:run_id.into(),sha256:reference.sha256.clone(),size_bytes:reference.byte_length,
+        })?;
+    let bytes=crate::conversation_media_client::selected_snapshot(&root.join(name),root,reference)?;
+    if bytes.len()<33 || &bytes[..16]!=b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        || bytes[16..20]!=reference.width.to_be_bytes() || bytes[20..24]!=reference.height.to_be_bytes() {
+        return Err("transfer.integrity".into());
+    }
+    Ok(bytes)
+}
+
+fn upload_binding_at(owner:&Owner,media:ConversationMediaTransferBindingV1,source:UploadSource<'_>,
+    snapshot:AuthSnapshot,deadline:Instant)->Result<Value> {
+    media.validate().map_err(|_|INVALID)?;
+    require_snapshot(owner,&snapshot)?;
+    let scope=media.scope();
     let session=&snapshot.session;
     if !matches!(scope,PdiRelayScopeV1::Server {server_id,workspace_id} if Some(server_id)==session.server_id.as_ref() && workspace_id==&session.workspace_id)
         || !session.granted_capabilities.iter().any(|cap|cap=="conversation.write") {return Err("remote.capability_forbidden");}
@@ -147,11 +185,27 @@ fn upload_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Result
     media.validate_task(&descriptor,&actor).map_err(|_|INVALID)?;
     let context=AuthenticatedTransferContext {source_id:session.workspace_id.clone(),actor,session_binding:session.session_id.clone(),connection_epoch:session.policy_generation};
     let root=crate::hosts().lock().map_err(|_|STALE)?.get_mut(&owner.host).ok_or(STALE)?.server_media_root(&owner.scope).map_err(|_|STALE)?;
-    let (bytes,resource)=match &media {
-        ConversationMediaTransferBindingV1::Upload {binding}=>(crate::conversation_media_client::human_snapshot(&root,&binding.media_ref),
+    let (bytes,resource)=match (&media,source) {
+        (ConversationMediaTransferBindingV1::Upload {binding},UploadSource::Human {selected_image:true}) => {
+            let ConversationMediaPublicationV1::Human {mutation_id} = &binding.publication else {return Err(INVALID);};
+            let reference=&binding.media_ref;
+            let member=session.member_id.as_deref().ok_or(STALE)?;
+            let server=session.server_id.as_deref().ok_or(STALE)?;
+            let journal=format!("server:{server}:{}:{member}:{}:{}",session.workspace_id,session.person_id,session.device_id);
+            let name=format!("image-{}.bin",reference.sha256);
+            crate::media_payload_cache::request(root.parent().ok_or(INVALID)?,crate::media_payload_cache::Command::RequireServerImage {
+                path:format!("deliveries/{name}"),journal,operation:mutation_id.clone(),media_id:reference.media_id.clone(),
+                sha256:reference.sha256.clone(),size_bytes:reference.byte_length,
+            }).map_err(|_|"transfer.source_unavailable")?;
+            (crate::conversation_media_client::selected_snapshot(&root.join(name),&root,reference),
+                TransferResourceRequest::ConversationMediaUpload {binding:binding.clone(),source:object})
+        },
+        (ConversationMediaTransferBindingV1::Upload {binding},UploadSource::Human {selected_image:false})=>(crate::conversation_media_client::human_snapshot(&root,&binding.media_ref),
             TransferResourceRequest::ConversationMediaUpload {binding:binding.clone(),source:object}),
-        ConversationMediaTransferBindingV1::FileUpload {binding}=>(crate::conversation_media_client::human_file_snapshot(&root,&binding.file_ref),
+        (ConversationMediaTransferBindingV1::FileUpload {binding},UploadSource::Human {selected_image:false})=>(crate::conversation_media_client::human_file_snapshot(&root,&binding.file_ref),
             TransferResourceRequest::ConversationFileUpload {binding:binding.clone(),source:object}),
+        (ConversationMediaTransferBindingV1::Upload {binding},UploadSource::GuestRun {run_id,scope})=>(guest_png_snapshot(&root,run_id,scope,&binding.media_ref),
+            TransferResourceRequest::ConversationMediaUpload {binding:binding.clone(),source:object}),
         _=>return Err(INVALID),
     };
     let bytes=bytes.map_err(|_|"transfer.source_unavailable")?;
@@ -208,6 +262,14 @@ fn download_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Resu
     media.validate().map_err(|_|INVALID)?;
     let deadline=Instant::now()+Duration::from_secs(60);
     let snapshot=ensure_authentication(owner,deadline)?;
+    download_binding_at(owner,media,snapshot,deadline,None)
+}
+pub(super) fn download_guest(owner:&Owner,binding:ConversationMediaDownloadBindingV1,snapshot:AuthSnapshot,deadline:Instant,lease:&str)->Result<Value> {
+    download_binding_at(owner,ConversationMediaTransferBindingV1::Download {binding},snapshot,deadline,Some(lease))
+}
+fn download_binding_at(owner:&Owner,media:ConversationMediaTransferBindingV1,snapshot:AuthSnapshot,deadline:Instant,guest_lease:Option<&str>)->Result<Value> {
+    media.validate().map_err(|_|INVALID)?;
+    require_snapshot(owner,&snapshot)?;
     let session=&snapshot.session;
     if !matches!(media.scope(),PdiRelayScopeV1::Server {server_id,workspace_id} if Some(server_id)==session.server_id.as_ref() && workspace_id==&session.workspace_id)
         || !session.granted_capabilities.iter().any(|cap|cap=="conversation.read") {return Err("remote.capability_forbidden");}
@@ -239,9 +301,11 @@ fn download_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Resu
             operation_id:operation,resource,chunk_bytes:65_536}}).map_err(|e|remote_code(&e))?,
         Err(error)=>return Err(remote_code(&error)),
     };
-    let cache_lease=format!("download:{}",identity.transfer_id);
+    let download_lease=format!("download:{}",identity.transfer_id);
+    let cache_lease=guest_lease.unwrap_or(&download_lease);
     let mut ticket=None;
     let mut staged=false;
+    let mut guest_pinned=false;
     for _ in 0..10 {
         match response {
             Response::Enqueued {ticket:value,..}|Response::Ticket {ticket:value,..}=>{
@@ -252,8 +316,14 @@ fn download_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Resu
                     if receipt.is_none() {return Err(INVALID);}
                     if acceptance.as_ref().is_some_and(|value|value.claims.receiver!=receiver) {return Err(INVALID);}
                     if fs::symlink_metadata(&destination).is_err_and(|error|error.kind()==std::io::ErrorKind::NotFound) {return Err(crate::media_payload_cache::EXPIRED);}
-                    if !staged {crate::conversation_media_client::selected_blob_snapshot(&destination,&root,port.binding.blob_ref()).map_err(media_file_error)?;}
-                    crate::conversation_media_client::cache_settle(root.parent().ok_or(INVALID)?,&cache_lease).map_err(|_|INVALID)?;
+                    let documents=root.parent().ok_or(INVALID)?;
+                    if let Some(lease)=guest_lease {
+                        // A completed Human transfer may only have a cached owner. Pin it for the guest before admission.
+                        if !guest_pinned {retain_guest_download(documents,&destination,&port.binding,lease)?;}
+                    } else {
+                        if !staged {crate::conversation_media_client::selected_blob_snapshot(&destination,&root,port.binding.blob_ref()).map_err(media_file_error)?;}
+                        crate::conversation_media_client::cache_settle(documents,cache_lease).map_err(|_|INVALID)?;
+                    }
                     port.check()?;
                     return Ok(completed(owner,&port.binding,Some(&destination)));
                 }
@@ -272,13 +342,15 @@ fn download_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Resu
                     let bytes=port.bytes(ticket)?;
                     port.check()?;fs::create_dir_all(&root).map_err(|_|"transfer.source_unavailable")?;
                     let documents=root.parent().ok_or(INVALID)?;
-                    crate::conversation_media_client::cache_reserve(documents,&destination,&port.binding,&cache_lease).map_err(|_|INVALID)?;
+                    let tracked=crate::conversation_media_client::cache_reserve(documents,&destination,&port.binding,cache_lease).map_err(|_|INVALID)?;
+                    if guest_lease.is_some() && !tracked {return Err(INVALID);}
                     match crate::conversation_media_binary::publish_cached_download(&destination,&bytes) {
                         Ok(())=>{},
                         Err(yichen_android_file_publisher::PublishError::TargetExists)=>{crate::conversation_media_client::selected_blob_snapshot(&destination,&root,port.binding.blob_ref()).map_err(|_|"transfer.integrity")?;},
                         Err(_)=>return Err("transfer.source_unavailable"),
                     }
-                    crate::conversation_media_client::cache_commit(documents,&destination,&cache_lease).map_err(|_|INVALID)?;
+                    crate::conversation_media_client::cache_commit(documents,&destination,cache_lease).map_err(|_|INVALID)?;
+                    guest_pinned=guest_lease.is_some();
                     port.check()?;staged=true;
                 }
                 let claims=TransferReceivedStreamClaims {protocol_version:1,descriptor:port.descriptor.clone(),context:port.context.clone(),ticket_id:ticket.ticket_id.clone(),receiver:receiver.clone(),sha256:port.binding.blob_ref().sha256().to_owned()};
@@ -294,6 +366,15 @@ fn download_binding(owner:&Owner,media:ConversationMediaTransferBindingV1)->Resu
         }
     }
     Err("transfer.effect_uncertain")
+}
+
+fn retain_guest_download(documents:&Path,destination:&Path,binding:&ConversationMediaTransferBindingV1,lease:&str)->Result<()> {
+    if !crate::conversation_media_client::cache_reserve(documents,destination,binding,lease).map_err(|_|INVALID)? {
+        return Err(INVALID);
+    }
+    crate::conversation_media_client::cache_commit(documents,destination,lease).map_err(|_|"transfer.integrity")?;
+    if !destination.is_file() {return Err(crate::media_payload_cache::EXPIRED);}
+    Ok(())
 }
 fn media_file_error(error:String)->&'static str {if error==crate::media_payload_cache::EXPIRED {crate::media_payload_cache::EXPIRED} else {"transfer.integrity"}}
 fn download_receipt_claims(receiver:&TransferReceiverIntent,acceptance:TransferReceiverCommitAcceptance)->Result<TransferReceiverReceiptClaims> {
@@ -323,6 +404,61 @@ fn completed(owner:&Owner,binding:&ConversationMediaTransferBindingV1,path:Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_media_verifies_protected_original_png_and_rejects_changed_bytes_and_shape() {
+        use crate::media_payload_cache::{Command,request};
+        let root=std::env::temp_dir().join(format!("guest-outbound-png-{}",random_hex::<16>().unwrap()));
+        let deliveries=root.join("deliveries");fs::create_dir_all(&deliveries).unwrap();
+        let png=hex::decode(concat!("89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd49a73",
+            "0000001649444154789c63145a7f8381818189818181818101001290019d4087e5590000000049454e44ae426082")).unwrap();
+        let sha256=crate::conversation_media_client::digest(&png);
+        let media=ConversationMediaRefV1 {version:1,media_id:"1".repeat(32),sha256:sha256.clone(),
+            byte_length:png.len() as u64,mime_type:"image/png".into(),width:2,height:2,animated:false};
+        let run_id=format!("run_{}","a".repeat(32));let lease=format!("run:{run_id}");
+        let scope=format!("local:server-guest:{}:direct:{}","b".repeat(64),"e".repeat(32));
+        let path=format!("deliveries/file-{sha256}.bin");
+        request(&root,Command::Reserve {path:path.clone(),sha256:Some(sha256.clone()),size_bytes:Some(png.len() as u64),
+            lease:lease.clone(),scope:scope.clone()}).unwrap();
+        fs::write(root.join(&path),&png).unwrap();
+        request(&root,Command::Commit {path:path.clone(),lease,sha256:None,size_bytes:None}).unwrap();
+        assert_eq!(guest_png_snapshot(&deliveries,&run_id,&scope,&media).unwrap().as_slice(),png.as_slice());
+        let mut swapped=media.clone();swapped.height=1;
+        assert_eq!(guest_png_snapshot(&deliveries,&run_id,&scope,&swapped).unwrap_err(),"transfer.integrity");
+        let mut changed=png;changed[40]^=1;fs::write(root.join(&path),changed).unwrap();
+        assert_eq!(guest_png_snapshot(&deliveries,&run_id,&scope,&media).unwrap_err(),"transfer.integrity");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn completed_server_guest_download_pins_only_the_original_managed_blob() {
+        use crate::conversation_media_client::{cache_commit,cache_reserve,cache_settle,digest};
+        use crate::media_payload_cache::{Command,request};
+        let root=std::env::temp_dir().join(format!("guest-inbound-png-{}",random_hex::<16>().unwrap()));
+        let deliveries=root.join("deliveries");fs::create_dir_all(&deliveries).unwrap();
+        let raw=b"synthetic receiver payload";
+        let (_,mut binding,_,context,_)=fixture(false,true);
+        let ConversationMediaTransferBindingV1::Download {binding:value}=&mut binding else {panic!("image download required")};
+        value.media_ref.sha256=digest(raw);
+        value.media_ref.byte_length=raw.len() as u64;
+        let lease=format!("server-inbound:{}:{}:{}","f".repeat(64),value.conversation_id,value.message_id);
+        let destination=deliveries.join(format!("server-{}-{}-{}.bin",context.source_id,value.media_ref.media_id,value.media_ref.sha256));
+        let viewer="download:original-viewer";
+        fs::write(&destination,raw).unwrap();
+        assert_eq!(retain_guest_download(&root,&destination,&binding,&lease),Err(INVALID));
+        assert_eq!(fs::read(&destination).unwrap().as_slice(),raw);
+        fs::remove_file(&destination).unwrap();
+        assert!(cache_reserve(&root,&destination,&binding,viewer).unwrap());
+        fs::write(&destination,raw).unwrap();
+        cache_commit(&root,&destination,viewer).unwrap();
+        cache_settle(&root,viewer).unwrap();
+        retain_guest_download(&root,&destination,&binding,&lease).unwrap();
+        cache_settle(&root,viewer).unwrap();
+        let cache=request(&root,Command::Owners {after:None,limit:16}).unwrap();
+        assert!(cache["owners"].as_array().unwrap().iter().any(|entry|entry["lease"]==lease && entry["state"]=="protected"));
+        assert_eq!(fs::read(&destination).unwrap().as_slice(),raw);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn fixture(file:bool,download:bool)->(Action,ConversationMediaTransferBindingV1,UnifiedTransferDescriptor,
         AuthenticatedTransferContext,Response) {

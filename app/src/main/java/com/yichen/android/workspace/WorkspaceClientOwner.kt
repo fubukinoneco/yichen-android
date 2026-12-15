@@ -17,6 +17,9 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     private data class Fence(val auth: WorkspaceAuth, val peerId: String, val epoch: Long)
     private data class ViewSelection(val auth: WorkspaceAuth, val peerId: String?)
     private data class History(val messages: List<WorkspaceMessage>, val next: String?, val browsingOlder: Boolean = false)
+    private data class ReplyEvidence(val fence: Fence, val transport: WorkspaceTransport, val session: String,
+        val conversation: String, val ids: Set<String>)
+    private data class ReplySelection(val evidence: ReplyEvidence, val quote: WorkspaceReplyQuote)
     private class MaintenanceLease(val complete: () -> Unit) {
         @Volatile var cancelled = false
         @Volatile var finished = false
@@ -57,8 +60,13 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     private var groupsComplete = false
     private val groupsSeen = mutableSetOf<String>()
     private var localParticipant: WorkspaceParticipantRef? = null
+    private var roster: WorkspaceRoster? = null
+    private var nextRosterObservation = 0L
     private var selectedConversation: String? = null
     private var selectedSession: OnlineSession? = null
+    private var sessionDirectoryScope: Fence? = null
+    private var sessionDirectory = OnlineSessionDirectory()
+    private var sessionPage: OnlineSessionPage? = null
     private val onlineSelection = java.util.concurrent.atomic.AtomicLong()
     private var directoryNext: String? = null
     private var directoryRevision: String? = null
@@ -68,6 +76,10 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     private val profileAvatars = LinkedHashMap<String, String?>(64, .75f, true)
     private var draft = ""
     private var draftFiles: WorkspaceFiles? = null
+    private var draftImages = emptyList<WorkspacePositionedMedia>()
+    @Volatile private var imageDraftRevision = 0L
+    private var replyEvidence: ReplyEvidence? = null
+    private var replySelection: ReplySelection? = null
     private var notice: String? = null
     private var busy = false
     private var activeUntil = 0L
@@ -77,6 +89,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     private var receiptScanOffset = 0
     private var groupReceiptScanOffset = 0
     private var publishedLocalProfileRevision: String? = null
+    private var acceptanceReceipt = WorkspaceAcceptanceReceipt()
     @Volatile private var relayScopeStatus: JSONObject? = null
     // The next candidate targets v3 through the original bounded v2 bootstrap.
     private val requestedClientVersion = WorkspaceOriginProtocol.CLIENT_VERSION
@@ -200,13 +213,16 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         worker.execute {
             if (auth != next) return@execute
             stateAuth = next
+            bindSessionDirectory(null)
+            bindSessionDirectory(null)
             activationAttempts.clear()
             connectionRetries.clear()
             preferences = WorkspaceStore.Preferences(); contacts = emptyList(); cachedConversations = emptyList(); selectedConversation = null; selectedSession = null
             resetGroups()
             directoryNext = null; directoryRevision = null; directoryComplete = false; directorySeen.clear()
             histories.clear(); profileAvatars.clear(); sourcePresence.clear(); receiptScanOffset = 0
-            publishedLocalProfileRevision = null; relayScopeStatus = null; draft = ""; draftFiles = null; notice = null; activeUntil = 0
+            publishedLocalProfileRevision = null; relayScopeStatus = null; draft = ""; draftFiles = null; draftImages = emptyList(); notice = null; activeUntil = 0
+            replyEvidence = null; replySelection = null
             presence.reset(null, epoch)
             if (next != null) runCatching {
                 val saved = store.preferences(next.partition)
@@ -338,13 +354,15 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                     val peer = ticket?.let { selected -> preferences.peers.find { it.id == selected.peerId } }
                     if (ticket != null && peer != null) {
                         val link = connect(ticket, peer, allowUpgrade = false)
-                        if (link.clientVersion == WorkspaceProtocol.CLIENT_VERSION) {
-                            val handle = workspaceString(connectedSession ?: error("workspace.session_required"), "session_handle", 512)
-                            val resumed = runtime.invoke("resume_v2_admission", JSONObject().put("session_handle", handle)
-                                .put("expected_revision", workspaceLong(saved, "revision")))
-                            check(accepts(ticket) && link.holdsSession(handle)) { "workspace.scope_changed" }
-                            require(resumed.keys().asSequence().toSet() == setOf("resumed") && resumed.opt("resumed") == true)
-                        }
+                        try {
+                            if (link.clientVersion == WorkspaceProtocol.CLIENT_VERSION) {
+                                val handle = workspaceString(connectedSession ?: error("workspace.session_required"), "session_handle", 512)
+                                val resumed = runtime.invoke("resume_v2_admission", JSONObject().put("session_handle", handle)
+                                    .put("expected_revision", workspaceLong(saved, "revision")))
+                                check(accepts(ticket) && link.holdsSession(handle)) { "workspace.scope_changed" }
+                                require(resumed.keys().asSequence().toSet() == setOf("resumed") && resumed.opt("resumed") == true)
+                            }
+                        } finally { link.releaseSocket() }
                     }
                 }
                 saved
@@ -391,32 +409,56 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         markActive(); publish(); if (!cachedOnly) pulse()
     }
 
+    private fun bindSessionDirectory(ticket: Fence?) {
+        if (ticket != null && ticket == sessionDirectoryScope) return
+        sessionDirectoryScope = ticket
+        sessionDirectory = OnlineSessionDirectory()
+        sessionPage = null
+    }
+
+    private fun projectSessions(next: String?, completeListing: Boolean = false) {
+        sessionPage = OnlineSessionPage(sessionDirectory.rows, next)
+        selectedSession?.let { selected ->
+            val latest = sessionDirectory.rows.singleOrNull { it.ref == selected.ref && it.target == selected.target }
+            if (latest != null && latest.revision >= selected.revision) selectedSession = latest
+            else if (latest == null && completeListing) {
+                // A completed list no longer includes this conversation. Preserve the draft, not its grants.
+                selectedSession = selected.copy(send = false, rename = false, close = false)
+            }
+        }
+        publish()
+    }
+
     fun onlineSessions(target: OnlineSessionTarget, cursor: String?, complete: (Result<OnlineSessionPage>) -> Unit) {
         val request = OnlineSessionProtocol.list(cursor)
-        sessionCall(target, "session_list", request) { result, peer ->
-            OnlineSessionProtocol.page(request, result, "personal", peer.workspaceId)
+        sessionCall(target, "session_list", request) { result, peer, ticket ->
+            val page = OnlineSessionProtocol.page(request, result, "personal", peer.workspaceId)
+            bindSessionDirectory(ticket)
+            if (cursor != null && cursor != sessionPage?.next) throw WorkspaceException("workspace.source_mismatch")
+            sessionDirectory.applyPage(page.sessions, append = cursor != null)
+            projectSessions(page.next, completeListing = page.next == null)
+            page
         }.invoke(complete)
     }
 
     fun mutateSession(mutation: OnlineSessionMutation, complete: (Result<OnlineSession>) -> Unit) {
         val request = mutation.request()
-        sessionCall(mutation.target, mutation.operation, request) { result, peer ->
+        sessionCall(mutation.target, mutation.operation, request) { result, peer, ticket ->
             val session = OnlineSessionProtocol.receipt(mutation.operation, request, result, "personal", peer.workspaceId)
             if (session.target != mutation.target) throw WorkspaceException("workspace.source_mismatch", true)
-            if (selectedSession?.let { it.ref == session.ref &&
-                    (it.revision < session.revision || it.revision == session.revision && session.state == "closed") } == true) {
-                if (session.state == "closed") {
-                    auth?.let(::flushDraft)
-                    selectedSession = null; selectedConversation = null; draft = ""; draftFiles = null
-                } else selectedSession = session
-                publish()
+            bindSessionDirectory(ticket)
+            sessionDirectory.applyReceipt(session)
+            if (session.state == "closed" && selectedSession?.let { it.ref == session.ref && it.revision <= session.revision } == true) {
+                flushDraft(ticket.auth)
+                selectedSession = null; selectedConversation = null; draft = ""; draftFiles = null; draftImages = emptyList()
             }
+            projectSessions(sessionPage?.next)
             session
         }.invoke(complete)
     }
 
     private fun <T> sessionCall(target: OnlineSessionTarget, operation: String, request: JSONObject,
-        parse: (JSONObject, WorkspacePeer) -> T): ((Result<T>) -> Unit) -> Unit = { complete ->
+        parse: (JSONObject, WorkspacePeer, Fence) -> T): ((Result<T>) -> Unit) -> Unit = { complete ->
         val ticket = fence()
         val peer = snapshot().peers.find { it.id == ticket?.peerId && it.id == snapshot().selectedPeerId }
         if (ticket == null || peer == null) complete(Result.failure(WorkspaceException("workspace.source_mismatch")))
@@ -428,16 +470,36 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                     throw WorkspaceException("workspace.source_mismatch")
                 }
                 val link = connect(ticket, peer)
-                check(accepts(ticket))
-                if (activationAttempts.settlementOnly(WorkspaceActivationAttempts.Source.from(ticket.auth, peer),
-                        requestedClientVersion, link.clientVersion)) throw WorkspaceException("workspace.activation_pending")
-                dispatched = true
-                val result = link.call(peer.json(), operation, request)
-                if (!accepts(ticket)) throw WorkspaceException("workspace.source_mismatch", operation in OnlineSessionProtocol.mutations)
-                parse(result, peer)
+                // A new gesture is a new TLS batch, even if the authenticated PDI session is still valid.
+                try {
+                    check(accepts(ticket))
+                    if (activationAttempts.settlementOnly(WorkspaceActivationAttempts.Source.from(ticket.auth, peer),
+                            requestedClientVersion, link.clientVersion)) throw WorkspaceException("workspace.activation_pending")
+                    if (operation == "session_create" && contacts.singleOrNull {
+                            !it.public && it.actorId == target.id
+                        }?.let { roster?.find(it.deviceId, it.workspaceId, target.id)?.accepting } == false) {
+                        throw WorkspaceException("conversation.target_offline")
+                    }
+                    dispatched = true
+                    val result = link.call(peer.json(), operation, request)
+                    if (!accepts(ticket)) throw WorkspaceException("workspace.source_mismatch", operation in OnlineSessionProtocol.mutations)
+                    parse(result, peer, ticket)
+                } finally { link.releaseSocket() }
             }.recoverCatching { failure ->
                 if (failure is WorkspaceException) throw failure
                 throw WorkspaceException("workspace.protocol_invalid", dispatched && operation in OnlineSessionProtocol.mutations, failure)
+            }
+            val code = (result.exceptionOrNull() as? WorkspaceException)?.code
+            if (accepts(ticket) && code == "workspace.device_revoked") {
+                recordFailure(ticket, code)
+                publish()
+            } else if (accepts(ticket) && operation == "session_list" && code in setOf(
+                    "workspace.access_denied", "workspace.permission_denied", "remote.capability_forbidden",
+                    "workspace.incompatible", "workspace.operation_unsupported", "conversation.forbidden",
+                    "workspace.source_mismatch", "workspace.protocol_invalid")) {
+                bindSessionDirectory(null)
+                selectedSession = selectedSession?.copy(send = false, rename = false, close = false)
+                publish()
             }
             main.post {
                 if (accepts(ticket)) complete(result)
@@ -454,6 +516,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             val peer = preferences.peers.find { it.id == ticket.peerId } ?: return@execute
             if (selection != onlineSelection.get() || !accepts(ticket) || preferences.selected != peer.id || session.ref.authority != "personal" ||
                 peer.workspaceId != session.ref.workspace || session.state != "open" ||
+                ticket != sessionDirectoryScope || session !in sessionDirectory.rows ||
                 contacts.none { !it.public && session.target == OnlineSessionTarget("actor", it.actorId.orEmpty()) }) return@execute
             flushDraft(ticket.auth)
             selectedSession = session
@@ -471,22 +534,31 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         worker.execute {
             if (!accepts(ticket) || selectedSession == null) return@execute
             flushDraft(ticket.auth)
-            selectedSession = null; selectedConversation = null; draft = ""; draftFiles = null
+            selectedSession = null; selectedConversation = null; draft = ""; draftFiles = null; draftImages = emptyList()
             publish()
         }
     }
 
-    fun setDraft(body: String) {
+    fun setDraft(body: String, start: Int? = null, removed: Int = 0, inserted: Int = 0) {
         val shown = snapshot()
         val identity = auth ?: return
         val peer = shown.peers.find { it.id == shown.selectedPeerId } ?: return
         val conversation = shown.selectedConversationId ?: return
         worker.execute {
-            if (auth != identity || preferences.selected != peer.id || selectedConversation != conversation) return@execute
+            if (auth != identity || epoch != shown.scopeEpoch || preferences.selected != peer.id || selectedConversation != conversation) return@execute
+            if (draft == body) return@execute
+            val images = WorkspaceHumanContent.editPositions(draftImages, body, start ?: 0,
+                if (start == null) draft.length else removed, if (start == null) body.length else inserted)
+            imageDraftRevision++
             draft = body
             // Bounded writes are serialized with enqueue, so navigation cannot overwrite another scope's draft.
-            runCatching { store.draft(identity.partition, WorkspaceStore.draftScope(peer, conversation), body) }
+            runCatching {
+                val scope = WorkspaceStore.draftScope(peer, conversation)
+                if (images.isEmpty()) store.draft(identity.partition, scope, body)
+                else store.imageDraft(identity.partition, scope, body, images)
+            }
                 .onFailure { notice = errorCode(it) }
+            if (images.isNotEmpty()) { draftImages = images; publish() }
         }
     }
 
@@ -509,7 +581,26 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                 val author = WorkspaceAuthor.from(profile)
                 require(author.kind == "human")
                 author.avatar?.let(WorkspaceAvatarCache::rasterBytes)
+                val reply = replySelection?.takeIf { it.evidence.fence == Fence(identity, peer.id, shown.scopeEpoch) &&
+                    it.evidence.conversation == conversation }
+                if (reply?.quote != shown.reply || reply != null && !replySelectionCurrent(reply, conversation))
+                    throw WorkspaceException("workspace.reply_changed")
                 val selectedFiles = draftFiles
+                if (draftImages.isNotEmpty()) {
+                    accepted = submitImages(identity, peer, conversation, body, author, reply?.quote?.messageId)
+                    if (!accepted) throw WorkspaceException(notice ?: "workspace.media_publication_pending")
+                    return@runCatching
+                }
+                if (reply != null) {
+                    accepted = submitQuoted(identity, peer, conversation, body, author, selectedFiles, reply.quote.messageId)
+                    if (!accepted) throw WorkspaceException(notice ?: "workspace.reply_publication_pending")
+                    return@runCatching
+                }
+                if (store.pending(identity.partition).any { row -> row.peerId == peer.id && row.deviceId == peer.deviceId &&
+                    row.workspaceId == peer.workspaceId && row.conversationId == conversation && row.replyToMessageId != null &&
+                    row.state == WorkspacePublication.PUBLICATION_UNCERTAIN && row.content == null &&
+                    (selectedFiles != null && row.files == selectedFiles || selectedFiles == null && row.files == null && row.body == body) })
+                    throw WorkspaceException("workspace.reply_publication_pending")
                 val row = store.enqueue(identity.partition, peer, conversation, body,
                     author, WorkspaceStore.draftScope(peer, conversation), System.currentTimeMillis(), files = selectedFiles,
                     beforePersist = { candidate -> RemoteMediaPayloadCache.sending(payloadPort(identity), candidate.files, candidate.mediaSources, candidate.mutationId,
@@ -531,7 +622,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     fun addFiles(files: WorkspaceFiles, expectedScope: String) = worker.execute {
         val identity = auth ?: return@execute
         val shown = snapshot()
-        if (expectedScope != fileScope(shown)) {
+        if (expectedScope != fileScope(shown) || draftImages.isNotEmpty()) {
             if (expectedScope.substringBefore('\u0000') == identity.partition) files.attachments.forEach { RemoteMediaPayloadCache.removeDraft(payloadPort(identity), it.getJSONObject("file_ref").getString("file_id")) }
             return@execute
         }
@@ -551,7 +642,158 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         flushDraft(identity); publish()
         if (removed) RemoteMediaPayloadCache.removeDraft(payloadPort(identity), fileId)
     }
-    fun fileScope(value: WorkspaceSnapshot = snapshot()): String? = value.outgoingFileScope
+    fun fileScope(value: WorkspaceSnapshot = snapshot()): String? = value.outgoingFileScope.takeIf { value.draftImages.isEmpty() }
+
+    fun outgoingImageScope(value: WorkspaceSnapshot = snapshot()): String? {
+        val identity = auth?.takeIf { it.partition == value.identity } ?: return null
+        return value.outgoingFileScope?.takeIf { value.online && value.draftFiles == null }?.let {
+            "$it\u0000${identity.generation}\u0000$imageDraftRevision"
+        }
+    }
+
+    fun prepareImagePicker(complete: (String) -> Unit) {
+        val shown = snapshot(); val identity = auth ?: return
+        val peer = shown.peers.find { it.id == shown.selectedPeerId } ?: return
+        val conversation = shown.selectedConversationId ?: return
+        if (!shown.canSend || shown.draftFiles != null) return
+        worker.execute {
+            val ticket = fence()?.takeIf { it.auth == identity && it.peerId == peer.id && it.epoch == shown.scopeEpoch }
+                ?: return@execute
+            if (selectedConversation != conversation || draftFiles != null || busy) return@execute
+            try {
+                val link = connect(ticket, peer)
+                if (!accepts(ticket) || !presence.online(SystemClock.elapsedRealtime()) || !link.contentSupported(peer.json()))
+                    throw WorkspaceException("workspace.media_publication_unsupported")
+                if (accepts(ticket) && selectedConversation == conversation) {
+                    publish()
+                    val expected = outgoingImageScope() ?: return@execute
+                    main.post { if (outgoingImageScope() == expected) complete(expected) }
+                }
+            } catch (failure: Exception) {
+                if (accepts(ticket)) { notice = errorCode(failure); publish() }
+            } finally { transport?.releaseSocket() }
+        }
+    }
+
+    fun addImages(images: List<WorkspacePreparedMedia>, expected: String, offset: Int) = worker.execute {
+        val identity = auth ?: return@execute
+        val port = payloadPort(identity)
+        val shown = snapshot()
+        val peer = shown.peers.find { it.id == shown.selectedPeerId }
+        val conversation = selectedConversation
+        val old = draftImages
+        runCatching {
+            if (outgoingImageScope(shown) != expected || epoch != shown.scopeEpoch || peer == null || conversation == null ||
+                shown.selectedConversationId != conversation || draftFiles != null) throw WorkspaceException("workspace.scope_changed")
+            if (images.isEmpty() || images.any { it.isSticker } || old.size + images.size > 4 ||
+                (old.map { it.media.mediaId } + images.map { it.mediaId }).distinct().size != old.size + images.size)
+                throw WorkspaceException("workspace.image_count_limit")
+            val cacheScope = RemoteMediaPayloadCache.scope("personal", peer.workspaceId, conversation)
+            val position = WorkspaceHumanContent.safeOffset(draft, offset)
+            val updated = (old + images.map { WorkspacePositionedMedia(position, it) }).sortedBy { it.offset }
+            images.forEach { RemoteMediaPayloadCache.retainImageDraft(port, it, cacheScope) }
+            store.imageDraft(identity.partition, WorkspaceStore.draftScope(peer, conversation), draft, updated)
+            draftImages = updated; imageDraftRevision++; notice = null
+        }.onFailure {
+            if (expected.substringBefore('\u0000') == identity.partition) images.filterNot { image ->
+                old.any { it.media.mediaId == image.mediaId }
+            }.forEach { image -> runCatching { RemoteMediaPayloadCache.releaseImageDraft(port, image.mediaId) } }
+            if (expected.substringBeforeLast('\u0000') == outgoingImageScope()?.substringBeforeLast('\u0000')) notice = errorCode(it)
+        }
+        publish()
+    }
+
+    fun removeImage(id: String) = worker.execute {
+        val identity = auth ?: return@execute
+        val peer = preferences.peers.find { it.id == preferences.selected } ?: return@execute
+        val conversation = selectedConversation ?: return@execute
+        if (draftImages.none { it.media.mediaId == id }) return@execute
+        val updated = draftImages.filterNot { it.media.mediaId == id }
+        runCatching {
+            store.imageDraft(identity.partition, WorkspaceStore.draftScope(peer, conversation), draft, updated)
+            draftImages = updated; imageDraftRevision++
+            RemoteMediaPayloadCache.releaseImageDraft(payloadPort(identity), id)
+        }.onFailure { notice = errorCode(it) }
+        publish()
+    }
+
+    private fun submitImages(identity: WorkspaceAuth, peer: WorkspacePeer, conversation: String, body: String,
+        author: WorkspaceAuthor, reply: String?): Boolean {
+        check(draft == body && draftFiles == null) { "workspace.scope_changed" }
+        val ordered = WorkspaceHumanContent.buildOrdered(body, draftImages)
+        val sources = draftImages.map { it.media }
+        val pending = store.pending(identity.partition).filter { it.peerId == peer.id && it.deviceId == peer.deviceId &&
+            it.workspaceId == peer.workspaceId && it.conversationId == conversation && it.state != WorkspacePublication.CONFIRMED }
+        val same = pending.singleOrNull { it.content == ordered && it.replyToMessageId == reply }
+        if (pending.any { row -> row != same && row.mediaSources.any { it in sources } })
+            throw WorkspaceException("workspace.media_publication_pending")
+        val row = same ?: store.enqueue(identity.partition, peer, conversation, body, author, WorkspaceStore.draftScope(peer, conversation),
+            System.currentTimeMillis(), media = sources, orderedContent = ordered, replyToMessageId = reply,
+            beforePersist = { candidate -> RemoteMediaPayloadCache.sending(payloadPort(identity), null, candidate.mediaSources,
+                candidate.mutationId, RemoteMediaPayloadCache.scope("personal", peer.workspaceId, conversation),
+                "personal:${identity.partition}", requireNotNull(candidate.requestFingerprint)) })
+        markActive(); notice = null
+        if (attempt(row)) return true
+        if (store.discardUnstartedImage(row)) runCatching { recoverPayloadCache(identity) }
+        return false
+    }
+
+    private fun currentReplyEvidence(conversation: String, link: WorkspaceTransport? = transport): ReplyEvidence? =
+        replyEvidence?.takeIf {
+            it.conversation == conversation && link === it.transport && accepts(it.fence) &&
+                link?.presentationSession() == it.session && presence.online(SystemClock.elapsedRealtime())
+        }
+
+    private fun replyAvailable(id: String, conversation: String, link: WorkspaceTransport? = transport): Boolean =
+        id in currentReplyEvidence(conversation, link)?.ids.orEmpty()
+
+    private fun replySelectionCurrent(selection: ReplySelection, conversation: String): Boolean {
+        val proof = currentReplyEvidence(conversation) ?: return false
+        val selected = selection.evidence
+        return proof.fence == selected.fence && proof.transport === selected.transport &&
+            proof.session == selected.session && selection.quote.messageId in proof.ids
+    }
+
+    fun selectReply(id: String, shown: WorkspaceSnapshot) = worker.execute {
+        val conversation = shown.selectedConversationId ?: return@execute
+        if (selectedConversation != conversation || shown.scopeEpoch != epoch || shown.selectedPeerId != preferences.selected || !shown.canSend)
+            return@execute
+        val proof = currentReplyEvidence(conversation)
+        val target = if (id in proof?.ids.orEmpty()) histories[conversation]?.messages?.singleOrNull { it.id == id } else null
+        if (proof == null || target == null) { notice = "workspace.reply_unsupported"; publish(); return@execute }
+        replySelection = ReplySelection(proof, target.replyQuote())
+        notice = null; publish()
+    }
+
+    fun cancelReply(shown: WorkspaceSnapshot) = worker.execute {
+        val selected = replySelection ?: return@execute
+        if (shown.selectedConversationId == selected.evidence.conversation && shown.scopeEpoch == epoch && shown.reply == selected.quote) {
+            replySelection = null; publish()
+        }
+    }
+
+    private fun submitQuoted(identity: WorkspaceAuth, peer: WorkspacePeer, conversation: String, body: String,
+        author: WorkspaceAuthor, files: WorkspaceFiles?, reply: String): Boolean {
+        val projected = files?.legacyBody(body) ?: body
+        val pending = store.pending(identity.partition).filter { row ->
+            row.peerId == peer.id && row.deviceId == peer.deviceId && row.workspaceId == peer.workspaceId &&
+                row.conversationId == conversation && row.content == null && row.state != WorkspacePublication.CONFIRMED
+        }
+        val same = pending.singleOrNull { it.replyToMessageId == reply && it.files == files && it.body == projected }
+        if (pending.any { it != same && it.state == WorkspacePublication.PUBLICATION_UNCERTAIN &&
+            (files != null && it.files == files || files == null && it.files == null && it.body == projected) })
+            throw WorkspaceException("workspace.reply_publication_pending")
+        val row = same ?: store.enqueue(identity.partition, peer, conversation, body, author, WorkspaceStore.draftScope(peer, conversation),
+            System.currentTimeMillis(), files = files, replyToMessageId = reply,
+            beforePersist = files?.let { { candidate -> RemoteMediaPayloadCache.sending(payloadPort(identity), candidate.files,
+                candidate.mediaSources, candidate.mutationId, RemoteMediaPayloadCache.scope("personal", peer.workspaceId, conversation),
+                "personal:${identity.partition}", requireNotNull(candidate.requestFingerprint)) } })
+        markActive(); notice = null
+        if (attempt(row)) return true
+        if (files != null && store.discardOfflineRejection(identity.partition, row.mutationId))
+            runCatching { recoverPayloadCache(identity) }
+        return false
+    }
 
     fun sendSticker(prepared: WorkspacePreparedMedia, complete: (Boolean, String?) -> Unit = { _, _ -> }) {
         val shown = snapshot(); val identity = auth
@@ -570,11 +812,16 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                 check(auth == identity && epoch == scopeEpoch && preferences.selected == peer.id && selectedConversation == conversation && selectedSession?.send != false)
                 val author = WorkspaceAuthor.from(profile)
                 val content = WorkspaceHumanContent.build("", listOf(prepared))
+                val reply = shown.reply?.messageId
+                if (reply != null && replySelection?.let { it.quote == shown.reply &&
+                        replySelectionCurrent(it, conversation) } != true)
+                    throw WorkspaceException("workspace.reply_changed")
                 val row = store.pending(identity.partition).lastOrNull {
                     it.peerId == peer.id && it.deviceId == peer.deviceId && it.workspaceId == peer.workspaceId &&
-                        it.conversationId == conversation && it.content == content && it.state != WorkspacePublication.CONFIRMED
+                        it.conversationId == conversation && it.content == content && it.replyToMessageId == reply && it.state != WorkspacePublication.CONFIRMED
                 } ?: store.enqueue(identity.partition, peer, conversation, "", author,
                     WorkspaceStore.draftScope(peer, conversation), System.currentTimeMillis(), listOf(prepared),
+                    replyToMessageId = reply,
                     beforePersist = { candidate -> RemoteMediaPayloadCache.sending(payloadPort(identity), candidate.files, candidate.mediaSources, candidate.mutationId,
                         RemoteMediaPayloadCache.scope("personal", peer.workspaceId, conversation), "personal:${identity.partition}", requireNotNull(candidate.requestFingerprint)) })
                 notice = null; markActive(); publish()
@@ -596,7 +843,23 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             ?: return@execute
         if (row.peerId != preferences.selected || row.peerId != intentPeer ||
             row.state in setOf(WorkspacePublication.CONFIRMED, WorkspacePublication.ATTEMPTING)) return@execute
-        markActive(); attempt(row); publish()
+        markActive()
+        if (row.state == WorkspacePublication.PUBLICATION_UNCERTAIN) resolveOriginal(row)
+        else attempt(row)
+        publish()
+    }
+
+    private fun resolveOriginal(row: WorkspacePending) {
+        val ticket = fence()?.takeIf { it.auth.partition == row.identity && it.peerId == row.peerId } ?: return
+        val peer = preferences.peers.singleOrNull { it.id == row.peerId && it.deviceId == row.deviceId && it.workspaceId == row.workspaceId } ?: return
+        busy = true; publish()
+        try {
+            val link = connect(ticket, peer)
+            check(accepts(ticket))
+            val receipt = link.call(peer.json(), receiptOperation(row), row.receiptRequest())
+            notice = if (receiptStatus(receipt, row, ticket, link, peer)) null else "workspace.receipt_unavailable"
+        } catch (failure: Exception) { recordFailure(ticket, errorCode(failure)) }
+        finally { transport?.releaseSocket(); busy = false; schedule() }
     }
 
     fun reconcileGroup(mutationId: String) = worker.execute {
@@ -644,6 +907,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         val ticket = fence()
         worker.execute {
             if (ticket != null && !accepts(ticket)) return@execute
+            nextRosterObservation = 0L
             selectedConversation?.let { conversation -> histories[conversation]?.let { histories[conversation] = it.copy(browsingOlder = false) } }
             ticket?.let { current ->
                 preferences.peers.find { it.id == current.peerId }?.let { peer ->
@@ -783,6 +1047,8 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                 return false
             }
             check(accepts(ticket) && presence.online(SystemClock.elapsedRealtime()))
+            if (original.replyToMessageId != null && !replyAvailable(original.replyToMessageId, original.conversationId, link))
+                throw WorkspaceException("workspace.reply_changed")
             if (original.content != null) {
                 store.payloadPhase(identity.partition, original.mutationId, requireNotNull(original.requestFingerprint), RemoteMediaPayloadCache.UPLOADING)
                 RemoteMediaPayloadCache.advance(payloadPort(identity), original.files, original.mediaSources, original.mutationId, "effect_started")
@@ -800,6 +1066,8 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
                 RemoteMediaPayloadCache.advance(payloadPort(identity), original.files, original.mediaSources, original.mutationId, "effect_complete")
                 check(accepts(ticket) && presence.online(SystemClock.elapsedRealtime()))
             }
+            if (original.replyToMessageId != null && !replyAvailable(original.replyToMessageId, original.conversationId, link))
+                throw WorkspaceException("workspace.reply_changed")
             store.transition(identity.partition, original.mutationId, WorkspacePublication.ATTEMPTING)
             attemptedPublish = true; publish()
             val result = link.call(peer.json(), when { original.files != null -> "file_publish_v1"; original.content != null -> "content_publish_v1"; else -> "publish" }, original.publishRequest())
@@ -828,6 +1096,11 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             else WorkspaceMessage.fromContent(result.getJSONObject("message"))
         check(accepts(ticket))
         store.transition(row.identity, row.mutationId, WorkspacePublication.CONFIRMED, message)
+        if ((row.mediaSources.any { !it.isSticker } || row.replyToMessageId != null) && selectedConversation == row.conversationId &&
+            preferences.selected == row.peerId && preferences.peers.any { it.id == row.peerId && it.deviceId == row.deviceId && it.workspaceId == row.workspaceId }) {
+            restoreDraft(ticket.auth); imageDraftRevision++
+            if (row.replyToMessageId != null && replySelection?.quote?.messageId == row.replyToMessageId) replySelection = null
+        }
         runCatching { recoverPayloadCache(ticket.auth) }
         // Display-cache maintenance cannot undo an exact, already committed publication receipt.
         runCatching {
@@ -1072,6 +1345,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             val serverHandshake = workspaceLong(connected, "handshake_sequence").also { require(it > 0) }
             val session = workspaceString(connected, "session_handle", 512)
             if (connectedSession?.optString("session_handle") != session) {
+                clearRoster()
                 val ttl = workspaceLong(connected, "accepted_online_ttl_ms")
                 check(presence.accept(scope(ticket), ticket.epoch, serverHandshake, ttl, SystemClock.elapsedRealtime())) {
                     "workspace.presence_sequence_invalid"
@@ -1131,7 +1405,9 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             { delivery -> link.captureAcceptedSource(peer.json(), delivery, withContent = true) },
             { observation -> if (active()) relayScopeStatus = observation },
             { claim -> WorkspaceMediaTransfer.upload(link, peer.json(), runtime, claim) },
-            { captured -> WorkspaceMediaTransfer.hydrateIssuedContent(link, peer.json(), runtime, captured) })
+            { captured -> WorkspaceMediaTransfer.hydrateIssuedContent(link, peer.json(), runtime, captured) },
+            { if (active() && notice == null) notice = "workspace.ai_publication_unconfirmed" },
+            acceptance = acceptanceReceipt)
             .run(session, publishedLocalProfileRevision)
         return active()
     }
@@ -1149,6 +1425,14 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         val now = SystemClock.elapsedRealtime()
         val connectionPerson = if (link.clientVersion == WorkspaceOriginProtocol.CLIENT_VERSION)
             workspaceString(connectedSession?.getJSONObject("session") ?: error("workspace.session_required"),"person_id",64) else null
+        // Device presence and accepting new Beichen work are different observations.
+        // Do not add a roster round trip to each active chat poll.
+        if (connectionPerson != null && (newRevision || now >= nextRosterObservation)) {
+            val observed = link.readRoster(peer.json())
+            check(accepts(ticket))
+            roster = observed
+            nextRosterObservation = now + 30_000L
+        }
         var profileReads = 0
         val incoming = (0 until array.length()).map { index ->
             val raw = array.getJSONObject(index)
@@ -1281,7 +1565,9 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         val before = if (cacheOnly) storedHistory(ticket.auth, peer, conversation) else histories[conversation]
         if (!cacheOnly && !more && before?.browsingOlder == true) return
         if (more && before?.next == null) return
-        val content = link.contentSupported(peer.json())
+        val presentation = link.presentationSupported(peer.json())
+        val presentationSession = if (presentation) link.presentationSession() else null
+        val content = presentation || link.contentSupported(peer.json())
         val filesSupported = runCatching { link.filesSupported(peer.json()) }.onFailure { notice = errorCode(it) }.getOrDefault(false)
         check(accepts(ticket))
         val anchor = before?.messages.orEmpty().map { it.id }.toSet()
@@ -1291,12 +1577,15 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         var next: String?
         var joined: Boolean
         do {
-            val result = link.call(peer.json(), if (content) "content_history_v1" else "history", JSONObject().put("conversation_id", conversation)
+            val result = link.call(peer.json(), when { presentation -> WorkspacePresentationProtocol.HISTORY
+                content -> "content_history_v1"; else -> "history" }, JSONObject().put("conversation_id", conversation)
                 .put("cursor", cursor ?: JSONObject.NULL).put("limit", PAGE_SIZE))
             check(accepts(ticket))
             val array = result.getJSONArray("messages"); require(array.length() <= PAGE_SIZE)
-            var messages = (0 until array.length()).map {
-                if (content) WorkspaceMessage.fromContent(array.getJSONObject(it)) else WorkspaceMessage.from(array.getJSONObject(it))
+            var messages = if (presentation) WorkspacePresentationProtocol.messages(result)
+            else (0 until array.length()).map {
+                (if (content) WorkspaceMessage.fromContent(array.getJSONObject(it)) else WorkspaceMessage.from(array.getJSONObject(it)))
+                    .copy(replyToMessageId = null)
             }
             require(messages.all { it.conversationId == conversation })
             if (filesSupported && messages.isNotEmpty()) {
@@ -1321,7 +1610,16 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         val history = History(messages, boundary, more)
         check(accepts(ticket))
         if (!more) persistHistory(conversation, history, ticket.auth, peer)
-        if (!cacheOnly) histories[conversation] = history
+        if (!cacheOnly) {
+            histories[conversation] = history
+            if (selectedConversation == conversation) {
+                replyEvidence = if (presentationSession != null && presentationSession == link.presentationSession()) {
+                    val previousIds = currentReplyEvidence(conversation, link)?.ids.orEmpty()
+                    val seen = incoming.asSequence().map { it.id }.filter { it.matches(Regex("[0-9a-f]{32}")) }.toSet()
+                    ReplyEvidence(ticket, link, presentationSession, conversation, (previousIds + seen).intersect(messages.map { it.id }.toSet()))
+                } else null
+            }
+        }
         boundHistories(conversation)
     }
 
@@ -1383,7 +1681,7 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
         val saved = store.history(identity.partition, source, conversation) ?: return null
         return runCatching {
             val rows = saved.getJSONArray("messages")
-            val messages = (0 until rows.length()).map { WorkspaceMessage.from(rows.getJSONObject(it)) }
+            val messages = (0 until rows.length()).map { WorkspaceMessage.fromCache(rows.getJSONObject(it)) }
             require(messages.size <= MAX_MESSAGES && messages.all { it.conversationId == conversation } &&
                 messages.map { it.id }.distinct().size == messages.size)
             History(messages, workspaceOptionalString(saved, "next", 2048))
@@ -1408,22 +1706,34 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
     private fun restoreDraft(identity: WorkspaceAuth) {
         val peer = preferences.peers.find { it.id == preferences.selected }
         val conversation = selectedConversation
+        if (replySelection?.evidence?.let { it.conversation != conversation || it.fence.auth != identity || it.fence.peerId != peer?.id } == true)
+            replySelection = null
         draft = if (peer == null || conversation == null) "" else store.draft(identity.partition, WorkspaceStore.draftScope(peer, conversation))
         draftFiles = if (peer == null || conversation == null) null else store.fileDraft(identity.partition, WorkspaceStore.draftScope(peer, conversation))
+        draftImages = if (peer == null || conversation == null) emptyList() else store.imageDraft(identity.partition, WorkspaceStore.draftScope(peer, conversation))
     }
     private fun flushDraft(identity: WorkspaceAuth) {
         val peer = preferences.peers.find { it.id == preferences.selected } ?: return
         val conversation = selectedConversation ?: return
         runCatching {
-            store.draft(identity.partition, WorkspaceStore.draftScope(peer, conversation), draft)
-            store.fileDraft(identity.partition, WorkspaceStore.draftScope(peer, conversation), draftFiles)
+            val scope = WorkspaceStore.draftScope(peer, conversation)
+            if (draftImages.isEmpty()) store.draft(identity.partition, scope, draft)
+            else store.imageDraft(identity.partition, scope, draft, draftImages)
+            store.fileDraft(identity.partition, scope, draftFiles)
         }
             .onFailure { notice = errorCode(it) }
     }
     private fun savePreferences(identity: WorkspaceAuth) {
         runCatching { store.preferences(identity.partition, preferences) }.onFailure { notice = errorCode(it) }
     }
-    private fun resetPresence() { presence.reset(fence()?.let(::scope), epoch); handshakeSerial = 0; connectedSession = null }
+    private fun clearRoster() { roster = null; nextRosterObservation = 0L }
+    private fun resetPresence() {
+        acceptanceReceipt = WorkspaceAcceptanceReceipt()
+        presence.reset(fence()?.let(::scope), epoch)
+        handshakeSerial = 0; connectedSession = null; clearRoster()
+        bindSessionDirectory(null)
+        if (intentPeer == null) selectedSession = selectedSession?.copy(send = false, rename = false, close = false)
+    }
     private fun recordFailure(ticket: Fence, code: String) {
         if (!accepts(ticket)) return
         preferences.peers.find { it.id == ticket.peerId }?.let { peer ->
@@ -1480,7 +1790,12 @@ internal class WorkspaceClientOwner private constructor(context: Context) {
             presence.online(SystemClock.elapsedRealtime()), presence.deadline(), projectedContacts, contact,
             messages, pending.filter { it.state != WorkspacePublication.CONFIRMED }, draft, busy, notice,
             histories[conversation]?.next != null, directoryNext != null, epoch, groups, group, groupsNext != null,
-            pendingGroups.filter { it.peerId == selected && it.state != WorkspacePublication.CONFIRMED }, localParticipant, draftFiles, cachedConversations, cached, session)
+            pendingGroups.filter { it.peerId == selected && it.state != WorkspacePublication.CONFIRMED }, localParticipant, draftFiles, cachedConversations, cached, session,
+            draftImages, conversation?.let { currentReplyEvidence(it)?.ids }.orEmpty(),
+            replySelection?.takeIf { it.evidence.conversation == conversation && it.evidence.fence.auth == identity &&
+                it.evidence.fence.peerId == selected && it.evidence.fence.epoch == epoch }?.quote,
+            roster.takeIf { selected != null && selected == intentPeer && connectedSession != null },
+            sessionPage.takeIf { selected != null && selected == intentPeer && sessionDirectoryScope == fence() })
         if (identity != null) viewSelection = ViewSelection(identity, selected)
         notifyChanged()
     }

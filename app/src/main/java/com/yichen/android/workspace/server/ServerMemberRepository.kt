@@ -271,19 +271,23 @@ internal class ServerMemberRepository(private val port: ServerMemberPort, privat
         displayed: List<ServerMessage> = emptyList()): ServerMessagePage {
         val identity = historyIdentity
         val cached = cachedMessages(historySource(session), threadId, identity)
-        val anchor = cached?.messages.orEmpty().map { it.messageId }.toSet()
+        val anchor = cached?.messages.orEmpty().associateBy { it.messageId }
         var cursor = before
         val incoming = mutableListOf<ServerMessage>()
+        val observed = linkedMapOf<ServerMemberAuthentication?, MutableSet<String>>()
         var page: ServerMessagePage
         var metadataError: String? = null
-        var joined: Boolean
+        var joined = false
         do {
             page = messagePage(session, threadId, cursor)
             metadataError = metadataError ?: page.metadataError
             incoming.addAll(0, page.messages)
-            joined = page.messages.any { it.messageId in anchor }
+            observed.getOrPut(page.observedAuthentication) { mutableSetOf() }
+                .addAll(page.messages.map { it.messageId })
+            joined = joined || page.messages.any { it.messageId in anchor }
             cursor = page.nextBeforeThreadSequence
-        } while (before == null && anchor.isNotEmpty() && !joined && cursor != null && incoming.size < WorkspaceStore.MAX_HISTORY_MESSAGES)
+        } while (before == null && cursor != null && incoming.size < WorkspaceStore.MAX_HISTORY_MESSAGES &&
+            (anchor.isNotEmpty() && !joined || needsGuestResponsePrefix(incoming, anchor)))
         val previous = when {
             before != null -> displayed.ifEmpty { cached?.messages.orEmpty() }
             anchor.isNotEmpty() && !joined -> emptyList()
@@ -291,21 +295,46 @@ internal class ServerMemberRepository(private val port: ServerMemberPort, privat
         }
         require(previous.all { it.threadId == threadId })
         val merged = workspaceMergeHistory(previous, incoming, before != null) { it.messageId }
-        val next = if (before == null && joined) cached?.nextBeforeThreadSequence
-            ?: cached?.messages?.firstOrNull()?.threadSequence?.takeIf { it > 1 && page.nextBeforeThreadSequence != null }
+        val cachedFirst = cached?.messages?.firstOrNull()?.threadSequence
+        val keepsCachedPrefix = before == null && joined && cachedFirst != null &&
+            incoming.first().threadSequence > cachedFirst
+        val next = if (keepsCachedPrefix) cached?.nextBeforeThreadSequence
+            ?: cachedFirst?.takeIf { it > 1 && page.nextBeforeThreadSequence != null }
             else page.nextBeforeThreadSequence
+        val latestAuthentication = observed.keys.maxByOrNull { it?.generation ?: 0 }
+        val observedIds = observed[latestAuthentication].orEmpty()
         val result = boundedPage(page.copy(messages = merged, nextBeforeThreadSequence = next,
-            metadataError = metadataError), before != null)
+            metadataError = metadataError, observedAuthentication = latestAuthentication,
+            observedMessageIds = observedIds), before != null)
         if (before == null) cache(session, result, identity)
         return result
     }
+
+    private fun needsGuestResponsePrefix(incoming: List<ServerMessage>, cached: Map<String, ServerMessage>): Boolean {
+        // The final publication can stamp earlier, already cached rows. Re-read
+        // them using an admitted history cursor, never fetch by response ID.
+        val groups = incoming.filter { it.authorRoleId == "guest_framework" && it.responsePart != null }
+            .groupBy { it.responseScope to requireNotNull(it.responsePart).responseId }
+        return groups.values.any { rows ->
+            val first = requireNotNull(rows.first().responsePart)
+            first.ordinal > 0 && rows.size.toLong() == first.count - first.ordinal &&
+                rows.withIndex().all { (offset, row) ->
+                    val part = requireNotNull(row.responsePart)
+                    part.count == first.count && part.ordinal == first.ordinal + offset
+                } && rows.any { cached[it.messageId]?.responsePart != it.responsePart }
+        }
+    }
+
     private fun messagePage(session: ServerMemberSession, threadId: String, before: Long?): ServerMessagePage {
-        val page = if (supportsContent(session)) {
-            val request = ServerMemberRequest.ContentMessages(threadId, before)
-            ServerMemberDiagnostics.stage("dto_parse") { ServerMemberProtocol.contentMessages(data(session, request), threadId, before, request.limit) }
-        } else {
-            val request = ServerMemberRequest.Messages(threadId, before)
-            ServerMemberDiagnostics.stage("dto_parse") { ServerMemberProtocol.messages(data(session, request), threadId, before, request.limit) }
+        val content = supportsContent(session)
+        val limit = 50
+        val request = if (content) ServerMemberRequest.ContentMessages(threadId, before, limit) else ServerMemberRequest.Messages(threadId, before, limit)
+        val raw = port.invoke(session, request)
+        val page = ServerMemberDiagnostics.stage("dto_parse") {
+            val data = ServerMemberProtocol.data(raw, session, request.action)
+            val parsed = if (content) ServerMemberProtocol.contentMessages(data, threadId, before, limit)
+                else ServerMemberProtocol.messages(data, threadId, before, limit)
+            parsed.copy(observedAuthentication = ServerMemberProtocol.authentication(raw, session))
         }
         if (page.messages.isEmpty()) return page
         return runCatching {
@@ -368,8 +397,10 @@ internal class ServerMemberRepository(private val port: ServerMemberPort, privat
             val rows = saved.getJSONArray("messages")
             val messages = (0 until rows.length()).map { index ->
                 val row = rows.getJSONObject(index)
-                ServerMemberProtocol.message(row.getJSONObject("message")).copy(content = row.optJSONObject("content")?.let { WorkspaceContent.from(it) },
-                    files = row.optJSONArray("files")?.let { WorkspaceFiles.from(it) })
+                val message = ServerMemberProtocol.message(row.getJSONObject("message"))
+                message.copy(content = row.optJSONObject("content")?.let { WorkspaceContent.from(it) },
+                    files = row.optJSONArray("files")?.let { WorkspaceFiles.from(it) },
+                    responsePart = message.readResponsePart(row.optJSONObject("response_part")))
             }
             require(messages.size <= WorkspaceStore.MAX_HISTORY_MESSAGES && messages.all { it.threadId == threadId } &&
                 messages.map { it.messageId }.distinct().size == messages.size &&

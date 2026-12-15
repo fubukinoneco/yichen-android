@@ -18,19 +18,42 @@ _FIELDS = {
     "invoke": ({"owner_handle", "epoch", "call"}, set()),
     "keepalive": ({"owner_handle", "epoch"}, set()),
     "media_download": ({"owner_handle", "epoch", "binding"}, set()),
-    "media_upload": ({"owner_handle", "epoch", "binding"}, set()),
+    "media_upload": ({"owner_handle", "epoch", "binding"}, {"selected_image"}),
     "file_download": ({"owner_handle", "epoch", "binding"}, set()),
     "file_upload": ({"owner_handle", "epoch", "binding"}, set()),
     "close": ({"owner_handle", "epoch"}, set()),
 }
-_ACTIONS = frozenset(("conversation.directory", "conversation.guest_ai_directory",
+# Only the member's own conversation operations, never the separate guest relay.
+_MUTATIONS = frozenset(("conversation.session_create", "conversation.session_rename", "conversation.session_close",
+    "conversation.message_send", "conversation.read_update", "conversation.presence_update",
+    "conversation.content_prepare_v1", "conversation.content_message_send_v1",
+    "conversation.file_prepare_v1", "conversation.file_message_send_v1"))
+_ACTIONS = _MUTATIONS | frozenset(("conversation.directory", "conversation.guest_ai_directory",
     "conversation.threads_list", "conversation.messages_list", "conversation.thread_members",
-    "conversation.message_send", "conversation.message_receipt", "conversation.roster",
-    "conversation.live_poll", "conversation.read_update", "conversation.presence_update",
-    "conversation.content_capabilities", "conversation.content_messages_list_v1", "conversation.content_prepare_v1",
-    "conversation.content_message_send_v1", "conversation.content_message_receipt_v1",
-    "conversation.file_capabilities_v1", "conversation.file_prepare_v1", "conversation.file_message_send_v1",
+    "conversation.message_receipt", "conversation.roster", "conversation.live_poll", "conversation.session_list",
+    "conversation.content_capabilities", "conversation.content_messages_list_v1",
+    "conversation.content_message_receipt_v1", "conversation.file_capabilities_v1",
     "conversation.file_message_receipt_v1", "conversation.file_metadata_v1"))
+GUEST_PROBE = "conversation.guest_media_capabilities_v1"
+GUEST_REGISTER = "conversation.guest_ai_register"
+GUEST_PULL = "conversation.guest_ai_pull"
+GUEST_SOURCE = "conversation.guest_media_source_v1"
+GUEST_ACK = "conversation.guest_ai_ack"
+GUEST_PUBLISH = "conversation.guest_media_publish_v1"
+GUEST_RECEIPT = "conversation.guest_media_receipt_v1"
+_GUEST_OPERATIONS = {
+    "guest_invoke": {"owner_handle", "epoch", "call"},
+    "guest_media_download": {"owner_handle", "epoch", "message_id", "part_id"},
+}
+_GUEST_ARGUMENTS = {
+    GUEST_PROBE: set(), GUEST_PULL: set(),
+    GUEST_REGISTER: {"mutation_id", "display_name", "avatar_data_url", "enabled"},
+    GUEST_SOURCE: {"conversation_id", "message_id", "workspace_event_sequence"},
+    GUEST_ACK: {"mutation_id", "sequence"},
+    GUEST_PUBLISH: {"mutation_id", "conversation_id", "publication_id", "text", "content"},
+    GUEST_RECEIPT: {"conversation_id", "publication_id", "content_sha256"},
+}
+_GUEST_MUTATIONS = frozenset((GUEST_REGISTER, GUEST_ACK, GUEST_PUBLISH))
 _CURRENT = ("generation", "auth_session_id", "formal_person_id", "workspace_database_key")
 _FENCE = (*_CURRENT, "device_id", "native_principal_id")
 _DIAGNOSTIC_STAGES = frozenset(("native_authentication", "native_persistence", "native_dto", "native_wire"))
@@ -50,7 +73,7 @@ _DIAGNOSTIC_CODES = frozenset(("ok", "server_member.operation_failed", "server.a
     "server.client_remote_rejected", "server.appearance_recovery_unavailable", "server.maintenance_health_unavailable",
     "transfer.effect_uncertain", "transfer.integrity", "transfer.source_unavailable", "pixel_room.appearance_selection_changed",
     "pixel_room.appearance_invalid", "desktop.clock_unavailable", "desktop.random_unavailable"))
-_DIAGNOSTIC_ACTIONS = _ACTIONS | frozenset(("workspace.connection.keepalive", "pixel_room.appearance.own_probe",
+_DIAGNOSTIC_ACTIONS = _ACTIONS | frozenset(_GUEST_ARGUMENTS) | frozenset(("workspace.connection.keepalive", "pixel_room.appearance.own_probe",
     "pixel_room.appearance.publish.part", "pixel_room.appearance.publish.commit", "transfer.enqueue", "transfer.query",
     "transfer.renew_ticket", "transfer.resume", "transfer.verified_ranges", "transfer.finish_upload"))
 _DIAGNOSTIC_CONTEXT = frozenset(("action", "effect", "recovery", "owner_epoch", "source_digest", "session_digest",
@@ -214,6 +237,13 @@ class MobileServerMember:
 
     def call(self, operation: str, payload: dict[str, Any], account_password: bytearray | None = None,
              join_password: bytearray | None = None) -> dict[str, Any]:
+        return self._call(operation, payload, account_password, join_password, guest=False)
+
+    def guest_call(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Only the guest Runner owner calls this; Human JSON retains its original manifest."""
+        return self._call(operation, payload, None, None, guest=True)
+
+    def _call(self, operation, payload, account_password, join_password, *, guest):
         secrets = (account_password, join_password)
         called = False
         mutation = None
@@ -223,21 +253,49 @@ class MobileServerMember:
         secret_buffers: list[bytearray] = []
         diagnostics = None
         try:
-            if type(operation) is not str or operation not in _FIELDS or type(payload) is not dict:
+            operations = _GUEST_OPERATIONS if guest else _FIELDS
+            if type(operation) is not str or operation not in operations or type(payload) is not dict:
                 raise MobileIdentityError("server.client_request_invalid")
-            required, optional = _FIELDS[operation]
+            required, optional = (operations[operation], set()) if guest else operations[operation]
             if not required <= payload.keys() or payload.keys() - required - optional:
                 raise MobileIdentityError("server.client_request_invalid")
+            action = None
+            if guest:
+                if not _hex(payload["owner_handle"], 32):
+                    raise MobileIdentityError("server.client_request_invalid")
+                if operation == "guest_invoke":
+                    call = payload["call"]
+                    if type(call) is not dict or set(call) != {"action", "arguments"}:
+                        raise MobileIdentityError("server.client_request_invalid")
+                    action, arguments = call["action"], call["arguments"]
+                    if (type(action) is not str or action not in _GUEST_ARGUMENTS or type(arguments) is not dict
+                            or set(arguments) - ({"media_run"} if action == GUEST_PUBLISH else set()) != _GUEST_ARGUMENTS[action]):
+                        raise MobileIdentityError("server.client_request_invalid")
+                    if "media_run" in arguments:
+                        run = arguments["media_run"]
+                        if (type(run) is not dict or set(run) != {"run_id", "kind"} or run["kind"] not in ("direct", "group")
+                                or type(run["run_id"]) is not str or not run["run_id"].startswith("run_")
+                                or not _hex(run["run_id"][4:], 32)):
+                            raise MobileIdentityError("server.client_request_invalid")
+                    if action in _GUEST_MUTATIONS:
+                        mutation = arguments["mutation_id"]
+                        if not _hex(mutation, 32):
+                            raise MobileIdentityError("server.client_request_invalid")
+                        risky = True
+                elif (not _hex(payload["message_id"], 32) or type(payload["part_id"]) is not str
+                        or not 0 < len(payload["part_id"]) <= 128):
+                    raise MobileIdentityError("server.client_request_invalid")
             if operation == "invoke":
                 call = payload["call"]
                 if (type(call) is not dict or set(call) != {"action", "arguments"}
-                        or call.get("action") not in _ACTIONS or type(call.get("arguments")) is not dict):
+                        or type(call["action"]) is not str or call["action"] not in _ACTIONS
+                        or type(call["arguments"]) is not dict):
                     raise MobileIdentityError("server.client_request_invalid")
-                if call["action"] in ("conversation.message_send", "conversation.read_update", "conversation.presence_update",
-                        "conversation.content_prepare_v1", "conversation.content_message_send_v1",
-                        "conversation.file_prepare_v1", "conversation.file_message_send_v1"):
+                if call["action"] in _MUTATIONS:
+                    if not _hex(call["arguments"].get("mutation_id"), 32):
+                        raise MobileIdentityError("server.client_request_invalid")
                     risky = True
-                    mutation = call["arguments"].get("mutation_id")
+                    mutation = call["arguments"]["mutation_id"]
             if "owner_handle" in payload and (type(payload["owner_handle"]) is not str
                     or type(payload["epoch"]) is not int or not 0 < payload["epoch"] < 2**64):
                 raise MobileIdentityError("server.client_request_invalid")
@@ -309,6 +367,16 @@ class MobileServerMember:
             if operation not in ("join_prepare", "restore") and (safe.get("owner_handle") != payload.get("owner_handle") or safe.get("epoch") != payload.get("epoch")):
                 raise MobileIdentityError("server.client_response_invalid")
             _verified_authentication(safe)
+            if guest and action is not None:
+                if (set(safe) != {"owner_handle", "epoch", "native_generation", "verified_authentication",
+                        "source_workspace_id", "result"} or not _hex(safe["source_workspace_id"], 32)
+                        or type(safe["result"]) is not dict or set(safe["result"]) != {"content_id", "action", "data"}
+                        or safe["result"]["content_id"] != "server.conversation" or safe["result"]["action"] != action):
+                    raise MobileIdentityError("server.client_response_invalid")
+            elif guest and (set(safe) != {"owner_handle", "epoch", "native_generation", "verified_authentication",
+                            "source_workspace_id", "media_ref", "local_path"} or not _hex(safe["source_workspace_id"], 32)
+                            or type(safe["media_ref"]) is not dict or type(safe["local_path"]) is not str):
+                raise MobileIdentityError("server.client_response_invalid")
             return result
         except MobileIdentityError as error:
             failure = self._failure(error.code, risky and called, mutation)

@@ -21,6 +21,7 @@ internal class LocalChatScrollView(context: Context) : ScrollView(context) {
     private enum class Motion { FRAMEWORK, USER, RETIRED }
 
     private var sessionId: String? = null
+    private var firstRemoteId: String? = null
     private var active = false
     private var followBottom = true
     private var pending: Anchor? = null
@@ -32,6 +33,17 @@ internal class LocalChatScrollView(context: Context) : ScrollView(context) {
         get() = getChildAt(0)?.let { (it.height - (height - paddingTop - paddingBottom)).coerceAtLeast(0) } ?: 0
 
     fun viewport() = Viewport((pending?.y ?: scrollY.coerceIn(0, end)).coerceAtLeast(0), followBottom)
+
+    /** Bind before patching rows. Loading an older page must not pull the reader to the tail. */
+    fun bindRemoteWindow(id: String, firstId: String?, containsOriginal: (String) -> Boolean) {
+        val previous = firstRemoteId
+        if (sessionId != id) {
+            bindConversation(id, 0, true)
+        } else if (previous != null && previous != firstId && containsOriginal(previous)) {
+            preserveForHistoryPrepend { getChildAt(0)?.height ?: 0 }
+        }
+        firstRemoteId = firstId
+    }
 
     fun bindConversation(id: String, position: Int, follows: Boolean) {
         if (sessionId == id) return

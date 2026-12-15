@@ -45,7 +45,7 @@ internal data class ChatMediaAvailability(val available: Boolean, val verifiedMi
 internal data class ChatMediaItem(val descriptor: ChatMediaDescriptor,
     val read: (((Result<ChatMediaPayload>) -> Unit) -> Unit)? = null, val save: ((String?) -> Unit)? = null,
     val availability: (((Result<ChatMediaAvailability>) -> Unit) -> Unit)? = null, val openInSystem: ChatMediaOpenReader? = null) {
-    fun hasInlineImage() = descriptor.automaticImage && read != null &&
+    fun hasInlineImage() = descriptor.automaticImage && !descriptor.localReference && read != null &&
         ChatMediaDecoder.supportsImage(descriptor.previewMime)
 }
 
@@ -60,11 +60,12 @@ internal fun ChatMessage.localChatMediaDescriptor(): ChatMediaDescriptor? {
 
 internal class LocalChatMediaInsets(profile: UiDisplayProfile, screenWidthDp: Int) {
     val outer = profile.outerInset + ((screenWidthDp - 840) / 2).coerceAtLeast(0)
+    val hubExtra = minOf(profile.spacing(8), (profile.outerInset - 6).coerceAtLeast(0))
     val bubble = profile.spacing(12)
     val userStart = if (screenWidthDp >= 360) profile.spacing(32) else 0
     fun imageWidth(screenWidth: Int, density: Float, fromUser: Boolean): Int {
         fun px(value: Int) = (value * density + .5f).toInt()
-        return (screenWidth - 2 * (px(outer) + px(bubble)) - (if (fromUser) px(userStart) else 0)).coerceAtLeast(1)
+        return (screenWidth - 2 * (px(outer) + px(bubble)) + (if (fromUser) -px(userStart) else px(hubExtra))).coerceAtLeast(1)
     }
 }
 
@@ -90,7 +91,8 @@ internal fun chatMediaImageSize(available: Int, normalAvailable: Int, screenWidt
 /** Shared local/Human/Server presentation. The owner alone grants and resolves each source. */
 internal class ChatMediaContentView(context: Context, private val profile: UiDisplayProfile,
     items: List<ChatMediaItem>, private val currentScope: () -> String?,
-    private val presentationVisible: () -> Boolean, private val quick: QuickChatMediaPresentation? = null) : LinearLayout(context) {
+    private val presentationVisible: () -> Boolean, private val quick: QuickChatMediaPresentation? = null,
+    private val preflightRemotePreview: Boolean = false) : LinearLayout(context) {
     private class Action(val item: ChatMediaItem, val scope: String) {
         @Volatile var pending = true
     }
@@ -112,13 +114,11 @@ internal class ChatMediaContentView(context: Context, private val profile: UiDis
         if (action?.item?.let { it !in entries } == true) cancelAction()
         images.forEach { it.release() }; images.clear(); removeAllViews()
         var grid: ChatMediaGrid? = null
-        for (item in ChatMediaProjection.ordered(entries, {
-            if (it.descriptor.id in fallback) it.descriptor.copy(mimeType = "application/octet-stream", displayName = "") else it.descriptor
-        }, ChatMediaDecoder::supportsImage)) {
+        for (item in entries) {
             val descriptor = item.descriptor
             if (descriptor.id !in fallback && item.hasInlineImage()) {
                 grid = null
-                val view = ChatMediaImageView(context, profile, item, currentScope, presentationVisible,
+                val view = ChatMediaImageView(context, profile, item, currentScope, presentationVisible, preflightRemotePreview,
                     open = { open(item) }, unsupported = {
                         if (!released && fallback.add(descriptor.id)) post { if (!released) render() }
                     }, quick = quick)
@@ -270,7 +270,22 @@ internal class ChatMediaMessageGroupView(context: Context, private val profile: 
     private val presentationVisible: () -> Boolean) : LinearLayout(context) {
     private val entries = mutableListOf<ChatMediaItem>()
     private var content: ChatMediaContentView? = null
+    private var inlineIds: Set<String> = emptySet()
     val recordCount get() = entries.size
+    fun findItem(id: String) = entries.singleOrNull { it.descriptor.id == id }
+
+    // Keep original record positions even when a verified item is displayed in the answer.
+    fun placeInline(ids: Set<String>) {
+        val matched = entries.mapNotNullTo(mutableSetOf()) { it.descriptor.id.takeIf(ids::contains) }
+        if (inlineIds == matched) return
+        inlineIds = matched
+        project()
+    }
+    private fun project() {
+        val remaining = entries.filterNot { it.descriptor.id in inlineIds }
+        visibility = if (remaining.isEmpty()) GONE else VISIBLE
+        content?.replace(remaining)
+    }
     fun append(item: ChatMediaItem) {
         entries.add(item)
         val existing = content
@@ -278,11 +293,11 @@ internal class ChatMediaMessageGroupView(context: Context, private val profile: 
             content = ChatMediaContentView(context, profile, entries, currentScope, presentationVisible).also {
                 addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
-        } else existing.append(item)
+        } else if (inlineIds.isEmpty()) existing.append(item) else project()
     }
     fun removeOldest(): Int {
         val previous = height
-        entries.removeAt(0); content?.replace(entries)
+        entries.removeAt(0); project()
         measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
         return (previous - measuredHeight).coerceAtLeast(0)
     }
@@ -397,6 +412,7 @@ internal object ChatMediaDecoder {
 
 private class ChatMediaImageView(context: Context, profile: UiDisplayProfile, private val item: ChatMediaItem,
     private val currentScope: () -> String?, private val presentationVisible: () -> Boolean,
+    private val preflightRemotePreview: Boolean,
     open: () -> Unit, private val unsupported: () -> Unit, private val quick: QuickChatMediaPresentation?) : FrameLayout(context),
     ViewTreeObserver.OnScrollChangedListener, ViewTreeObserver.OnGlobalLayoutListener {
     @Volatile private var released = false
@@ -437,13 +453,32 @@ private class ChatMediaImageView(context: Context, profile: UiDisplayProfile, pr
         loading = true; showState("正在读取图片", R.drawable.ic_ui_clock)
         val ticket = ++generation
         fun current() = !released && active && ticket == generation && currentScope() == scope
+        // A remote read can enqueue a transfer. An expired local copy is not a first download.
+        val check = item.availability.takeIf { preflightRemotePreview }
+        if (check == null) {
+            readImage(::current)
+            return
+        }
+        try {
+            check { result -> post {
+                if (!current()) return@post
+                if (!visibleNow()) { invalidateImage(); return@post }
+                when (result.getOrNull()?.available) {
+                    true -> readImage(::current)
+                    false -> readFailure(ChatMediaExpiredException())
+                    null -> readFailure(result.exceptionOrNull())
+                }
+            } }
+        } catch (error: Exception) { readFailure(error) }
+    }
+    private fun readImage(current: () -> Boolean) {
         try { item.read?.invoke { result -> post received@ {
             if (!current()) return@received
             if (!visibleNow()) { invalidateImage(); return@received }
             val payload = result.getOrNull()
             if (payload == null) { readFailure(result.exceptionOrNull()); return@received }
             if (!ChatMediaMime.equivalent(payload.mimeType, item.descriptor.mimeType)) { unsupportedImage(); return@received }
-            ChatMediaDecoder.image(payload, 1024, ::current) { decoded ->
+            ChatMediaDecoder.image(payload, 1024, current) { decoded ->
                 if (!current()) return@image
                 if (!visibleNow()) { invalidateImage(); return@image }
                 loading = false
@@ -460,7 +495,7 @@ private class ChatMediaImageView(context: Context, profile: UiDisplayProfile, pr
                     if (quick != null) {
                         image.clearColorFilter(); image.scaleType = ImageView.ScaleType.FIT_CENTER
                         contentDescription = "查看图片"; tooltipText = null
-                    }
+                    } else stateDescription = null
                     image.setImageDrawable(value); state?.visibility = GONE
                     (value as? AnimatedImageDrawable)?.start()
                 }
@@ -472,7 +507,8 @@ private class ChatMediaImageView(context: Context, profile: UiDisplayProfile, pr
         val expired = generateSequence(error) { it.cause }.take(8).any {
             it is ChatMediaExpiredException || it.message == "mobile.chat_media.expired"
         }
-        showState(if (expired) "附件已过期或已清理" else "暂时无法读取图片，点击查看", R.drawable.ic_ui_info)
+        showState(context.getString(if (expired) R.string.ui_chat_media_expired else R.string.ui_chat_media_image_unavailable),
+            R.drawable.ic_ui_info)
     }
     private fun unsupportedImage() {
         loading = false
@@ -485,6 +521,7 @@ private class ChatMediaImageView(context: Context, profile: UiDisplayProfile, pr
         if (quick == null) {
             state?.visibility = VISIBLE
             state?.text = label
+            stateDescription = label
         } else {
             image.scaleType = ImageView.ScaleType.CENTER_INSIDE
             image.setColorFilter(quick.statusTint)
@@ -555,7 +592,10 @@ internal class ChatMediaDetailsDialog(context: Context, private val profile: UiD
     private var audioCache: File? = null
     private var preparing = false
     private var seeking = false
-    private val state = TextView(context).apply { tag = "chat:media-state"; SettingsLayout.text(this, profile, 13); setTextColor(Palette.muted) }
+    private val state = TextView(context).apply {
+        tag = "chat:media-state"; SettingsLayout.text(this, profile, 13); setTextColor(Palette.muted)
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
     private var saveButton: View? = null
     private val preview = ScrollView(context)
     private val imageSlot = FrameLayout(context).apply { visibility = View.GONE }
@@ -615,12 +655,18 @@ internal class ChatMediaDetailsDialog(context: Context, private val profile: UiD
             SettingsLayout.text(this, profile, 12); setTextColor(Palette.muted); setPadding(0, 0, 0, dp(8))
         })
         content.addView(state)
-        item.save?.let { save -> content.addView(ChatChrome.icon(context, profile, android.R.drawable.ic_menu_save, "另存为").apply {
+        item.save?.let { save -> content.addView(ChatChrome.icon(context, profile, android.R.drawable.ic_menu_save,
+            context.getString(R.string.ui_response_attachment_save_as)).apply {
             saveButton = this
             tag = "chat:media-save"
-            setOnClickListener {
+            setOnClickListener { button ->
+                if (!button.isEnabled) return@setOnClickListener
                 if (!current()) dismiss()
-                else checkAvailability { verifiedMime -> dismiss(); save(verifiedMime) }
+                else checkAvailability { verifiedMime ->
+                    dismiss()
+                    try { save(verifiedMime) }
+                    catch (_: Exception) { Toast.makeText(context, R.string.ui_chat_media_save_failed, Toast.LENGTH_SHORT).show() }
+                }
             }
         }) }
         preview.addView(content)
@@ -693,8 +739,8 @@ internal class ChatMediaDetailsDialog(context: Context, private val profile: UiD
     }
     private fun checkAvailability(ready: (String?) -> Unit) {
         val check = item.availability ?: run { ready(null); return }
-        saveButton?.isEnabled = false
         state.text = "正在读取"
+        updateSaveAvailability(blockedBy = state.text)
         val ticket = ++generation
         try { check { result -> main.post {
             if (!current() || ticket != generation) return@post
@@ -702,9 +748,12 @@ internal class ChatMediaDetailsDialog(context: Context, private val profile: UiD
             when {
                 receipt == null -> unavailable(result.exceptionOrNull())
                 !receipt.available -> unavailable(ChatMediaExpiredException())
-                else -> { saveButton?.isEnabled = true; state.text = ""; ready(receipt.verifiedMimeType) }
+                else -> { updateSaveAvailability(blockedBy = null); state.text = ""; ready(receipt.verifiedMimeType) }
             }
         } } } catch (error: Exception) { unavailable(error) }
+    }
+    private fun updateSaveAvailability(blockedBy: CharSequence?) {
+        saveButton?.apply { isEnabled = blockedBy == null; stateDescription = blockedBy }
     }
     private fun unavailable(error: Throwable?) {
         val savedNoteProblem = generateSequence(error) { it.cause }.take(8)
@@ -712,10 +761,13 @@ internal class ChatMediaDetailsDialog(context: Context, private val profile: UiD
         val expired = generateSequence(error) { it.cause }.take(8).any {
             it is ChatMediaExpiredException || it.message == "mobile.chat_media.expired"
         }
-        state.text = if (savedNoteProblem != null) context.getString(savedNoteProblem)
-            else if (item.descriptor.localReference) "原文件不可用或读取权限已失效，请重新选择"
-            else if (expired) "附件已过期或已清理" else "暂时无法读取附件"
-        saveButton?.isEnabled = false
+        state.setText(savedNoteProblem ?: when {
+            item.descriptor.localReference -> R.string.ui_chat_media_reference_expired
+            expired -> R.string.ui_chat_media_expired
+            saveButton != null -> R.string.ui_chat_media_save_source_unavailable
+            else -> R.string.ui_chat_media_unavailable
+        })
+        updateSaveAvailability(blockedBy = state.text)
         (drawing as? AnimatedImageDrawable)?.stop(); drawing = null
         fullscreen(false)
         image.setImageDrawable(null); imageSlot.visibility = View.GONE

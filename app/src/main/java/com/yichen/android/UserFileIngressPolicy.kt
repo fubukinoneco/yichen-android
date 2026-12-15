@@ -15,8 +15,13 @@ internal object UserFileIngressPolicy {
     fun copies(filename: String, mime: String): Boolean {
         val suffix = filename.substringAfterLast('.', "").lowercase()
         if (ChatMediaMime.preview(mime, filename).startsWith("image/")) return true
+        if (suffix == "json") return mime == "application/json" || mime == "text/plain"
         if (suffix in documents) return true
         // A generic text/plain label must not turn a selected .py/.js/.kt into a document upload.
         return mime in documentMimes
     }
+
+    fun mimeWhenUnknown(filename: String): String =
+        if (filename.substringAfterLast('.', "").equals("json", ignoreCase = true)) "application/json"
+        else "application/octet-stream"
 }

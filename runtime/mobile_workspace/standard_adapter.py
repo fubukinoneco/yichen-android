@@ -1,8 +1,6 @@
 """Retain the real connector trigger, normalization and actor contracts."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from core.beichen_hub.connectors.framework import FrameworkConnector
 from core.beichen_hub.contracts import PayloadPart, PayloadPartType, StandardActor, StandardActorKind
 from core.beichen_hub.information_control.contracts import (
@@ -13,26 +11,13 @@ from core.beichen_hub.information_control.contracts import (
 )
 
 from .contracts import digest
+from .framework_trigger import FrameworkTriggerInput, framework_information
 from .origin_contracts import FrameworkPdiMessageV2, PersonalOriginV1, freeze_framework_route
+from .profile import framework_name
 
 
-@dataclass(frozen=True)
-class _FrameworkTriggerInput:
-    # FrameworkConnector.information uses this structural input for its original
-    # mention/regex decision. Legacy FrameworkMessage's personal routing rule is
-    # deliberately not reused: PDI conversations are not account identifiers.
-    workspace_id: str
-    transport: str
-    account_id: str
-    account_name: str
-    conversation_id: str
-    conversation_kind: str
-    message_id: str
-    text: str
-    timestamp_ms: int
-
-
-def inbound_event(incoming, session, *, framework, binding, trusted_host_scope, framework_message=None, media_parts=()):
+def inbound_event(incoming, session, *, framework, binding, trusted_host_scope, framework_message=None,
+                  payload_parts=None, trigger_text=None):
     workspace_id, transport, device_id = session.source_workspace_id, session.transport, session.source_device_id
     actor_metadata = {"channel_role": "ai"} if incoming.actor.kind == "bot" else {}
     route = None
@@ -47,17 +32,18 @@ def inbound_event(incoming, session, *, framework, binding, trusted_host_scope, 
         if incoming.actor.kind == "bot":
             actor_metadata["source_ref"] = frame.origin.source_ref.model_dump(mode="json")
         route = freeze_framework_route(frame).model_dump(mode="json")
-    message = _FrameworkTriggerInput(workspace_id, transport,
+    message = FrameworkTriggerInput(workspace_id, transport,
         incoming.actor.account_id, incoming.actor.display_name, incoming.conversation.id,
         incoming.conversation.kind, incoming.event_id, incoming.text, incoming.timestamp_ms)
     connector = FrameworkConnector()
-    information = connector.information(message, display_name=framework.profile()["display_name"],
-        settings=framework.settings.load())
-    if media_parts:
-        if any(not isinstance(part, PayloadPart) or part.part_type != PayloadPartType.IMAGE for part in media_parts):
+    information = framework_information(connector, message, display_name=framework_name(framework),
+        settings=framework.settings.load(), trigger_text=trigger_text)
+    if payload_parts is not None:
+        if not payload_parts or any(not isinstance(part, PayloadPart)
+                or part.part_type not in (PayloadPartType.TEXT, PayloadPartType.IMAGE) for part in payload_parts):
             from .contracts import fail
             fail("media_source_invalid")
-        information = information.model_copy(update={"payload_parts": [*information.payload_parts, *media_parts]})
+        information = information.model_copy(update={"payload_parts": payload_parts})
     key = digest([binding["source_key"], incoming.event_id])
     information = information.model_copy(update={
         "information_id": "sinfo_" + key,

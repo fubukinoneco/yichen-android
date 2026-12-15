@@ -175,19 +175,23 @@ internal class ServerMemberClient(private val native: ServerMemberNativePort,
                     com.yichen.android.workspace.WorkspaceProtocol.canonical(ref)) serverInvalid("server_member.source_changed")
         }
     }
-    fun uploadSticker(session: ServerMemberSession, intent: ServerSendIntent, threadId: String) {
-        if (session.source != intent.source || intent.content == null || intent.mediaSources.size != 1) serverInvalid("server_member.source_changed")
-        val ref = intent.mediaSources.single().attachment.getJSONObject("media_ref")
+    fun uploadImages(session: ServerMemberSession, intent: ServerSendIntent, threadId: String) {
+        if (session.source != intent.source || intent.content == null || intent.mediaSources.size !in 1..4) serverInvalid("server_member.source_changed")
         val source = session.source
-        val binding = JSONObject().put("version", 1).put("scope", JSONObject().put("kind", "server")
-            .put("server_id", source.serverId).put("workspace_id", source.workspaceId)).put("conversation_id", serverHex(threadId))
-            .put("publication", JSONObject().put("kind", "human").put("mutation_id", intent.mutationId)).put("media_ref", ref)
-        val value = call(ServerNativeOperation.MEDIA_UPLOAD, JSONObject().put("owner_handle", session.ownerHandle).put("epoch", session.epoch).put("binding", binding))
-        ServerMemberProtocol.keys(value, setOf("owner_handle", "native_generation", "epoch", "media_ref", "completed"))
-        if (value.opt("owner_handle") != session.ownerHandle || ServerMemberProtocol.number(value, "native_generation") != session.nativeGeneration ||
-            ServerMemberProtocol.number(value, "epoch") != session.epoch || value.opt("completed") != true ||
-            com.yichen.android.workspace.WorkspaceProtocol.canonical(value.getJSONObject("media_ref")) !=
-                com.yichen.android.workspace.WorkspaceProtocol.canonical(ref)) serverInvalid("server_member.source_changed")
+        for (media in intent.mediaSources) {
+            val ref = media.attachment.getJSONObject("media_ref")
+            val binding = JSONObject().put("version", 1).put("scope", JSONObject().put("kind", "server")
+                .put("server_id", source.serverId).put("workspace_id", source.workspaceId)).put("conversation_id", serverHex(threadId))
+                .put("publication", JSONObject().put("kind", "human").put("mutation_id", intent.mutationId)).put("media_ref", ref)
+            val arguments = JSONObject().put("owner_handle", session.ownerHandle).put("epoch", session.epoch).put("binding", binding)
+            if (!media.isSticker) arguments.put("selected_image", true)
+            val value = call(ServerNativeOperation.MEDIA_UPLOAD, arguments)
+            ServerMemberProtocol.keys(value, setOf("owner_handle", "native_generation", "epoch", "media_ref", "completed"))
+            if (value.opt("owner_handle") != session.ownerHandle || ServerMemberProtocol.number(value, "native_generation") != session.nativeGeneration ||
+                ServerMemberProtocol.number(value, "epoch") != session.epoch || value.opt("completed") != true ||
+                com.yichen.android.workspace.WorkspaceProtocol.canonical(value.getJSONObject("media_ref")) !=
+                    com.yichen.android.workspace.WorkspaceProtocol.canonical(ref)) serverInvalid("server_member.source_changed")
+        }
     }
     private fun selector(value: ServerPrepared) = JSONObject().put("owner_handle", value.ownerHandle).put("epoch", value.epoch)
     private fun normalizedAccountName(value: String): String = value.trim().lowercase(Locale.ROOT).also {

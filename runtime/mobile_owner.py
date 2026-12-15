@@ -916,6 +916,9 @@ class MobileBeichenOwner:
         if isinstance(app.llm_core_runtime, MobileCoreRuntime):
             app.llm_core_runtime.bind_chat_timeout_diagnostics(
                 app.agent_runner, getattr(self.automatic_task_port, "recordDiagnosticJson", None))
+            if self._automatic_activity_scope is not None and callable(
+                    getattr(self.automatic_task_port, "publishNativePreviewReady", None)):
+                app.llm_core_runtime.bind_native_preview_ready(self._publish_native_preview_ready)
         from mobile_tool_contract_feedback import install_tool_contract_feedback
         from mobile_work_modes import install_native_work_mode_priority
         install_native_work_mode_priority(app)
@@ -1174,6 +1177,12 @@ class MobileBeichenOwner:
         return ((0 if host is None else host.formal_execution_active_count())
                 + (0 if manual is None else manual.active_job_count())
                 + (0 if automatic is None else automatic.active_job_count()))
+
+    def _publish_native_preview_ready(self, run_id, session_id, invocation_id):
+        if (self._started and self._configuration_active and not self._close_failed
+                and not self._runtime_cleanup_unknown and self._automatic_activity_scope is not None):
+            self.automatic_task_port.publishNativePreviewReady(
+                run_id, session_id, invocation_id, *self._automatic_activity_scope)
 
     def _publish_workspace_output_ready(self, source_workspace_id):
         # Publication can hold the coordinator condition. Use only the captured
@@ -1650,11 +1659,16 @@ class MobileBeichenOwner:
         return page["more"]
 
     def poll(self, *, receive_deliveries=True, activity_cursors=None, governance_pump=True,
-             conversation_debug_session_id=None):
+             conversation_debug_session_id=None, preview_session_id=None):
         from mobile_activity import MobileActivityReader, order_page
         if conversation_debug_session_id is not None and (
                 not isinstance(conversation_debug_session_id, str) or not 1 <= len(conversation_debug_session_id) <= 128):
             raise ValueError("mobile.conversation_debug.request_invalid")
+        if preview_session_id is not None and (not isinstance(preview_session_id, str)
+                or not 1 <= len(preview_session_id) <= 128
+                or conversation_debug_session_id not in (None, preview_session_id)):
+            raise ValueError("mobile.native_preview.request_invalid")
+        live_session = preview_session_id or conversation_debug_session_id
         cursors = {} if activity_cursors is None else activity_cursors
         self.validate_activity_cursors(cursors)
         if (self.formal_host is not None
@@ -1711,6 +1725,11 @@ class MobileBeichenOwner:
                                 prepared_deliveries.append(projected)
                 continue
             if receive_deliveries:
+                if (record.root_event.session.session_id == live_session
+                        and states[-1]["status"] == "running" and isinstance(self.app.llm_core_runtime, MobileCoreRuntime)):
+                    preview = self.app.llm_core_runtime.native_preview(run_id, live_session)
+                    if preview is not None:
+                        states[-1]["native_preview"] = preview
                 page = reader.page(run_id, record.root_event.session.session_id, cursors.get(run_id, 0))
                 page["after"] = cursors.get(run_id, 0)
                 page, selected = order_page(page, self._claims, self.app.runtime.inspect_response)
