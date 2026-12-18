@@ -11,10 +11,11 @@ import json
 import math
 
 from core.llm_core.contracts import Operation
-from mobile_deepseek import MobileDeepSeekAdapter
+from mobile_continuation_projection import project_continuation
+from mobile_deepseek import MobileDeepSeekAdapter, RECEIPT_KEY as DEEPSEEK_RECEIPT
 from mobile_image_token_budget import estimate_mobile_request_tokens, provider_image_adjustment
 from mobile_journal_compaction import budget_journal_request_context
-from mobile_minimax import MobileCompatibleReasoningAdapter
+from mobile_minimax import MobileCompatibleReasoningAdapter, RECEIPT_KEY as COMPATIBLE_RECEIPT
 from mobile_openai_adapter import MobileOpenAIAdapter
 from mobile_ollama import MobileOllamaAdapter
 from mobile_voice_messages import NativeVoiceChatWire, project_voice_preview, provider_voice_adjustment, voice_wire_adapter
@@ -97,6 +98,24 @@ class ProviderInputBudget:
         return max(self.assembly_tokens, self.provider_input.tokens if self.provider_input else 0)
 
 
+def _ordinary_chat_adapter(gateway, frozen, context):
+    if (context is None or not frozen.continuation_messages or frozen.model_binding is None
+            or frozen.formal_input_only or frozen.formal_task_continuation or frozen.auxiliary_attention
+            or any("runtime:authorized_self_repair" in module.sources for module in frozen.modules)):
+        return None
+    from mobile_tool_contract_feedback import is_ordinary_prompt_input
+    if not is_ordinary_prompt_input(context.root_event, context.trigger_event,
+            auxiliary_attention=context.is_auxiliary_attention()):
+        return None
+    manager = getattr(getattr(gateway, "_core", None), "manager", None)
+    adapter = getattr(manager, "_adapters", {}).get(frozen.model_binding.channel_id)
+    if type(adapter) is MobileDeepSeekAdapter or (
+            type(adapter) in {MobileCompatibleReasoningAdapter, MobileOpenAIAdapter}
+            and adapter.api_variant == "openai_chat_completions"):
+        return adapter
+    return None
+
+
 def budget_provider_input(gateway, manager, frozen, build_request, config, *, formal_owner=None, context=None):
     """Preview at most three whole-message views, without saving any snapshot.
 
@@ -104,7 +123,12 @@ def budget_provider_input(gateway, manager, frozen, build_request, config, *, fo
     Reuse the original whole-protocol compactor rather than shortening a thought.
     Formal ownership remains authoritative for every proposed discarded group.
     """
+    adapter = _ordinary_chat_adapter(gateway, frozen, context) if formal_owner is None else None
+    receipt = {MobileDeepSeekAdapter: DEEPSEEK_RECEIPT, MobileCompatibleReasoningAdapter: COMPATIBLE_RECEIPT}.get(type(adapter))
+
     def preview(projected):
+        if adapter is not None:
+            projected = project_continuation(manager, projected, receipt_key=receipt)
         assembly = manager.assemble_frozen(projected, persist_snapshot=False)
         request = build_request(assembly)
         provider = (estimate_provider_input(gateway, request) if context is None else

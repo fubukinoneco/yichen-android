@@ -21,6 +21,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import java.security.MessageDigest
+import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONArray
 
@@ -65,6 +66,17 @@ internal object MobileSafDocuments {
 /** Identity-owned binding metadata and one bounded I/O queue; journal bodies never enter private storage. */
 internal class MobileWorkspaceStorage(context: Context, private val authenticated: () -> Boolean,
     private val identitySession: () -> String, private val foreground: () -> Boolean, localFiles: MobileLocalFileReferences) {
+    private companion object {
+        val OFFICE_MIMES = mapOf(
+            "pdf" to "application/pdf",
+            "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "odt" to "application/vnd.oasis.opendocument.text",
+        )
+        val NON_TEXT_SUFFIXES = ("pdf doc docx docm dot dotx dotm wps wpt rtf xls xlsx xlsm xlsb xlt xltx xltm et ett " +
+            "ppt pptx pptm pot potx potm pps ppsx ppsm dps dpt odt ott ods ots odp otp").split(' ').toSet()
+    }
+
     private val context = requireNotNull(context.applicationContext)
     private val main = Handler(Looper.getMainLooper())
     private val worker = ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(8),
@@ -327,9 +339,11 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
             }.toString()
         if (expected == null || expected.session != session || expected.generation != generation ||
             Looper.myLooper() == Looper.getMainLooper()) return failed("scope_changed")
-        if (operation !in setOf("status", "list", "describe", "create_text", "create_directory", "publish_directory", "prepare_delete", "delete",
+        if (operation !in setOf("status", "list", "describe", "create_text", "create_docx", "create_office", "create_directory", "publish_directory", "prepare_delete", "delete",
                 "read_text_for_update", "update_text", "append_text"))
             return failed("operation_not_allowed")
+        val mutating = operation in setOf("create_text", "create_docx", "create_office", "create_directory", "publish_directory",
+            "delete", "update_text", "append_text")
         return try {
             worker.submit<String> {
                 var completed = false
@@ -337,21 +351,25 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
                 try {
                     check(expected)
                     if (arguments.toByteArray(Charsets.UTF_8).size > 400 * 1024) throw JournalDocumentFailure("arguments_invalid")
-                    val result = documentCall(expected, operation, JSONObject(arguments))
+                    val request = try { JSONObject(arguments) } catch (error: JSONException) {
+                        if (operation == "create_office") throw JournalDocumentFailure("arguments_invalid")
+                        throw error
+                    }
+                    val result = documentCall(expected, operation, request)
                     completed = true
                     check(expected)
                     JSONObject().put("ok", true).put("data", result).toString()
                 } catch (error: TextDocumentFailure) { failed(error.code, error.uncertain, error.recoveryNames) }
-                catch (error: JournalDocumentFailure) { failed(error.code, error.uncertain || completed &&
-                    operation in setOf("create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text")) }
+                catch (error: JournalDocumentFailure) { failed(error.code, error.uncertain || completed && mutating) }
                 catch (error: Exception) {
-                    failed(if (operation == "describe" && error is OperationCanceledException) "cancelled" else "operation_unconfirmed",
-                        operation in setOf("create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text"))
+                    if (error is OperationCanceledException && (operation == "describe" || operation == "create_office"))
+                        failed("cancelled", completed && mutating)
+                    else failed("operation_unconfirmed", mutating)
                 }
                 finally { documentCancellation.remove() }
             }.get()
         } catch (_: java.util.concurrent.RejectedExecutionException) { failed("busy") }
-        catch (_: Exception) { failed("operation_unconfirmed", operation in setOf("create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text")) }
+        catch (_: Exception) { failed("operation_unconfirmed", mutating) }
     }
 
     /** A read-only SAF descriptor, not a content URI reinterpreted as a filesystem path. */
@@ -646,10 +664,34 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
         when (operation) {
             "create_text" -> {
                 keys("binding_id", "path", "text")
+                val extension = parts.last().trimEnd(' ', '.').substringAfterLast('.', "").lowercase()
+                if (extension in NON_TEXT_SUFFIXES) throw JournalDocumentFailure("text_format_unsupported")
                 val bytes = string("text").toByteArray(Charsets.UTF_8)
                 if (bytes.size > 65536) throw JournalDocumentFailure("text_too_large")
                 bytes.inputStream().use { createDocumentFile(expected, value, parent, parts.last(), it, bytes.size.toLong()) }
                 return JSONObject().put("path", path).put("created", true).put("size_bytes", bytes.size)
+            }
+            "create_docx", "create_office" -> {
+                try {
+                    val (file, mime, maxBytes) = if (operation == "create_docx") {
+                        keys("binding_id", "path", "docx_base64")
+                        Triple(MobileJournalExports.validateNewDocx(parts.last(), string("docx_base64")),
+                            MobileJournalExports.DOCX, MobileJournalExports.CREATE_DOCX_MAX_BYTES)
+                    } else {
+                        keys("binding_id", "path", "format", "content")
+                        val format = string("format")
+                        val type = OFFICE_MIMES[format] ?: throw JournalDocumentFailure("arguments_invalid")
+                        val content = request.optJSONObject("content") ?: throw JournalDocumentFailure("arguments_invalid")
+                        Triple(newOfficeDocument(expected, parts.last(), format, content), type, MobileJournalExports.MAX_BYTES)
+                    }
+                    val provider = SafJournalProvider(expected, value, parent, maxBytes,
+                        operationCheck = { MobileSafDocuments.requireWithin(context, value.tree, parent, write = true) }
+                    ) { mime }
+                    val receipt = MobileJournalExports.publish(provider, file, chooseAlternateName = false)
+                    return JSONObject().put("binding_id", value.id).put("path", path).put("created", true)
+                        .put("readback_verified", receipt.getBoolean("readback_verified"))
+                        .put("size_bytes", file.bytes.size).put("sha256", receipt.getString("sha256"))
+                } catch (error: JournalExportFailure) { throw JournalDocumentFailure(error.code, error.uncertain) }
             }
             "create_directory" -> {
                 keys("binding_id", "path")
@@ -663,6 +705,23 @@ internal class MobileWorkspaceStorage(context: Context, private val authenticate
             }
             else -> throw JournalDocumentFailure("operation_not_allowed")
         }
+    }
+
+    private fun newOfficeDocument(expected: Scope, name: String, format: String, content: JSONObject): MobileJournalExports.Validated {
+        val extension = ".$format"
+        if (name.length <= extension.length || !name.endsWith(extension, ignoreCase = true) || name.trim() != name ||
+            name.any { it in "*?\"<>|" }) throw JournalExportFailure("export_name_invalid")
+        check(expected)
+        val bytes = try {
+            if (format == "pdf") MobilePdfDocument.build(content) { check(expected) }
+            else MobileOfficePackages.build(format, content)
+        } catch (error: JournalDocumentFailure) { throw error }
+        catch (error: JournalExportFailure) { throw error }
+        catch (_: Exception) { throw JournalExportFailure("export_invalid") }
+        check(expected)
+        if (bytes.isEmpty()) throw JournalExportFailure("export_invalid")
+        if (bytes.size > MobileJournalExports.MAX_BYTES) throw JournalExportFailure("export_too_large")
+        return MobileJournalExports.Validated(name, extension, bytes)
     }
 
     private fun imageStorageCallJson(session: String, generation: Long, operation: String, arguments: String, library: ImageLibrary): String {

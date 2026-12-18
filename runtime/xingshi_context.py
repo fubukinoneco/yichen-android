@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from functools import wraps
 from typing import Any
 
 from core.beichen_hub.contracts.context import ContextFragment, ContextQuery
@@ -13,12 +14,37 @@ from xingshi_contracts import MAX_OUTPUT_BYTES, TrustedContextScope, XingshiAcce
 from xingshi_sqlite import XingshiMemoryStore
 
 
+class _DialogueQuery(ContextQuery):
+    """Host-only marker for one automatic retrieval, never a wire or storage field."""
+
+
+def install_dialogue_retrieval(manager, ordinary_input):
+    # The bounded provider worker does not inherit the prompt thread's ContextVars.
+    # Pass the decision with this query only, without sharing a Run flag or changing
+    # the original query that the manager seals, stores and later restores.
+    retriever = getattr(manager, "context_retriever", None)
+    if retriever is None or not hasattr(retriever, "retrieve"):
+        return
+    original = retriever.retrieve
+
+    @wraps(original)
+    def retrieve(query):
+        if ordinary_input.get() is not True or type(query) is not ContextQuery:
+            return original(query)
+        result = original(_DialogueQuery(**dict(query)))
+        return result.model_copy(update={"query": query})
+
+    retriever.retrieve = retrieve
+
+
 class _ScopedContextBridge:
     def __init__(self, store: XingshiMemoryStore, scope: TrustedContextScope,
-                 run_id: str) -> None:
+                 run_id: str, *, dialogue=False) -> None:
         self._store = store
         self._scope = scope
         self._run_id = run_id
+        self._dialogue = dialogue
+        self.live_tool_keys = {}
 
     def request(self, run_id: str, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
         if (run_id != self._run_id or operation != "xingshi.business.query"
@@ -29,6 +55,8 @@ class _ScopedContextBridge:
         return self._store.query_formal_memory_context(
             self._scope.auth_scope, path=self._scope.path,
             limit=payload["limit"], offset=0, max_output_bytes=payload["max_output_bytes"],
+            _live_tool_keys=self.live_tool_keys,
+            _dialogue_run=self._run_id if self._dialogue else None,
         )
 
 
@@ -70,14 +98,23 @@ class SqliteFormalMemoryContextProvider:
             scope.path_dict()
             # A separate per-call bridge avoids sharing one Run's trusted path
             # with another query on a parallel thread.
+            bridge = _ScopedContextBridge(self._store, scope, str(query.run_id),
+                dialogue=isinstance(query, _DialogueQuery))
             original = HostFormalMemoryContextProvider(
-                _ScopedContextBridge(self._store, scope, str(query.run_id)),
+                bridge,
                 result_limit=self._result_limit, byte_limit=self._byte_limit,
             )
             fragments = original.query(query)
             error = original.health()["last_error_code"]
-            projected = [fragment.model_copy(update={"provenance": "memory:sqlite_formal"})
-                         for fragment in fragments]
+            projected = []
+            for fragment in fragments:
+                metadata = fragment.metadata
+                key = bridge.live_tool_keys.get((str(query.run_id), metadata["canonical_memory_id"],
+                    metadata["memory_modified_at"]))
+                if key and metadata.get("eligible_for_live_source_dedup") is True:
+                    metadata = {**metadata, "android_live_tool_key": key}
+                projected.append(fragment.model_copy(update={"provenance": "memory:sqlite_formal",
+                    "metadata": metadata}))
         except Exception as exc:
             error = type(exc).__name__
             projected = []

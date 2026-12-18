@@ -631,6 +631,13 @@ class DocumentFiles:
         if (media_type not in {"file", "image", "audio", "video"} or not isinstance(filename, str)
                 or len(relative_parts(filename)) != 1):
             raise DocumentFileError("arguments_invalid", known_no_effect=True)
+        from mobile_office_formats import OFFICE_MIMES
+        from mobile_note_drafts import DRAFT_MIMES
+        suffix = filename.rpartition(".")[2].casefold()
+        mime_type = None
+        if media_type == "file" and "." in filename:
+            mime_type = DRAFT_MIMES["docx"] if suffix == "docx" else OFFICE_MIMES.get(suffix)
+        mime_type = mime_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
         attachment_id = "att_" + uuid4().hex
         target_name = attachment_id + ".bin"
         staged = ".yichen-delivery-" + hashlib.sha256(target_name.encode("utf-8")).hexdigest()[:32]
@@ -646,7 +653,7 @@ class DocumentFiles:
                     pass
                 with self._child_directory(root, ("deliveries",)) as target:
                     attachment = AttachmentReference(attachment_id=attachment_id, media_type=media_type, filename=filename,
-                        mime_type=mimetypes.guess_type(filename)[0] or "application/octet-stream",
+                        mime_type=mime_type,
                         size_bytes=before.st_size, locators=[AttachmentLocator(kind="local_path",
                             value=str(self.root / "deliveries" / (staged + ".bin")), temporary=True)])
                     fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=target)
@@ -894,6 +901,10 @@ class DocumentFiles:
                 or operation in {"archive_read_text", "archive_read_text_page_v1"} and "member" not in arguments):
             raise DocumentFileError("arguments_invalid")
         parts = relative_parts(arguments["path"], root_allowed=operation == "list")
+        if operation == "create_text":
+            from mobile_office_formats import requires_document_writer
+            if requires_document_writer(parts[-1]):
+                raise DocumentFileError("text_format_unsupported", known_no_effect=True)
         if cancelled():
             raise DocumentFileError("cancelled")
         try:

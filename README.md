@@ -3,15 +3,25 @@
 <h1 align="center">易辰 Harness 安卓版（氖猫代写临时首页）</h1>
 
 > **临时首页（开源测试阶段）**
-> 此源码对应 `0.2.8` / `versionCode 91`，适用于 Android 14 及以上的 ARM64 设备。
+> 此源码对应 `0.2.9` / `versionCode 92`，适用于 Android 14 及以上的 ARM64 设备。
 >
-> **[下载 0.2.8 APK](https://github.com/fubukinoneco/yichen-android/releases/download/v0.2.8/yichen0.2.8.apk)** · [发行说明与配套源码](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.8) · [安装、升级与摘要核对](./docs-public/install.md)
+> **[下载 0.2.9 APK](https://github.com/fubukinoneco/yichen-android/releases/download/v0.2.9/yichen0.2.9.apk)** · [发行说明与配套源码](https://github.com/fubukinoneco/yichen-android/releases/tag/v0.2.9) · [安装、升级与摘要核对](./docs-public/install.md)
 
 **易辰安卓版（YiChen Harness for Android）** 是 [易辰（YiChen Harness）](https://github.com/fubukinoneco/yichen) 体系下的独立 Android 客户端，定位为**本地优先（Local-First）的移动个人 AI 工作区与受控 Agent 运行宿主**。它将北辰中枢的长期对话、记忆、标准 Skill 与工具编排、独立 LLM 工作台以及个人日常面板带到手机端，同时为连接自己的可信桌面工作区保留清晰的身份与权限边界。
 
 ---
 
-## 0.2.8 新增了什么？
+## 0.2.9 新增了什么？
+
+### 看清北辰的用量
+
+在「设置 → 北辰中枢 → Token 与缓存统计」切换今日、近 7 日和全部累计。统计从本机启用后开始，不追溯旧账。渠道未披露缓存数据时，不会把它算作零命中。普通对话减少重复带入旧回复的思考内容，保留交互正文和当次工具调用所需的信息。
+
+### 在对话中制作文件
+
+授权北辰工作文件夹后，可以说「把方案写成报告.docx，再给我一份 PDF，作为附件发回」。还支持读取和新建 XLSX、PPTX、ODT。已有同名文件不会被替换。Word 和 WPS 选用通用 DOCX，不创建旧版 DOC、WPS 专有文件。PDF 读取需要文字层，并非扫描件识别。详见[版本记录](./CHANGELOG.md)。
+
+## 0.2.8 的主要功能
 
 ### 在对话里看图表、试算和答题
 
@@ -102,7 +112,7 @@
 
 ## 四、问题反馈与开源准备
 
-- **测试阶段反馈**：欢迎通过 Issues 反馈问题，请附上**版本号（如 `0.2.8 / code91`）、机型与系统版本、复现步骤、预期与实际现象**。应用内支持导出诊断包（不会自动上传），提交前请自行检查并移除任何密钥、身份备份或私人信息；请勿上传私人日志原件。
+- **测试阶段反馈**：欢迎通过 Issues 反馈问题，请附上**版本号（如 `0.2.9 / code92`）、机型与系统版本、复现步骤、预期与实际现象**。应用内支持导出诊断包（不会自动上传），提交前请自行检查并移除任何密钥、身份备份或私人信息；请勿上传私人日志原件。
 - **版本演进**：详见 [CHANGELOG.md](./CHANGELOG.md)。
 - **作者**：[AtomicGlowCat](https://github.com/fubukinoneco)（与桌面端主仓库 [fubukinoneco/yichen](https://github.com/fubukinoneco/yichen) 同步独立维护）。
 

@@ -22,6 +22,7 @@ from core.llm_core.contracts import ChannelsConfig, ErrorInfo, Operation
 from core.llm_core.remote_call.base import ProviderAdapter, ProviderError
 from core.llm_core.remote_call.http_transport import HttpTransport, _REQUEST_BUDGET
 from core.llm_core.runtime import LLMCoreRuntime
+from mobile_beichen_usage import UsageReceipt
 from mobile_formal_wire_diagnostics import (
     formal_worker_request, forget_formal_request, new_wire_call, observe_core_lifecycle,
     observe_core_result, observed_stream, wire_event, wire_finish, wire_receive,
@@ -39,6 +40,7 @@ class _SequenceTaskObservation:
 _SEQUENCE_TASK_OBSERVATION = ContextVar("mobile_sequence_task_observation", default=None)
 _CORE_REQUEST_CANCELLATION = ContextVar("mobile_core_request_cancellation", default=None)
 _CHAT_TIMEOUT_OBSERVATION = ContextVar("mobile_chat_timeout_observation", default=None)
+_BEICHEN_USAGE = ContextVar("mobile_beichen_usage", default=None)
 
 
 def _observe_chat_stage(stage):
@@ -104,13 +106,19 @@ class QueuedHttpTransport:
         except (ChannelQueueClosed, ChannelQueueFull) as exc:
             raise ProviderError(ErrorInfo(code="QUEUE-001", module="QUEUE",
                                           message="Mobile channel admission unavailable", retryable=True)) from exc
+        receipt = None
         try:
             _observe_chat_stage("fifo_acquired")
             wire_event(diagnostic_call, "wire.queue.acquired")
             check_admission()
-            yield
+            ledger = _BEICHEN_USAGE.get()
+            if ledger is not None:
+                receipt = UsageReceipt(ledger)
+            yield receipt
         finally:
             lease.release()
+            if receipt is not None:
+                receipt.finish()
 
     def request_json(self, *args, **kwargs):
         observation = _CHAT_TIMEOUT_OBSERVATION.get()
@@ -120,7 +128,7 @@ class QueuedHttpTransport:
                   and preview.accepts(self.channel_id, args[0], args[1], body))
         call = new_wire_call("sse" if stream else "json", body)
         try:
-            with self._slot(call):
+            with self._slot(call) as receipt:
                 wire_event(call, "wire.transport.enter")
                 _observe_chat_stage("transport_entered")
                 try:
@@ -132,6 +140,8 @@ class QueuedHttpTransport:
                         result = self.transport.request_json(*args, **kwargs)
                 finally:
                     _observe_chat_stage("transport_returned")
+                if receipt is not None:
+                    receipt.receive(result)
                 wire_receive(call, result)
             wire_finish(call)
             return result
@@ -142,11 +152,11 @@ class QueuedHttpTransport:
     def stream_sse(self, *args, **kwargs):
         call = new_wire_call("sse", kwargs.get("json_body"))
         try:
-            with self._slot(call):
+            with self._slot(call) as receipt:
                 wire_event(call, "wire.transport.enter")
                 stream = iter(self.transport.stream_sse(*args, **kwargs))
                 try:
-                    yield from observed_stream(stream, call)
+                    yield from observed_stream(stream, call, receipt)
                 finally:
                     close = getattr(stream, "close", None)
                     if close is not None:
@@ -159,11 +169,11 @@ class QueuedHttpTransport:
     def stream_json_lines(self, *args, **kwargs):
         call = new_wire_call("json_lines", kwargs.get("json_body"))
         try:
-            with self._slot(call):
+            with self._slot(call) as receipt:
                 wire_event(call, "wire.transport.enter")
                 stream = iter(self.transport.stream_json_lines(*args, **kwargs))
                 try:
-                    yield from observed_stream(stream, call)
+                    yield from observed_stream(stream, call, receipt)
                 finally:
                     close = getattr(stream, "close", None)
                     if close is not None:
@@ -298,6 +308,7 @@ class MobileCoreRuntime(LLMCoreRuntime):
         self._physical_activity_observer = None
         self._physical_activity_error = None
         self._chat_timeouts = None
+        self.beichen_usage = None
         self._native_preview_ready = None
         self._mobile_publication_cleanup_unknown = False
         super().__init__(config_dir)
@@ -401,10 +412,16 @@ class MobileCoreRuntime(LLMCoreRuntime):
             # Core's provider budget omits cancellation when no deadline is configured.
             token = _CORE_REQUEST_CANCELLATION.set(cancellation)
             chat_token = _CHAT_TIMEOUT_OBSERVATION.set(chat_wait)
+            # The workbench and connection probes can use the same queue. A
+            # receipt belongs to the executing Beichen worker, never the FIFO.
+            usage_token = _BEICHEN_USAGE.set(self.beichen_usage if self.beichen_usage is not None and
+                record.request.operation in (Operation.CHAT, Operation.IMAGE_UNDERSTANDING,
+                    Operation.EMBEDDING, Operation.RERANK) else None)
             try:
                 with formal_worker_request(record.request, record=record):
                     return super()._run_task(record)
             finally:
+                _BEICHEN_USAGE.reset(usage_token)
                 _CHAT_TIMEOUT_OBSERVATION.reset(chat_token)
                 _CORE_REQUEST_CANCELLATION.reset(token)
         finally:

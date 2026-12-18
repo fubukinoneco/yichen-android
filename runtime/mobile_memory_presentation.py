@@ -40,6 +40,8 @@ class MemoryPresentation:
     omission_reason: str | None = None
     tools: tuple[dict, ...] = ()
     proof: dict = field(default_factory=dict)
+    # Transient matching hint only. Never change the frozen proof or M01 record.
+    live_tool_key: str | None = None
 
 
 class _EvidenceUnavailable(Exception):
@@ -164,6 +166,10 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def live_tool_key(run_id, invocation_id, calls):
+    return _digest([run_id, invocation_id, calls])
+
+
 def classify_reasoning(zones, records, *, run_id, root_event_id):
     """Pure typed classifier; the host must first prove the source DATA scope."""
     text, cause = _thought_text(zones), _relation(zones, "caused_by")
@@ -200,8 +206,14 @@ def classify_reasoning(zones, records, *, run_id, root_event_id):
             summaries.append(tool_summary(call.tool_name, call.tool_call_id, results[-1].payload if results else None))
         proof["executor_trace_ids"] = sorted({str(record.trace_record_id) for values in joined.values() for record in values})
         proof["tool_call_ids"] = [call.tool_call_id for call in calls]
+        key = None
+        if (all(call.provider_call_id for call in calls) and all(
+                item.get("transport_state") == "succeeded" and "business_result" not in item
+                for item in summaries)):
+            key = live_tool_key(run_id, invocation, [
+                (call.provider_call_id, call.tool_name, call.arguments) for call in calls])
         return MemoryPresentation("tool", reasoning_scope="tool_round", omission_reason="verified_tool_round_reasoning",
-            tools=tuple(summaries), proof=proof)
+            tools=tuple(summaries), proof=proof, live_tool_key=key)
     public = [item for item in output.items if isinstance(item, AssistantMessageItem)
         and item.visibility == OutputVisibility.PUBLIC and item.content.strip()]
     if output.next_action == ModelNextAction.FINAL and public and not calls and not executor:
@@ -392,9 +404,17 @@ def _bounded_automatic_record(record, decision, *, canonical, max_output_bytes):
 
 
 def automatic_memory_record(record, *, authority=None, scope=None, connection=None,
-                            canonical=None, max_output_bytes=1_048_576):
+                            canonical=None, max_output_bytes=1_048_576, live_tool_keys=None,
+                            dialogue_run=None):
     """Project before automatic budget selection; exact get stays lossless."""
     decision = present_memory(record, authority=authority, scope=scope, connection=connection)
+    if (dialogue_run and decision.reasoning_scope == "reply" and decision.proof
+            and decision.proof.get("run_id") not in (None, dialogue_run)):
+        # The public reply is a different M01 record. The tool protocol's live
+        # reasoning_content belongs to the Runner, not to this automatic view.
+        return None
+    if live_tool_keys is not None and decision.live_tool_key:
+        live_tool_keys[(decision.proof["run_id"], record["canonical_memory_id"], record["modified_at"])] = decision.live_tool_key
     if decision.category == "tool":
         text = "\n".join(item["summary"] for item in decision.tools)
     elif decision.category == "unknown":

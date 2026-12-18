@@ -14,7 +14,7 @@
 
 ```powershell
 $Source = Join-Path $HOME 'yichen-android'
-git -c core.longpaths=true clone --branch v0.2.8 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
+git -c core.longpaths=true clone --branch v0.2.9 --depth 1 https://github.com/fubukinoneco/yichen-android.git $Source
 if ($LASTEXITCODE -ne 0) { throw 'Clone failed. Check repository access and the release tag.' }
 git -C $Source config core.longpaths true
 if ($LASTEXITCODE -ne 0) { throw 'Local Git configuration failed.' }

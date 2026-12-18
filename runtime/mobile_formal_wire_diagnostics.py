@@ -506,14 +506,18 @@ def wire_finish(call, error=None):
 
 
 class _ObservedStream:
-    def __init__(self, stream, call):
-        self.stream, self.call = stream, call
+    def __init__(self, stream, call, receipt):
+        self.stream, self.call, self.receipt = stream, call, receipt
 
     def __iter__(self):
         return self
 
     def __next__(self):
-        item = next(self.stream)
+        return self._receive(next(self.stream))
+
+    def _receive(self, item):
+        if self.receipt is not None:
+            self.receipt.receive(item)
         wire_receive(self.call, item)
         return item
 
@@ -524,14 +528,12 @@ class _ObservedStream:
         if name == "close":
             return delegate
         def delegated(*args):
-            item = delegate(*args)
-            wire_receive(self.call, item)
-            return item
+            return self._receive(delegate(*args))
         return delegated
 
 
-def observed_stream(stream, call):
-    return stream if call is None else _ObservedStream(stream, call)
+def observed_stream(stream, call, receipt=None):
+    return stream if call is None and receipt is None else _ObservedStream(stream, call, receipt)
 
 
 def observe_core_result(request, event_type, *, provider_event=None, data=None, usage=None, error=None, **unused):

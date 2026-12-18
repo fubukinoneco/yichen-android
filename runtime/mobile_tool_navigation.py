@@ -219,8 +219,8 @@ def wrap_navigation_registration(registration, *, directory=None, app=None):
         + " 默认搜索20项、展开50项，limit最多50；cursor从0起，返回next_cursor则继续，不能把第一页当全目录。"
         + _EXACT_DESCRIPTION_GUIDE
         + " 正式记忆分支用 xingshi_query 定位、xingshi_get_record 精读；维护分支的 xingshi_mutate_business 按原权限写入。"
-        "写TXT并发送直接create_text→deliver_file。"
-        " 文字/Office附件找android_documents，联网搜索找xsy_network_search，手机操作找android_device。")
+        "新建TXT用create_text，Word/WPS通用.docx用create_docx，PDF/XLSX/PPTX/ODT用create_office；交付用deliver_file，不改后缀。"
+        " 读取文档找android_documents，联网搜索找xsy_network_search，手机操作找android_device。")
     output_schema = registration.definition.output_schema
     if name == "beichen.list_capabilities":
         output_schema = {**output_schema, "properties": {

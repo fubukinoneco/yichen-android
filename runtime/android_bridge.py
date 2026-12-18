@@ -1320,6 +1320,23 @@ def meme_attachment_preview(response_id: str, attachment_id: str, session: str, 
 
 
 @_backup_admission.entry
+def beichen_token_usage(session: str, generation: int) -> str:
+    """Read the current identity's counters without creating a model runtime."""
+    from mobile_beichen_usage import summary
+    with _lock, _require_identity().authenticated_operation() as snapshot:
+        host = _formal_host
+        if (not isinstance(session, str) or not session or type(generation) is not int or
+                (session, generation) != (snapshot["auth_session_id"], snapshot["generation"]) or
+                host is None or _formal_close_failed or host.identity is not _identity or
+                (session, generation) != (host.scope.auth_session_id, host.scope.auth_generation)):
+            raise ValueError("mobile.beichen_usage.scope_changed")
+        result = summary(host.database.path.parent)
+        ledger = getattr(_owner, "beichen_usage", None)
+        result["incomplete"] = bool(ledger is not None and ledger.host is host and ledger.incomplete)
+        return _json(result)
+
+
+@_backup_admission.entry
 def governance_set_core(enabled: bool, password: str, reason: str, expected_revision: int) -> str:
     with _lock:
         with _require_identity().authenticated_operation():

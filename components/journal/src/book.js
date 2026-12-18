@@ -16,8 +16,8 @@ function unavailable(status,reason){
   return reason?label+" · "+reason:label;
 }
 const uid=()=>crypto.randomUUID().replaceAll("-","");
-export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,context,localDate,isBusy,isForeground,beganEditing}) {
-  let book,revision,index=0,epoch=0,editing=null,draftIndex=0,prepared=null,rebind=null,copy=null;
+export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,context,localDate,canRead,canWrite,isBusy,beganEditing}) {
+  let book,bookBinding,revision,index=0,epoch=0,editing=null,draftIndex=0,prepared=null,rebind=null,copy=null;
   const importNodes=new Map(), visibleImports=new Set();
   let previewRunning=false;
   const importObserver=typeof IntersectionObserver==="function"?new IntersectionObserver(entries=>{
@@ -32,20 +32,27 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
   const page=()=>book?.pages?.[index];
   function screen(name){for(const id of ["library","reader","editor","importer"])$(id).hidden=id!==name;}
   function req(){return {id:book.id,revision,page_id:page().page_id,...(copy?{copy}:{})};}
-  const image=region=>call("journal.sources.image",{...req(),...(region?{region}:{}),max_edge:region?2048:1536});
+  const image=region=>call("journal.sources.image",{...req(),...(region?{region}:{}),max_edge:region?2048:1536},bookBinding);
   const viewer=makeViewer({$,info:()=>({index,total:book.pages.length,title:book.title||"无标题日志"}),
     move:delta=>{void run(()=>turn(index+delta))},image,
     fullscreen:on=>call("journal.reader.fullscreen",{active:on}).catch(()=>{}),onClose:()=>{if(book&&!$("reader").hidden)void turn(index);}});
   function missing(status,reason){const node=document.createElement("div");node.className="page-missing";
     const label=document.createElement("span");label.textContent=unavailable(status,reason);node.append(label);
     if(!copy&&["source_missing","source_permission_required","source_changed","source_not_found","source_unavailable"].includes(status)){
-      const button=document.createElement("button");button.textContent="重新关联此页";button.onclick=()=>void run(()=>pick(true));node.append(button);}
+      const owner=bookBinding, id=book.id, pageId=page().page_id, rev=revision;
+      const button=document.createElement("button");button.textContent="重新关联此页";button.onclick=()=>void run(async()=>{
+        if(book?.id===id&&page()?.page_id===pageId&&revision===rev&&bookBinding===owner&&canRead(owner))await pick(true,owner);
+      });node.append(button);}
     return node;}
   function controls(){
     const busy=isBusy();
-    if(book&&!$("reader").hidden){$("read-prev").disabled=busy||index<=0;$("read-next").disabled=busy||index>=book.pages.length-1;
-    $("edit-book").hidden=!!copy;$("organize").hidden=!!copy;$("draft-options").hidden=!!copy;
-    $("full-prev").disabled=busy||index<=0;$("full-next").disabled=busy||index>=book.pages.length-1;}
+    if(book&&!$("reader").hidden){
+      const unavailable=busy||!canRead(bookBinding);
+      $("read-prev").disabled=$("full-prev").disabled=unavailable||index<=0;
+      $("read-next").disabled=$("full-next").disabled=unavailable||index>=book.pages.length-1;
+      $("edit-book").disabled=$("organize").disabled=$("read-page").disabled=$("expand").disabled=unavailable;
+      $("edit-book").hidden=!!copy;$("organize").hidden=!!copy;$("draft-options").hidden=!!copy;
+    }
     if(!$("editor").hidden){
       const count=editing?.pages.length??1;
       $("add-page").disabled=busy||!!editing&&editing.kind!=="text"||count>=256;
@@ -54,14 +61,17 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
       $("drop-page").disabled=busy||count<=1;
     }
     if(prepared&&!$("importer").hidden){
-      const count=prepared.pages.length;
+      const count=prepared.pages.length, readable=canRead(prepared.binding), verify=prepared.uncertain||prepared.saved;
+      const canCommit=!busy&&(verify?readable:canWrite(prepared.binding,rebind));
       prepared.pages.forEach((p,i)=>{
         const row=importNodes.get(p.page_id);
         if(!row)return;
         row.buttons.forEach(([button,d])=>{button.disabled=busy||(d===0?count<=1:i+d<0||i+d>=count);});
-        if(row.choose)row.choose.disabled=busy;
+        if(row.choose){row.choose.disabled=!canCommit;row.choose.textContent=verify?"检查保存状态":"使用此页";}
       });
-      $("import-commit").disabled=busy||count===0;
+      $("order").disabled=busy||!readable||!!verify;
+      $("import-commit").disabled=!canCommit||count===0;
+      $("import-commit").querySelector("span").textContent=verify?"检查保存状态":"保存日志";
       void previewVisible();
     }
   }
@@ -69,14 +79,14 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
     $("read-meta").textContent=[kinds[book.kind],book.date,copy==="current"?"当前稿":copy==="recovery"?"恢复副本":"",warning].filter(Boolean).join(" · ");
   }
   async function turn(n){
-    if(!book||n<0||n>=book.pages.length)return;index=n;
+    if(!book||!canRead(bookBinding)||n<0||n>=book.pages.length)return;index=n;
     const token=++epoch, p=page(),isText=book.kind==="text",whole=viewer.active;
     $("read-page").value=String(n);readMeta();controls();
     if(whole){viewer.show(document.createTextNode("读取中…"),0,0,false);controls();}
     else $("read-stage").replaceChildren(document.createTextNode("读取中…"));
     let result;
     try{result=isText?(book.format_version===1&&typeof book.body==="string"?{text:book.body,state:"ready"}:
-      await call("journal.entries.read_page",req())):await image(null);}
+      await call("journal.entries.read_page",req(),bookBinding)):await image(null);}
     catch(error){result={state:(error.code||error.message||"").split(".").pop()};}
     if(token!==epoch||whole!==viewer.active)return;
     let node,w=0,h=0,warning="";
@@ -91,21 +101,22 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
     else { $("read-stage").replaceChildren(node);
       if(node.tagName==="IMG"||node.className==="page-text")node.onclick=()=>{if(!window.getSelection()?.toString())void run(expand);};}
   }
-  async function expand(){viewer.enter();await turn(index);}
-  async function read(entry,rev,at=0,which=null){copy=which;book={...entry,kind:entry.kind||"text",
-    pages:entry.pages?.length?entry.pages:[{page_id:entry.id}]};revision=rev;editing=null;screen("reader");
+  async function expand(){if(!canRead(bookBinding))return;viewer.enter();await turn(index);}
+  async function read(entry,rev,owner,at=0,which=null){if(!canRead(owner))return;bookBinding=owner;copy=which;book={...entry,kind:entry.kind||"text",
+    pages:entry.pages?.length?entry.pages:[{page_id:entry.id}]};revision=rev;if(!which)editing=null;screen("reader");
     $("read-title").textContent=entry.title||"无标题日志";$("draft-format").value="docx";$("draft-options").open=false;
     options($("read-page"),book.pages,at);await turn(Math.min(at,book.pages.length-1));}
-  function refresh(entry,rev){
+  function refresh(entry,rev,owner){
     const pageId=page()?.page_id, at=entry.pages?.findIndex(p=>p.page_id===pageId)??-1;
-    return read(entry,rev,at<0?index:at);
+    return read(entry,rev,owner,at<0?index:at);
   }
   $("read-prev").onclick=()=>run(()=>turn(index-1));$("read-next").onclick=()=>run(()=>turn(index+1));
   $("read-page").onchange=()=>run(()=>turn(Number($("read-page").value)));$("expand").onclick=()=>run(expand);
   $("read-back").onclick=()=>run(()=>back());
-  $("edit-book").onclick=()=>run(async()=>{await edit(book,revision,index);});
+  $("edit-book").onclick=()=>run(async()=>{if(book&&!copy&&canRead(bookBinding))await edit(book,revision,index,bookBinding);});
   $("organize").onclick=()=>run(async()=>{
-    const done=await call("journal.entries.organize",{id:book.id,revision,page_ids:book.pages.map(p=>p.page_id),format:$("draft-format").value});
+    if(!book||copy||!canRead(bookBinding))return;
+    const done=await call("journal.entries.organize",{id:book.id,revision,page_ids:book.pages.map(p=>p.page_id),format:$("draft-format").value},bookBinding);
     if(!done.accepted)notify("未能启动整理。日志没有改动。","error");
   });
   function draftBody(){if(editing?.kind==="text"&&!$("body").readOnly){
@@ -118,7 +129,7 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
     if(!p)throw Error("mobile.journal.page_unavailable");
     if(draft.kind!=="text")return "";
     if(p.loaded===undefined&&p.body===undefined){
-      const result=await call("journal.entries.read_page",{id:draft.id,revision:draft.revision,page_id:p.page_id});
+      const result=await call("journal.entries.read_page",{id:draft.id,revision:draft.revision,page_id:p.page_id},draft.binding);
       if(result.state!=="ready"||typeof result.text!=="string")throw Error("mobile.journal.page_unavailable");
       p.loaded=result.text;
     }
@@ -136,16 +147,16 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
     const text=await editText(draft,n);
     setEditPage(draft,n,text);
   }
-  async function edit(entry,rev,at=0){
+  async function edit(entry,rev,at,owner){
     const pages=(entry.pages?.length?entry.pages:[{page_id:entry.id}]).map(v=>({...v}));
     if(typeof entry.body==="string")pages[0].loaded=entry.body;
-    const draft={id:entry.id,kind:entry.kind||"text",revision:rev,pages};
+    const draft={id:entry.id,kind:entry.kind||"text",revision:rev,pages,binding:owner};
     const text=await editText(draft,at);
     showEditor();setEditPage(draft,at,text);beganEditing();
   }
   function startDraft(){
     if(editing)return;
-    const c=context();editing={id:c.id,kind:"text",revision:c.revision,pages:[{page_id:c.id,loaded:$("body").value,body:$("body").value,fresh:!c.revision}]};draftIndex=0;
+    const c=context();editing={id:c.id,kind:"text",revision:c.revision,binding:c.binding,pages:[{page_id:c.id,loaded:$("body").value,body:$("body").value,fresh:!c.revision}]};draftIndex=0;
   }
   function changePage(delta){
     if(!editing)return;
@@ -182,28 +193,31 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
     importObserver?.disconnect();visibleImports.clear();importNodes.clear();$("picked").replaceChildren();
   }
   async function previewVisible(){
-    if(previewRunning||isBusy()||!isForeground()||$("importer").hidden||prepared?.kind!=="photo")return;
+    if(previewRunning||isBusy()||$("importer").hidden||prepared?.kind!=="photo"||!canRead(prepared.binding))return;
     const row=prepared.pages.map(p=>importNodes.get(p.page_id)).find(row=>{
       if(!visibleImports.has(row)||row.previewStarted)return false;
       const rect=row.node.getBoundingClientRect();
       return rect.bottom>0&&rect.top<window.innerHeight;
     });
     if(!row)return;
-    const token=prepared.import_token,id=row.node.dataset.pageId;
+    const token=prepared.import_token,id=row.node.dataset.pageId,owner=prepared.binding;
     const live=()=>prepared?.import_token===token&&importNodes.get(id)===row;
     previewRunning=true;row.previewStarted=true;row.preview.textContent="读取中…";
     try{
-      const result=await call("journal.sources.image",{import_token:token,page_id:id,max_edge:256});
+      const result=await call("journal.sources.image",{import_token:token,page_id:id,max_edge:256},owner);
       if(!live())return;
       if(result.state!=="ready"||!result.image_url){
         row.preview.textContent=states[result.state]||"预览不可用";return;
       }
       const image=new Image();image.alt="";image.src=result.image_url;
       await image.decode();
-      if(live())row.preview.replaceChildren(image);
-    }catch(error){
       if(live()){
-        if(!isForeground()){
+        if(canRead(owner))row.preview.replaceChildren(image);
+        else {row.previewStarted=false;row.preview.textContent="待预览";}
+      }
+    }catch(error){
+      if(prepared?.import_token===token&&importNodes.get(id)===row){
+        if(!canRead(owner)||error.message==="journal_refresh_superseded"){
           row.previewStarted=false;row.preview.textContent="待预览";
         }else{
           const state=(error.code||error.message||"").split(".").pop();
@@ -264,39 +278,53 @@ export function makeJournalBook({$,call,run,notify,ask,showEditor,open,leave,con
     });
     controls();
   }
-  async function pick(replace=false){
-    const incoming=await call("journal.sources.pick",{samsung_order:"ink-top"});if(incoming.cancelled)return;
+  async function pick(replace,owner){
+    if(!canRead(owner))return;
+    const incoming=await call("journal.sources.pick",{samsung_order:"ink-top"},owner);if(incoming.cancelled)return;
     if(!incoming.import_token||!incoming.pages?.length)throw Error("mobile.journal.source_unavailable");
-    if(replace&&incoming.kind!==book.kind){await call("journal.sources.discard",{import_token:incoming.import_token});throw Error("mobile.journal.source_kind_mismatch");}
+    if(replace&&incoming.kind!==book.kind){
+      if(canRead(owner))await call("journal.sources.discard",{import_token:incoming.import_token},owner);
+      throw Error("mobile.journal.source_kind_mismatch");
+    }
     if(viewer.active)viewer.close(false);clearPrepared();
-    prepared={...incoming,newId:uid()};rebind=replace?req():null;screen("importer");
+    prepared={...incoming,newId:uid(),binding:owner};rebind=replace?{...req(),date:book.date}:null;screen("importer");
     $("order").value="ink-top";$("layer").hidden=incoming.kind!=="samsung";$("import-title").value=replace?book.title:(incoming.pages[0].filename||"日志").replace(/\.[^.]+$/,"");
     $("import-title").readOnly=replace;$("import-commit").hidden=replace;
     $("import-note").textContent=kinds[incoming.kind]+" · "+incoming.pages.length+" 页 · 保留原文件位置";
     importRows();
   }
-  $("order").onchange=()=>run(async()=>{const ids=prepared.pages.map(p=>p.page_id);
-    const next=await call("journal.sources.order",{import_token:prepared.import_token,samsung_order:$("order").value});
+  $("order").onchange=()=>run(async()=>{if(!prepared||prepared.uncertain||prepared.saved||!canRead(prepared.binding))return;
+    const ids=prepared.pages.map(p=>p.page_id);
+    const next=await call("journal.sources.order",{import_token:prepared.import_token,samsung_order:$("order").value},prepared.binding);
     const rows=ids.map(id=>next.pages.find(p=>p.page_id===id));if(rows.some(p=>!p))throw Error("mobile.journal.source_changed");
-    prepared={...prepared,...next,pages:rows};importRows();});
+    prepared={...prepared,...next,pages:rows,binding:prepared.binding};importRows();});
   async function saveImported(selected){
     if(!prepared||!prepared.pages.length||rebind&&!selected)return;
-    const id=rebind?book.id:prepared.newId, date=rebind?book.date:localDate(),title=$("import-title").value.trim();
-    if(prepared.uncertain){await open(id);clearPrepared();return;}
-    let r;try{r=await call("journal.entries.save",{id,date,title,revision:rebind?revision:null,import_token:prepared.import_token,
-      ...(rebind?{replace_page_id:rebind.page_id,import_page_id:selected.page_id}:{pages:prepared.pages.map(({page_id})=>({page_id}))})});}
+    const owner=prepared.binding,id=rebind?rebind.id:prepared.newId, date=rebind?rebind.date:localDate(),title=$("import-title").value.trim();
+    if(prepared.uncertain||prepared.saved){
+      if(canRead(owner)){await open(id,{owner});clearPrepared();}
+      return;
+    }
+    if(!canWrite(owner,rebind))return;
+    let r;try{r=await call("journal.entries.save",{id,date,title,revision:rebind?rebind.revision:null,import_token:prepared.import_token,
+      ...(rebind?{replace_page_id:rebind.page_id,import_page_id:selected.page_id}:{pages:prepared.pages.map(({page_id})=>({page_id}))})},owner);}
     catch(e){if(e.outcome_unknown)prepared.uncertain=true;throw e;}
-    clearPrepared();await open(id);
+    prepared.saved=true;
     if(r.state!=="saved")notify("文件已写入，但恢复状态需要核对。请勿重复保存。","error");
+    if(!canRead(owner))return;
+    try {await open(id,{owner});clearPrepared();}
+    catch {notify("文件已保存，但尚未读回。请检查保存状态，不要重复提交。","error");}
   }
   $("import-commit").onclick=()=>run(()=>saveImported());$("import-back").onclick=()=>run(()=>back());
   async function back(){if(viewer.active){viewer.close(false);await turn(index);return true;}
-    if(prepared){const returning=!!rebind;await call("journal.sources.discard",{import_token:prepared.import_token});clearPrepared();
+    if(prepared){const returning=!!rebind,owner=prepared.binding;
+      if(canRead(owner))await call("journal.sources.discard",{import_token:prepared.import_token},owner);
+      clearPrepared();
       if(returning){screen("reader");await turn(index);}else await leave();return true;}
     if(!$("reader").hidden){epoch++;if(copy){copy=null;screen("editor");}else await leave();return true;}return false;}
-  return {read,refresh,pick,edit,addPage,controls,back,dirtyKey,draftShape,clear(){epoch++;viewer.close(false);book=null;clearPrepared();editing=null;copy=null;
+  return {read,refresh,pick,addPage,controls,back,dirtyKey,draftShape,clear(){epoch++;viewer.close(false);book=null;bookBinding=null;clearPrepared();editing=null;copy=null;
     $("body").hidden=$("body-label").hidden=false;options($("edit-page"),[{}],0);},
-    get editing(){return editing},get readingEntry(){return !!book&&!copy&&!$("reader").hidden;},
+    get editing(){return editing},get importBinding(){return prepared?.binding;},get readingEntry(){return !!book&&!copy&&!$("reader").hidden;},
     get takesBack(){return viewer.active||!!prepared||!$("reader").hidden;},
     get isText(){return !editing||editing.kind==="text";}};
 }

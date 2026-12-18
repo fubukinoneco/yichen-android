@@ -18,6 +18,7 @@ from core.beichen_hub.prompting.modules.output_protocol import OUTPUT_PROTOCOL_P
 from core.beichen_hub.prompting.modules.framework import FRAMEWORK_PROMPT
 from core.beichen_hub.recovery.self_repair_policy import active_self_repair_state
 from mobile_conversation_expression import PROMPT_SOURCE as _EXPRESSION_SOURCE, output_hint, surface_for
+from mobile_continuation_projection import MEMORY_ORDER_SOURCE, stable_memory_content
 from mobile_work_modes import manual_prompt_mode
 from mobile_business_argument_feedback import business_argument_feedback
 from mobile_notebook_guidance import TEMPORARY_MEMO_MODEL_GUIDE
@@ -339,6 +340,10 @@ def _project_stock_prompt(manager, frozen):
     for module in frozen.modules:
         content = module.rendered_content
         include_expression = False
+        if (module.module_id == PromptModuleId.MEMORY_CONTEXT and not special
+                and (ordinary and module.sources == ["context:deterministic_retrieval"]
+                     or module.sources == ["context:deterministic_retrieval", MEMORY_ORDER_SOURCE])):
+            content = stable_memory_content(frozen.context, content)
         if module.module_id == PromptModuleId.TASK_CONTEXT and "event:trusted_fields" in module.sources:
             content = project_self_task_context(content)
         if (module.module_id == PromptModuleId.FRAMEWORK
@@ -396,13 +401,16 @@ def _project_stock_prompt(manager, frozen):
                 content = _availability_content(manager, frozen, module, content)
         if content != module.rendered_content:
             changed = True
+            sources = (["context:deterministic_retrieval", MEMORY_ORDER_SOURCE]
+                if module.module_id == PromptModuleId.MEMORY_CONTEXT else
+                [*module.sources, "runtime:android.tool_contract_guidance",
+                    *([_EXPRESSION_SOURCE] if include_expression else []),
+                    *([_AVAILABILITY_SOURCE] if _AVAILABILITY_OPEN in content
+                        and _AVAILABILITY_SOURCE not in module.sources else [])])
             module = module.model_copy(update={"rendered_content": content,
                 "rendered_block": manager._module_block(module.module_id, content),
                 "content_hash": manager._hash_text(content),
-                "sources": [*module.sources, "runtime:android.tool_contract_guidance",
-                    *([_EXPRESSION_SOURCE] if include_expression else []),
-                    *([_AVAILABILITY_SOURCE] if _AVAILABILITY_OPEN in content
-                        and _AVAILABILITY_SOURCE not in module.sources else [])]})
+                "sources": sources})
         modules.append(module)
     if not changed:
         return frozen
@@ -425,6 +433,8 @@ def install_mobile_prompt_contracts(manager):
     original = manager._seal_frozen_context
     if getattr(original, "android_tool_contract_guidance", False):
         return
+    from xingshi_context import install_dialogue_retrieval
+    install_dialogue_retrieval(manager, _ORDINARY_PROMPT_INPUT)
 
     @wraps(original)
     def seal(frozen):

@@ -126,6 +126,7 @@ class MobileBeichenOwner:
         self._start_lifecycle_before = None
         self._cleanup_lifecycle_before = None
         self.formal_host = formal_host
+        self.beichen_usage = None
         from mobile_media_payload_cache import for_identity
         self.media_payload_cache = for_identity(formal_host.identity, scope=formal_host.scope) if formal_host is not None else None
         self._automatic_activity_scope = (None if formal_host is None else
@@ -210,6 +211,10 @@ class MobileBeichenOwner:
                     core_runtime._physical_work_settled = self._request_catalog_publication
             ports = {}
             if formal_host is not None:
+                if isinstance(core_runtime, MobileCoreRuntime):
+                    from mobile_beichen_usage import BeichenUsage
+                    self.beichen_usage = BeichenUsage(self.root, formal_host)
+                    core_runtime.beichen_usage = self.beichen_usage
                 from xingshi_context import SqliteFormalMemoryContextProvider
                 from mobile_formal_host import AuthenticatedContextProvider
                 from mobile_journal_ingress import JournalNotebookActiveStatus

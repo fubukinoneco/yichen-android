@@ -19,10 +19,11 @@ import org.xml.sax.helpers.DefaultHandler
 internal class JournalExportFailure(val code: String, val uncertain: Boolean = false,
     val pending: String? = null, val target: String? = null) : RuntimeException(code)
 
-/** Explicit binary export of the organizing serializer's two formats, never generic model file I/O. */
+/** Validates and publishes the owned serializers' formats, never generic model file I/O. */
 internal object MobileJournalExports {
     const val MAX_BYTES = 4 * 1024 * 1024
-    private const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    const val CREATE_DOCX_MAX_BYTES = 256 * 1024
+    const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     private const val NATIVE = "application/vnd.yichen.notebook+json"
     private const val WORD = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
     private const val TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -32,20 +33,26 @@ internal object MobileJournalExports {
 
     data class Validated(val name: String, val extension: String, val bytes: ByteArray)
 
-    fun validate(name: String, mime: String, base64: String): Validated {
+    fun validate(name: String, mime: String, base64: String): Validated = validate(name, mime, base64, MAX_BYTES)
+
+    fun validateNewDocx(name: String, base64: String): Validated =
+        validate(name, DOCX, base64, CREATE_DOCX_MAX_BYTES, ignoreExtensionCase = true)
+
+    private fun validate(name: String, mime: String, base64: String, maxBytes: Int,
+        ignoreExtensionCase: Boolean = false): Validated {
         val extension = when (mime) {
             DOCX -> ".docx"
             NATIVE -> ".ycnote"
             else -> throw JournalExportFailure("export_mime_invalid")
         }
-        if (!name.endsWith(extension) || name.startsWith('.') || name.trim() != name || name.length <= extension.length ||
+        if (!name.endsWith(extension, ignoreCase = ignoreExtensionCase) || name.startsWith('.') || name.trim() != name || name.length <= extension.length ||
             name.toByteArray(Charsets.UTF_8).size !in 1..120 ||
             name.any { it.isISOControl() || it in "/\\:*?\"<>|" }) throw JournalExportFailure("export_name_invalid")
-        if (base64.isEmpty() || base64.length > (MAX_BYTES + 2) / 3 * 4)
+        if (base64.isEmpty() || base64.length > (maxBytes + 2) / 3 * 4)
             throw JournalExportFailure("export_too_large")
         val bytes = try { Base64.getDecoder().decode(base64) }
         catch (_: IllegalArgumentException) { throw JournalExportFailure("export_invalid") }
-        if (bytes.isEmpty() || bytes.size > MAX_BYTES) throw JournalExportFailure("export_too_large")
+        if (bytes.isEmpty() || bytes.size > maxBytes) throw JournalExportFailure("export_too_large")
         val valid = try {
             if (mime == DOCX) isDocx(bytes) else isNativeNote(bytes)
         } catch (_: Exception) { false }
@@ -149,16 +156,20 @@ internal object MobileJournalExports {
         return found && depth == 0
     }
 
-    fun publish(provider: JournalDocumentProvider, file: Validated): JSONObject {
+    fun publish(provider: JournalDocumentProvider, file: Validated, chooseAlternateName: Boolean = true): JSONObject {
         provider.checkCurrent()
         val before = provider.children()
         val occupied = before.map { it.name }.toSet()
-        val name = (0..99).asSequence().map { attempt ->
+        val name = if (!chooseAlternateName) {
+            if (occupied.any { it.equals(file.name, true) }) throw JournalExportFailure("already_exists")
+            file.name
+        } else (0..99).asSequence().map { attempt ->
             if (attempt == 0) file.name else file.name.removeSuffix(file.extension) + " ($attempt)" + file.extension
         }.firstOrNull { candidate -> occupied.none { it.equals(candidate, true) } }
             ?: throw JournalExportFailure("export_name_conflict")
         if (!provider.canCreate()) throw JournalExportFailure("safe_update_unsupported")
-        val pendingName = ".yichen-journal-" + UUID.randomUUID().toString() + file.extension
+        val pendingPrefix = if (chooseAlternateName) ".yichen-journal-" else ".yichen-document-"
+        val pendingName = pendingPrefix + UUID.randomUUID().toString() + file.extension
         var changing = false
         try {
             provider.checkCurrent()
@@ -173,11 +184,13 @@ internal object MobileJournalExports {
             provider.writeNew(pending, file.bytes)
             if (!provider.read(pending).contentEquals(file.bytes)) throw JournalExportFailure("export_write_unconfirmed")
             provider.checkCurrent()
-            if (provider.children().any { it.name.equals(name, true) }) throw JournalExportFailure("export_name_conflict")
+            val beforeRename = provider.children()
+            if (beforeRename.any { it.name.equals(name, true) }) throw JournalExportFailure("export_name_conflict")
             val published = provider.rename(pending, name)
             val after = provider.children()
             val final = after.filter { it.name.equals(name, true) }
             if (after.any { it.name.equals(pendingName, true) } || final.size != 1 || final.single().key != published.key ||
+                !chooseAlternateName && beforeRename.any { it.key == published.key && it.key != pending.key } ||
                 final.single().name != name || final.single().size != file.bytes.size.toLong() ||
                 !provider.read(final.single()).contentEquals(file.bytes)) throw JournalExportFailure("export_write_unconfirmed")
             provider.checkCurrent()

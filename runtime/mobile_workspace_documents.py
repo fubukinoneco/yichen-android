@@ -5,6 +5,7 @@ binding-qualified reference, so changing the selected folder cannot retarget it.
 Only archive extraction stages temporary files; normal document pages use the
 read-only descriptor supplied by Android's ContentResolver directly.
 """
+import base64
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import json
@@ -18,6 +19,8 @@ import threading
 import time
 
 from mobile_document_files import DocumentFiles, DocumentFileError, MAX_TEXT_BYTES, relative_parts
+from mobile_note_drafts import DRAFT_MIMES, NoteToolError, build_text_docx
+from mobile_office_formats import OFFICE_MIMES, office_payload, requires_document_writer
 
 
 _PREFIX = "workfolder:"
@@ -25,7 +28,8 @@ _BINDING = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _AUTHORIZATION = {"authorization_required", "write_authorization_required", "system_permission_denied",
                   "system_write_permission_denied", "storage_unavailable"}
 _EDIT_OPERATIONS = {"read_text_for_update", "update_text", "append_text"}
-_MUTATING = {"create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text"}
+_DOCUMENT_WRITERS = {"create_docx", "create_office"}
+_MUTATING = _DOCUMENT_WRITERS | {"create_text", "create_directory", "publish_directory", "delete", "update_text", "append_text"}
 _REVISION = re.compile(r"^[0-9a-f]{64}$")
 SAVED_NOTE_SOURCE = "android_saved_note_v1"
 
@@ -164,10 +168,12 @@ class WorkspaceDocumentFiles:
         if value.get("ok") is not True:
             code = str(value.get("error_code", "mobile.documents.storage_unavailable")).removeprefix("mobile.documents.")
             details = None
-            if operation in _EDIT_OPERATIONS:
-                if (type(value.get("outcome_unknown")) is not bool or not isinstance(value.get("error_code"), str)
+            if operation in _EDIT_OPERATIONS or operation in _DOCUMENT_WRITERS:
+                if (operation in _DOCUMENT_WRITERS and value.get("ok") is not False
+                        or type(value.get("outcome_unknown")) is not bool or not isinstance(value.get("error_code"), str)
                         or re.fullmatch(r"mobile\.documents\.[a-z_]{1,80}", value["error_code"]) is None):
                     raise DocumentFileError("native_result_invalid", known_no_effect=operation == "read_text_for_update")
+            if operation in _EDIT_OPERATIONS:
                 details = {"atomic_against_external_apps": False}
                 recovery = value.get("recovery_paths", [])
                 try:
@@ -299,6 +305,45 @@ class WorkspaceDocumentFiles:
         self._reference(binding, relative)
         return binding, relative
 
+    def _create_document(self, operation, arguments, *, cancelled):
+        docx = operation == "create_docx"
+        if docx and set(arguments) != {"path", "title", "text"}:
+            raise DocumentFileError("arguments_invalid", known_no_effect=True)
+        path = arguments["path"]
+        try:
+            qualified = self._split(path)
+            parts = relative_parts(qualified[1] if qualified is not None else path)
+        except DocumentFileError:
+            raise DocumentFileError("path_invalid", known_no_effect=True) from None
+        filename = parts[-1]
+        if docx and not filename.casefold().endswith(".docx"):
+            raise DocumentFileError("docx_format_required", known_no_effect=True)
+        if filename.strip() != filename or any(character in filename for character in '*?"<>|'):
+            raise DocumentFileError("path_invalid", known_no_effect=True)
+        payload = {} if docx else office_payload(filename, arguments)
+        binding, target = self._destination(path, cancelled=cancelled)
+        reference = self._reference(binding, target)
+        if docx:
+            try:
+                content = build_text_docx(arguments["title"], arguments["text"])
+            except NoteToolError as error:
+                raise DocumentFileError(error.code, known_no_effect=True) from None
+            payload = {"docx_base64": base64.b64encode(content).decode("ascii")}
+        result = self._call(operation, {"binding_id": binding, "path": target, **payload}, cancelled=cancelled)
+        if (set(result) != {"binding_id", "path", "created", "readback_verified", "size_bytes", "sha256"}
+                or result["binding_id"] != binding or result["path"] != target or result["created"] is not True
+                or result["readback_verified"] is not True or type(result["size_bytes"]) is not int
+                or not 0 < result["size_bytes"] <= 4 * 1024 * 1024
+                or not isinstance(result["sha256"], str) or not _REVISION.fullmatch(result["sha256"])
+                or docx and (result["size_bytes"] != len(content) or result["sha256"] != hashlib.sha256(content).hexdigest())):
+            raise DocumentFileError("native_result_invalid")
+        fmt, digest = ("docx" if docx else payload["format"]), result["sha256"]
+        return {"created": True, "readback_verified": True, "path": reference, "filename": filename,
+            "format": fmt, "mime_type": DRAFT_MIMES["docx"] if docx else OFFICE_MIMES[fmt],
+            "size_bytes": result["size_bytes"], "sha256": digest,
+            "delivery": {"tool": "android_documents_deliver_file",
+                "arguments": {"path": reference, "expected_sha256": digest}}}
+
     @staticmethod
     def _match_saved_document(frozen, saved_document, *, expected_size=None):
         uri = frozen.get("uri")
@@ -429,6 +474,15 @@ class WorkspaceDocumentFiles:
         if saved_document is not None and (operation != "deliver_file" or path != saved_document.path
                 or self._split(path) is None):
             raise DocumentFileError("arguments_invalid", known_no_effect=True)
+        if operation in _DOCUMENT_WRITERS:
+            return self._create_document(operation, arguments, cancelled=cancelled)
+        if operation == "create_text" and requires_document_writer(path):
+            raise DocumentFileError("text_format_unsupported", known_no_effect=True)
+        expected_sha256 = arguments.get("expected_sha256")
+        if "expected_sha256" in arguments and (operation != "deliver_file" or saved_document is not None
+                or self._split(path) is None or not isinstance(expected_sha256, str)
+                or _REVISION.fullmatch(expected_sha256) is None or set(arguments) != {"path", "expected_sha256"}):
+            raise DocumentFileError("arguments_invalid", known_no_effect=True)
         if operation in _EDIT_OPERATIONS:
             if cancel():
                 raise DocumentFileError("cancelled", known_no_effect=True)
@@ -481,7 +535,7 @@ class WorkspaceDocumentFiles:
             return {**result, "path": reference, **({"legacy_private": legacy} if legacy is not None else {})}
         if operation not in {"read_text", "read_text_page", "read_document", "deliver_file"}:
             raise DocumentFileError("archive_source_invalid", known_no_effect=True)
-        allowed = ({"path", "media_type", "filename"} if operation == "deliver_file" else
+        allowed = ({"path", "media_type", "filename", "expected_sha256"} if operation == "deliver_file" else
             {"path"} if operation == "read_text" else {"path", "offset", "max_chars", "encoding", "page"})
         if set(arguments) - allowed:
             raise DocumentFileError("arguments_invalid", known_no_effect=True)
@@ -493,7 +547,7 @@ class WorkspaceDocumentFiles:
                 if for_delivery:
                     result = self.legacy.deliver_stream(arguments, relative_parts(relative), stream,
                         cancelled=cancel, unchanged=unchanged,
-                        expected_sha256=saved_document.sha256 if saved_document is not None else None)
+                        expected_sha256=saved_document.sha256 if saved_document is not None else expected_sha256)
                     completed = True
                     return result
                 if operation == "read_text":

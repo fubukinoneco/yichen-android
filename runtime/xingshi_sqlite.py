@@ -644,7 +644,8 @@ class XingshiMemoryStore:
 
     def query_formal_memory_context(self, scope: AuthenticatedXingshiScope, *, path: Any = None,
                                     query_text: str | None = None, limit: int = 50, offset: int = 0,
-                                    max_output_bytes: int = MAX_OUTPUT_BYTES) -> dict[str, Any]:
+                                    max_output_bytes: int = MAX_OUTPUT_BYTES, _live_tool_keys=None,
+                                    _dialogue_run=None) -> dict[str, Any]:
         """Whole-record page. path=None is AUTHENTICATED active recall.
 
         Automatic context must supply the trusted full ChannelPath; this API
@@ -693,7 +694,14 @@ class XingshiMemoryStore:
                         from mobile_memory_presentation import automatic_memory_record
                         record = automatic_memory_record(record,
                             authority=getattr(self, "_presentation_authority", None), scope=scope, connection=connection,
-                            canonical=self._canonical, max_output_bytes=max_output_bytes)
+                            canonical=self._canonical, max_output_bytes=max_output_bytes, live_tool_keys=_live_tool_keys,
+                            dialogue_run=_dialogue_run)
+                        if record is None:
+                            # Keep the same bounded source window. A hidden thought
+                            # uses no output bytes and cannot pull older data in.
+                            admitted += 1
+                            scanned += 1
+                            continue
                     record_size = len(canonical_bytes(record, self._canonical))
                     trial_size = output_bytes + record_size + int(bool(records))
                     if trial_size <= max_output_bytes:

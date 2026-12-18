@@ -454,6 +454,25 @@ YICHEN_SECTIONS = tuple({**section, "title": "正文表达、语音、桌宠与�
 )
 BEICHEN_SECTIONS = _skill_sections(BEICHEN_SECTIONS_1_0_8)
 
+YICHEN_SECTIONS_1_0_9 = YICHEN_SECTIONS
+BEICHEN_SECTIONS_1_0_9 = BEICHEN_SECTIONS
+_DOCUMENT_WORKFLOW = (
+    "新建TXT仅需交付时，用成功回执path发送一次，不重读或重述全文。改写先用read_text_for_update通读原文；续页绑上页revision。"
+    "只追加用户指定原字且不依赖原文，可用max_chars=1取版本、不续页，否则读所需原文。"
+    "用同一路径最新ready/current读取或saved/unchanged回执的revision为expected_revision，不猜版本或路径。"
+    "仅授权工作文档区64KiB内UTF-8文本；冲突重读再决定。"
+)
+
+
+def _with_document_workflow(sections, purpose):
+    previous_steps = _DOCUMENT_EDIT_GUIDANCE.strip().split("\n", 1)[0]
+    return tuple({**section, "body": section["body"].replace(previous_steps, _DOCUMENT_WORKFLOW)}
+        if section["purpose"] == purpose else section for section in sections)
+
+
+YICHEN_SECTIONS = _with_document_workflow(YICHEN_SECTIONS_1_0_9, "data.files")
+BEICHEN_SECTIONS = _with_document_workflow(BEICHEN_SECTIONS_1_0_9, "tools")
+
 
 def _protocol(identifier, name, description, sections, tags, version="1.0.0", *, skill=False):
     by_key = {section["purpose"]: section for section in sections}
@@ -491,17 +510,22 @@ def _protocol(identifier, name, description, sections, tags, version="1.0.0", *,
                   "android_guidance_v1": {"sections": list(sections)}}, tags=tags)
 
 
-def operating_guidance_protocols():
+def _operating_protocols(version, yichen_sections, beichen_sections):
     return (
         _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
-                  YICHEN_SECTIONS, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.9", skill=True),
+                  yichen_sections, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], version, skill=True),
         _protocol(BEICHEN_GUIDE_ID, "北辰中枢安卓版说明", "安卓北辰架构、人格、对话、渠道、表情库、计划、权限与维护的按需说明。",
-                  BEICHEN_SECTIONS, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], "1.0.9", skill=True),
+                  beichen_sections, ["android", "北辰", "人格", "表情库", "计划", "治理", "指南"], version, skill=True),
     )
 
 
+def operating_guidance_protocols():
+    return _operating_protocols("1.0.10", YICHEN_SECTIONS, BEICHEN_SECTIONS)
+
+
 def historical_operating_guidance_protocols():
-    return (_protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
+    return (*_operating_protocols("1.0.9", YICHEN_SECTIONS_1_0_9, BEICHEN_SECTIONS_1_0_9),
+        _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
         YICHEN_SECTIONS_1_0_8, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.8", skill=True),
         _protocol(YICHEN_GUIDE_ID, "易辰安卓端指南", "安卓框架与来源、日常模块、语音、桌宠、组件、独立工作台和数据维护的多级指南。",
         YICHEN_SECTIONS_1_0_7, ["android", "易辰", "框架", "模块", "组件", "语音", "桌宠", "指南"], "1.0.7"),

@@ -25,6 +25,7 @@ internal data class UiDisplayProfile(
     val outerInset: Int,
     val corner: Int,
     val drawerProjectionHeight: Int,
+    val settingsNavigation: SettingsNavigationTypography,
 ) {
     fun font(baseline: Int): Float = fonts.getValue(baseline)
     fun spacing(baseline: Int): Int = if (baseline == 0) 0 else spacings.getValue(baseline)
@@ -51,6 +52,13 @@ internal data class UiDisplayProfile(
             24 to listOf(12, 15, 18, 24, 30), 28 to listOf(14, 18, 21, 28, 35),
             32 to listOf(16, 20, 24, 32, 40),
         )
+        private val settingsNavigationTable = listOf(
+            SettingsNavigationTypography(13f, 12f, 11f, 10f),
+            SettingsNavigationTypography(14f, 13f, 12f, 10f),
+            SettingsNavigationTypography(16f, 14f, 13f, 11f),
+            SettingsNavigationTypography(20f, 18f, 16f, 13f),
+            SettingsNavigationTypography(25f, 23f, 20f, 16f),
+        )
         private val profiles = supported.mapIndexed { index, percent ->
             UiDisplayProfile(percent, fontTable.mapValues { it.value[index] }, spacingTable.mapValues { it.value[index] },
                 touchTarget = listOf(48, 48, 48, 48, 56)[index],
@@ -73,9 +81,17 @@ internal data class UiDisplayProfile(
                 conversationRowMin = listOf(48, 52, 52, 64, 76)[index],
                 outerInset = listOf(10, 12, 15, 20, 24)[index],
                 corner = listOf(6, 6, 6, 8, 8)[index],
-                drawerProjectionHeight = listOf(512, 512, 512, 536, 568)[index])
+                drawerProjectionHeight = listOf(512, 512, 512, 536, 568)[index],
+                settingsNavigation = settingsNavigationTable[index])
         }.associateBy { it.percent }
 
         fun resolve(percent: Int): UiDisplayProfile = profiles[percent] ?: profiles.getValue(DEFAULT_PERCENT)
     }
 }
+
+internal data class SettingsNavigationTypography(
+    val pageTitleSp: Float,
+    val sectionTitleSp: Float,
+    val entrySp: Float,
+    val summarySp: Float,
+)

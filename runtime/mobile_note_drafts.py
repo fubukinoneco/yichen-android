@@ -22,6 +22,11 @@ DRAFT_MIMES = {
 }
 MAX_DRAFT_BYTES = 60 * 1024
 MAX_BINARY_DRAFT_BYTES = 4 * 1024 * 1024
+DOCX_TITLE_CHARS = 200
+DOCX_TEXT_CHARS = 20_000
+DOCX_TEXT_BYTES = 64 * 1024
+DOCX_MAX_PARAGRAPHS = 1024
+DOCX_MAX_BYTES = 256 * 1024
 PAGE_ID_PATTERN = "^[0-9a-f]{32}$"
 
 
@@ -231,13 +236,37 @@ def build_draft(arguments, fmt):
     if fmt == "ycnote":
         data = json.dumps(_native_note(title, blocks), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     else:
-        buffer = BytesIO()
-        with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
-            _write_docx(archive, title, blocks)
-        data = buffer.getvalue()
+        data = _docx_bytes(title, blocks)
     if not 0 < len(data) <= MAX_BINARY_DRAFT_BYTES:
         raise NoteToolError("note_draft_limit")
     return data
+
+
+def build_text_docx(title, text):
+    """Render a standalone title and literal paragraphs; no note source or storage authority."""
+    if (not isinstance(title, str) or not isinstance(text, str) or not title.strip()
+            or len(title) > DOCX_TITLE_CHARS or any(character in title for character in "\r\n\t")):
+        raise NoteToolError("docx_text_invalid")
+    if len(text) > DOCX_TEXT_CHARS:
+        raise NoteToolError("docx_text_limit")
+    body = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not body.strip() or _SAFE_TEXT.fullmatch(title) is None or _SAFE_TEXT.fullmatch(body) is None:
+        raise NoteToolError("docx_text_invalid")
+    paragraphs = body.split("\n")
+    if len(text.encode("utf-8")) > DOCX_TEXT_BYTES or len(paragraphs) > DOCX_MAX_PARAGRAPHS:
+        raise NoteToolError("docx_text_limit")
+    data = _docx_bytes({"text": title, "style": "structure"}, [
+        {"kind": "paragraph", "runs": [{"text": paragraph}] if paragraph else []} for paragraph in paragraphs])
+    if not 0 < len(data) <= DOCX_MAX_BYTES:
+        raise NoteToolError("docx_text_limit")
+    return data
+
+
+def _docx_bytes(title, blocks):
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+        _write_docx(archive, title, blocks)
+    return buffer.getvalue()
 
 
 def draft_filename(title, fmt, *, review):

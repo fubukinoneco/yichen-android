@@ -292,6 +292,8 @@ class MainActivity : Activity() {
     private var lastTopPageRoute: String? = null
     private var storageDetailsPage: StorageDetailsPage? = null
     private var runtimePolicyPage: RuntimePolicyPage? = null
+    private var beichenTokenUsagePage: BeichenTokenUsagePage? = null
+    private var beichenTokenUsagePeriod = BeichenTokenUsagePage.Period.TODAY
     private var notebookPage: NotebookPage? = null
     private var speechSettingsPage: SpeechSettingsPage? = null
     private var automaticTasksPage: AutomaticTasksPage? = null
@@ -418,6 +420,7 @@ class MainActivity : Activity() {
         updateMemeChatVisibility()
         serverMemberUi?.setVisible(navigation.last() == "server_member")
         owner.setForeground(observer, true)
+        updateBeichenTokenUsagePage()
         if (navigation.last() == "about") refreshExitReasons()
     }
 
@@ -492,6 +495,7 @@ class MainActivity : Activity() {
         socialDirectoryPage?.setForeground(false)
         memoryMaintenancePage?.setForeground(false)
         runtimePolicyPage?.setForeground(false)
+        beichenTokenUsagePage?.release()
         notebookPage?.setForeground(false)
         speechSettingsPage?.setForeground(false)
         automaticTasksPage?.setForeground(false)
@@ -550,6 +554,7 @@ class MainActivity : Activity() {
         pixelAppearance?.release(); pixelAppearance = null
         storageDetailsPage?.release()
         runtimePolicyPage?.release()
+        beichenTokenUsagePage?.release(); beichenTokenUsagePage = null
         notebookPage?.release()
         speechSettingsPage?.release()
         automaticTasksPage?.release()
@@ -588,6 +593,7 @@ class MainActivity : Activity() {
         outState.putString("ui:sessionId", owner.snapshot().selectedConversation.sessionId)
         outState.putString("ui:identityScope", authenticatedUiScope(owner.snapshot()))
         memoryBrowserDataset?.let { outState.putString("ui:memoryBrowserDataset", it) }
+        outState.putString("ui:beichenTokenUsagePeriod", beichenTokenUsagePeriod.name)
         outState.putInt("ui:chatScroll", chatScrollPosition)
         outState.putBoolean("ui:chatFollowBottom", chatFollowBottom)
         outState.putInt("ui:drawerScroll", drawerScrollPosition)
@@ -635,6 +641,9 @@ class MainActivity : Activity() {
         if (source == null || state.getString("ui:identityScope") != source) return
         memoryBrowserDataset = state.getString("ui:memoryBrowserDataset")
             ?.takeIf { it in MemoryBrowserPage.subjectiveDatasets }
+        beichenTokenUsagePeriod = BeichenTokenUsagePage.Period.entries.firstOrNull {
+            it.name == state.getString("ui:beichenTokenUsagePeriod")
+        } ?: BeichenTokenUsagePage.Period.TODAY
         pendingCognitionExport = state.getString("ui:cognitionExport")?.let { runCatching { JSONObject(it) }.getOrNull() }
             ?.takeIf { owner.cognitionSelectionCurrent(it) }
         pendingCognitionImport = state.getString("ui:cognitionImport")?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -774,6 +783,7 @@ class MainActivity : Activity() {
         storageDetailsPage = null
         runtimePolicyPage?.release()
         runtimePolicyPage = null
+        beichenTokenUsagePage?.release(); beichenTokenUsagePage = null
         notebookPage?.release()
         notebookPage = null
         speechSettingsPage?.release()
@@ -1536,6 +1546,12 @@ class MainActivity : Activity() {
         if (route == "about") refreshExitReasons()
     }
 
+    private fun updateBeichenTokenUsagePage() {
+        val page = beichenTokenUsagePage ?: return
+        val visible = activityForeground && !isFinishing && !drawerOpen && navigation.lastOrNull() == BEICHEN_TOKEN_USAGE
+        page.project(visible, if (visible) owner.beichenTokenUsageTicket() else null)
+    }
+
     private fun refreshExitReasons() {
         val output = exitReasonsOutput ?: return
         if (exitReasonsBusy || !activityForeground || navigation.last() != "about") return
@@ -1605,6 +1621,7 @@ class MainActivity : Activity() {
         socialDirectoryPage?.setForeground(activityForeground && current == "social_directory")
         memoryMaintenancePage?.setForeground(activityForeground && current == "memory_maintenance")
         runtimePolicyPage?.setForeground(activityForeground && current == "runtime_policy")
+        updateBeichenTokenUsagePage()
         notebookPage?.setForeground(activityForeground && current == "notebook")
         speechSettingsPage?.setForeground(activityForeground && current in setOf("voice", "device_voice"))
         if (activityForeground && current == "model") sharedChannelsPage?.refresh()
@@ -2340,14 +2357,16 @@ class MainActivity : Activity() {
         }
         return pages.getOrPut(key) {
         val authoredId = key.takeIf(::isAuthoredComponentRoute)?.removePrefix("component:")
+        val frameworkSettings = key == "framework"
         val page = vertical().apply {
             tag = "page:$key"
-            setBackgroundColor(Palette.surface)
+            setBackgroundColor(if (frameworkSettings) Palette.background else Palette.surface)
         }
         val header = horizontal().apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(gap(8), 0, gap(8), 0)
             accessibilityPaneTitle = getString(pageTitle(key))
+            if (frameworkSettings) setBackgroundColor(Palette.surface)
             if (authoredId == "user.journal") tag = "journal:header"
         }
         header.addView(iconButton(R.drawable.ic_ui_arrow_left, R.string.ui_back).apply {
@@ -2360,12 +2379,17 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(dp(displayProfile.headingIcon), dp(displayProfile.headingIcon)).apply { marginEnd = gap(10) })
-        title.addView(label(pageTitle(key), if (key == "planning") 18f else 20f, true).apply {
+        val titleLabel = when (key) {
+            "settings", "framework", "beichen", "furnace", "experiments", "memory", BEICHEN_TOKEN_USAGE ->
+                SettingsLayout.navigationLabel(this, pageTitle(key), displayProfile.settingsNavigation.pageTitleSp, heading = true)
+            else -> label(pageTitle(key), if (key == "planning") 18f else 20f, true)
+        }
+        title.addView(titleLabel.apply {
             if (key == "inspiration") tag = "inspiration:title"
             if (key == "planning") { text = "计划"; planningHeaderTitle = this }
             if (authoredId != null) text = authoredComponentTitles[authoredId] ?: getString(R.string.ui_components)
-            maxLines = when (key) { "planning" -> 1; "framework_stickers" -> Int.MAX_VALUE; else -> 2 }
-            ellipsize = if (key == "framework_stickers") null else TextUtils.TruncateAt.END
+            maxLines = when (key) { "planning" -> 1; "framework_stickers", BEICHEN_TOKEN_USAGE -> Int.MAX_VALUE; else -> 2 }
+            ellipsize = if (key == "framework_stickers" || key == BEICHEN_TOKEN_USAGE) null else TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (key == "inspiration") {
             title.addView(HorizontalScrollView(this).apply {
@@ -2528,6 +2552,8 @@ class MainActivity : Activity() {
             "beichen" -> {
                 addSetting(contents, R.string.ui_policy_title, R.drawable.ic_ui_sliders,
                     R.string.ui_policy_summary, "runtime_policy")
+                addSetting(contents, R.string.ui_beichen_usage_title, R.drawable.ic_ui_file_text,
+                    R.string.ui_beichen_usage_summary, BEICHEN_TOKEN_USAGE)
                 addSetting(contents, R.string.ui_furnace, R.drawable.ic_ui_sparkles,
                     R.string.ui_furnace_summary, "furnace")
                 addSetting(contents, R.string.ui_memory, R.drawable.ic_ui_layers, R.string.ui_formal_settings_summary, "memory")
@@ -2535,6 +2561,10 @@ class MainActivity : Activity() {
                 addSetting(contents, R.string.ui_automation, R.drawable.ic_ui_clock, R.string.ui_automation_settings_summary, "automation")
                 addSetting(contents, R.string.ui_experiments, R.drawable.ic_ui_shield,
                     R.string.ui_experiments_summary, "experiments")
+            }
+            BEICHEN_TOKEN_USAGE -> {
+                beichenTokenUsagePage = BeichenTokenUsagePage(this, displayProfile, beichenTokenUsagePeriod,
+                    { beichenTokenUsagePeriod = it }, owner::readBeichenTokenUsage).also { contents.addView(it) }
             }
             "experiments" -> {
                 contents.addView(label(R.string.ui_experiments_notice, 14f).apply { setTextColor(Palette.muted) })
@@ -2755,10 +2785,10 @@ class MainActivity : Activity() {
                     }
             }
             "furnace" -> {
-                contents.addView(sectionHeading(R.string.ui_models))
+                contents.addView(settingsSectionHeading(R.string.ui_models, first = true))
                 modelConnectionValue = addSetting(contents, R.string.ui_beichen_channels, R.drawable.ic_ui_network,
                     R.string.ui_channel_catalog_summary, "model")
-                contents.addView(sectionHeading(R.string.ui_persona_voice))
+                contents.addView(settingsSectionHeading(R.string.ui_persona_voice))
                 addSetting(contents, R.string.ui_persona, R.drawable.ic_ui_user, R.string.ui_persona_governed_summary, "persona")
                 addSetting(contents, R.string.ui_meme_library, R.drawable.ic_ui_smile, R.string.ui_meme_categories, "memes").apply {
                     text = listOf(R.string.ui_meme_categories, R.string.ui_meme_tags, R.string.ui_meme_commands)
@@ -4030,36 +4060,43 @@ class MainActivity : Activity() {
         else -> R.drawable.ic_ui_file_text
     }
 
-    private fun buildFrameworkSettings(contents: LinearLayout) {
-        contents.addView(sectionHeading(R.string.ui_presentation_device))
-        addSetting(contents, R.string.ui_quick_add_tile, R.drawable.ic_category_chat,
-            R.string.ui_quick_add_tile, "quick-conversation", onOpen = {
-                QuickConversationTile.requestAdd(this@MainActivity)
-            }).also { (it.parent?.parent as? View)?.tag = "settings:quick-conversation" }
-        addSetting(contents, R.string.ui_quick_appearance, R.drawable.ic_ui_sliders,
-            R.string.ui_quick_appearance, "quick-appearance", onOpen = {
-                QuickConversationAppearance.showSettings(this@MainActivity, displayProfile)
-            }).also { (it.parent?.parent as? View)?.tag = "settings:quick-appearance" }
-        appearanceValue = addSetting(contents, R.string.ui_appearance, R.drawable.ic_ui_sliders,
-            R.string.ui_display_size, "appearance").apply {
-            text = getString(R.string.ui_display_size_summary, displayProfile.percent)
+    private fun buildFrameworkSettings(parent: LinearLayout) {
+        fun group(title: Int, first: Boolean = false, rows: (LinearLayout) -> Unit) {
+            parent.addView(settingsSectionHeading(title, first))
+            parent.addView(SettingsLayout.NavigationGroup(this, displayProfile).also(rows))
         }
-        addSetting(contents, R.string.ui_device_permissions, R.drawable.ic_ui_shield, R.string.ui_device_permissions_summary, "device")
-        backgroundSummary = addSetting(contents, R.string.ui_background, R.drawable.ic_ui_clock,
-            R.string.ui_background_permission_summary, "background")
+        group(R.string.ui_presentation_device, first = true) { contents ->
+            addSetting(contents, R.string.ui_quick_add_tile, R.drawable.ic_category_chat,
+                R.string.ui_quick_add_tile, "quick-conversation", onOpen = {
+                    QuickConversationTile.requestAdd(this@MainActivity)
+                }).also { (it.parent?.parent as? View)?.tag = "settings:quick-conversation" }
+            addSetting(contents, R.string.ui_quick_appearance, R.drawable.ic_ui_sliders,
+                R.string.ui_quick_appearance, "quick-appearance", onOpen = {
+                    QuickConversationAppearance.showSettings(this@MainActivity, displayProfile)
+                }).also { (it.parent?.parent as? View)?.tag = "settings:quick-appearance" }
+            appearanceValue = addSetting(contents, R.string.ui_appearance, R.drawable.ic_ui_sliders,
+                R.string.ui_display_size, "appearance").apply {
+                text = getString(R.string.ui_display_size_summary, displayProfile.percent)
+            }
+            addSetting(contents, R.string.ui_device_permissions, R.drawable.ic_ui_shield, R.string.ui_device_permissions_summary, "device")
+            backgroundSummary = addSetting(contents, R.string.ui_background, R.drawable.ic_ui_clock,
+                R.string.ui_background_permission_summary, "background")
+        }
         refreshBackgroundStatus()
-        contents.addView(sectionHeading(R.string.ui_modules_components))
-        addSetting(contents, R.string.ui_workbench, R.drawable.ic_ui_network, R.string.ui_workbench_runtime, "workbench")
-        addSetting(contents, R.string.ui_workspaces, R.drawable.ic_ui_network, R.string.ui_workspaces_summary, "workspaces")
-        addSetting(contents, R.string.ui_module_preview, R.drawable.ic_ui_layers,
-            R.string.ui_module_preview_summary, "module_preview")
-        contents.addView(sectionHeading(R.string.ui_application))
-        addSetting(contents, R.string.ui_sticker_library_title, R.drawable.ic_ui_layers,
-            R.string.ui_sticker_library_summary, "framework_stickers")
-        addSetting(contents, R.string.ui_storage, R.drawable.ic_ui_layers, R.string.ui_storage_summary, "storage")
-        addSetting(contents, R.string.ui_errors_diagnostics, R.drawable.ic_ui_info,
-            R.string.ui_logs_retention, "diagnostics").apply { tag = "settings:diagnostics" }
-        addSetting(contents, R.string.ui_about, R.drawable.ic_ui_info, R.string.app_name, "about")
+        group(R.string.ui_modules_components) { contents ->
+            addSetting(contents, R.string.ui_workbench, R.drawable.ic_ui_network, R.string.ui_workbench_runtime, "workbench")
+            addSetting(contents, R.string.ui_workspaces, R.drawable.ic_ui_network, R.string.ui_workspaces_summary, "workspaces")
+            addSetting(contents, R.string.ui_module_preview, R.drawable.ic_ui_layers,
+                R.string.ui_module_preview_summary, "module_preview")
+        }
+        group(R.string.ui_application) { contents ->
+            addSetting(contents, R.string.ui_sticker_library_title, R.drawable.ic_ui_layers,
+                R.string.ui_sticker_library_summary, "framework_stickers")
+            addSetting(contents, R.string.ui_storage, R.drawable.ic_ui_layers, R.string.ui_storage_summary, "storage")
+            addSetting(contents, R.string.ui_errors_diagnostics, R.drawable.ic_ui_info,
+                R.string.ui_logs_retention, "diagnostics").apply { tag = "settings:diagnostics" }
+            addSetting(contents, R.string.ui_about, R.drawable.ic_ui_info, R.string.app_name, "about")
+        }
     }
 
     private fun buildModulePreview(contents: LinearLayout) {
@@ -4270,7 +4307,8 @@ class MainActivity : Activity() {
     }
 
     private fun emptyShortcutPage(state: HubUiState): String? = when {
-        state.identityBusy || memoryScope(state) == null -> "identity"
+        state.identityBusy -> null
+        memoryScope(state) == null -> "identity"
         !state.ready && owner.missingPrimaryModelBinding() -> "model"
         else -> null
     }
@@ -4530,6 +4568,11 @@ class MainActivity : Activity() {
         return grid
     }
 
+    private fun settingsSectionHeading(resource: Int, first: Boolean = false): TextView =
+        SettingsLayout.navigationLabel(this, resource, displayProfile.settingsNavigation.sectionTitleSp, heading = true).apply {
+            setPadding(0, gap(if (first) 8 else 12), 0, gap(6))
+        }
+
     private fun addSetting(parent: LinearLayout, title: Int, icon: Int, summary: Int, page: String,
         onOpen: (() -> Unit)? = null, rowKey: String? = null): TextView {
         val row = horizontal().apply {
@@ -4537,7 +4580,7 @@ class MainActivity : Activity() {
             if (rowKey != null) tag = "setting:$rowKey"
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(maxOf(displayProfile.touchTarget, displayProfile.settingsRowMin))
-            setPadding(0, gap(8), 0, gap(8))
+            setPadding(0, gap(6), 0, gap(6))
             background = touchBackground(Color.TRANSPARENT)
             isFocusable = true
             setOnClickListener { if (onOpen != null) onOpen() else navigate(page) }
@@ -4549,9 +4592,10 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(dp(displayProfile.headingIcon), dp(displayProfile.headingIcon)))
-        val labels = vertical().apply { setPadding(gap(12), 0, gap(8), 0) }
-        labels.addView(label(title, 16f))
-        val value = label(summary, 13f).apply {
+        val typography = displayProfile.settingsNavigation
+        val labels = vertical().apply { setPaddingRelative(gap(12), 0, gap(8), 0) }
+        labels.addView(SettingsLayout.navigationLabel(this, title, typography.entrySp))
+        val value = SettingsLayout.navigationLabel(this, summary, typography.summarySp).apply {
             setTextColor(Palette.muted)
             setPadding(0, gap(3), 0, 0)
             if (title == summary) visibility = View.GONE
@@ -4563,8 +4607,10 @@ class MainActivity : Activity() {
             imageTintList = ColorStateList.valueOf(Palette.muted)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(dp(displayProfile.chevron), dp(displayProfile.chevron)))
-        parent.addView(row)
-        addDivider(parent)
+        if (parent is SettingsLayout.NavigationGroup) parent.addRow(row) else {
+            parent.addView(row)
+            addDivider(parent)
+        }
         return value
     }
 
@@ -4576,6 +4622,7 @@ class MainActivity : Activity() {
         "module_preview" -> R.string.ui_module_preview
         "diagnostics" -> R.string.ui_errors_diagnostics
         "beichen" -> R.string.hub_title
+        BEICHEN_TOKEN_USAGE -> R.string.ui_beichen_usage_title
         "furnace" -> R.string.ui_furnace
         "model" -> R.string.ui_beichen_channels
         "memory" -> R.string.ui_memory
@@ -4698,6 +4745,7 @@ class MainActivity : Activity() {
             renderedIdentityScope = identityScope
             maintenanceCanonicalId = null; maintenanceScope = null
             memoryBrowserDataset = null
+            beichenTokenUsagePeriod = BeichenTokenUsagePage.Period.TODAY
             navigation.clear()
             navigation.add(CHAT)
             drawerOpen = false
@@ -4706,6 +4754,7 @@ class MainActivity : Activity() {
             buildContent(state.draft)
         }
         renderIdentityGate(state)
+        updateBeichenTokenUsagePage()
         if (identityGate == null && drawerOpen && drawer?.visibility != View.VISIBLE) showDrawer()
         if (state.identity.optBoolean("authenticated") && state.identity.optBoolean("formal_ready") &&
             !state.identity.optBoolean("native_identity_unknown")) {
@@ -4821,7 +4870,7 @@ class MainActivity : Activity() {
         stickerButton?.isEnabled = localFrameworkStickerSource() != null
         renderUserAttachments()
         renderComposerAction(state)
-        input.isEnabled = !state.busy
+        input.isEnabled = !state.busy || state.canDraftDuringRecovery
         replyComposer?.syncAvailability()
         input.setHint(if (selectedOwnsRun && state.pendingInteraction?.kind == "input") R.string.ui_input_reply else R.string.message_hint)
         modelForm?.setAvailable(!state.busy && state.activeRunId == null, owner.currentConfig() != null)
@@ -5293,10 +5342,11 @@ class MainActivity : Activity() {
         private const val DIAGNOSTIC_EXPORT_REQUEST = 822
         private const val STARTUP_DIAGNOSTIC_EXPORT_REQUEST = 823
         private const val CHAT = "chat"
+        private const val BEICHEN_TOKEN_USAGE = "beichen_token_usage"
         private val PAGE_KEYS = setOf(CHAT, "home", "settings", "framework", "diagnostics", "beichen", "furnace", "model", "workbench_model",
             "inspiration", "appearance", "device", "device_voice", "planning", "components", "memory", "cognition_backup", "memory_browser", "memory_maintenance", "skill", "tools",
             "persona", "memes", "framework_stickers", "runtime_policy", "notebook", "voice", "automation", "background", "workspaces", "server_member", "workbench", "avatar", "storage", "about",
-            "experiments", "experimental_auto", "experimental_core", "identity", "personal", "framework_catalog", "module_preview", "social_directory", "social_governance")
+            "experiments", "experimental_auto", "experimental_core", "identity", "personal", "framework_catalog", "module_preview", "social_directory", "social_governance", BEICHEN_TOKEN_USAGE)
     }
 }
 
@@ -5579,6 +5629,7 @@ private data class HubUiState(
     val formalStateHint: String? = null,
     val interactionProjectionPending: Boolean,
     val interactionWaitRevision: Long,
+    val canDraftDuringRecovery: Boolean,
 )
 
 // A View rebuild or an incomplete catalog must not overwrite a chosen credentials page.
@@ -5809,6 +5860,7 @@ private class HubOwner private constructor(private val context: Context) {
     private var closing = false
     private var suspended = false
     private var recoveryRequired = false
+    private var foregroundRecoveryTicket: MobileBridgeScopeFence.Ticket? = null
     private var executionNeedsPoll = false
     private var pollPaused = false
     private var outboxDrainNeeded = false
@@ -6125,7 +6177,8 @@ private class HubOwner private constructor(private val context: Context) {
     private val pendingAcks = linkedMapOf<String, DeliveryLease>()
     private val pendingCompletionTargets = linkedMapOf<String, Pair<String, String>>()
     private val activityBacklogRuns = mutableSetOf<String>()
-    private val ackInFlight = mutableSetOf<String>()
+    private val ackInFlight = mutableMapOf<String, BridgeAttempt>()
+    private val unverifiedAcks = mutableMapOf<String, DeliveryLease>()
     private val terminalStatuses = setOf("completed", "failed", "cancelled", "timed_out")
 
     private val pollTask = Runnable {
@@ -6190,11 +6243,13 @@ private class HubOwner private constructor(private val context: Context) {
         componentSurfaces.values.forEach { it.setForeground(value) }
         main.removeCallbacks(pollTask)
         main.removeCallbacks(inspirationPollTask)
+        if (!value) foregroundRecoveryTicket = null
         if (value && changed && !identityDocumentPending) {
             if (identityInitialized) refreshIdentity(retryDeviceLocked = true)
             if (!ready && suspended && !closing && !busy && !identityDocumentPending) {
                 config?.let { openSession(it) }
             } else if (ready && !closing) {
+                foregroundRecoveryTicket = requestScopeFence.capture()
                 requestRecovery()
             }
             scheduleInspirationPoll()
@@ -6204,8 +6259,14 @@ private class HubOwner private constructor(private val context: Context) {
         }
     }
 
+    private fun canDraftDuringRecovery() = ready && recoveryRequired && !pollPaused && !closing &&
+        !busy && !identityCheckPending && formalIdentityAvailable() && !userAttachmentBusy && executionDemand == null
+
+    private fun visibleStatus() = if (unverifiedAcks.isNotEmpty() && ready && formalIdentityAvailable() &&
+        !hasError && !busy && !recoveryRequired && activeRunId == null) text(R.string.status_receipt_unknown) else status
+
     // Incidental state reads never build the optional visible-chat reasoning projection.
-    fun snapshot() = HubUiState(status, ready && !recoveryRequired, busy || identityBusy || userAttachmentBusy || (recoveryRequired && !pollPaused),
+    fun snapshot() = HubUiState(visibleStatus(), ready && !recoveryRequired, busy || identityBusy || userAttachmentBusy || (recoveryRequired && !pollPaused),
         activeRunId, selectedProjection.messages, hasError, pendingInteraction, selectedProjection.messageOffset,
         selectedProjection.metadata, selectedProjection.draft, selectedProjection.scrollY, selectedProjection.followBottom,
         conversations, moreConversations, conversationPage > 0, conversationPage + 1, conversationPages,
@@ -6220,7 +6281,7 @@ private class HubOwner private constructor(private val context: Context) {
         xingshiHandoffCleanupWarning = xingshiHandoffCleanupWarning,
         formalLibraryReadBlocked = automaticTaskPort.formalActiveJobCount() > 0,
         formalStateHint = formalStateHint, interactionProjectionPending = interactionProjectionPending,
-        interactionWaitRevision = interactionWaitRevision)
+        interactionWaitRevision = interactionWaitRevision, canDraftDuringRecovery = canDraftDuringRecovery())
 
     fun currentLocalChatMediaScope(sessionId: String): String? {
         if (selectedProjection.metadata.sessionId != sessionId) return null
@@ -6254,7 +6315,7 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     fun replyReady(responseId: String) = foreground && conversationDebugVisible && !closing &&
-        !identityBusy && responseId !in pendingAcks && responseId !in ackInFlight
+        !identityBusy && responseId !in pendingAcks && responseId !in ackInFlight && responseId !in unverifiedAcks
 
     fun verifyReply(key: ReplyProofTarget, source: String, complete: (JSONObject?) -> Unit) {
         val scope = currentLocalChatMediaScope(key.session)
@@ -6347,13 +6408,14 @@ private class HubOwner private constructor(private val context: Context) {
                 selectedProjection.metadata.sessionId, pendingInteraction?.kind)
         val canAddMedia = canSend && userAttachmentPort.snapshot().size < MobileUserAttachmentPort.MAX_FILES
         val live = if (usable && quickVisible()) currentPreview(selectedProjection.metadata.sessionId) else null
-        return QuickConversationState(quickKey(), selectedProjection.metadata.label, status, usable, canSend,
+        return QuickConversationState(quickKey(), selectedProjection.metadata.label, visibleStatus(), usable, canSend,
             canSend && !recoveryRequired,
             microphoneRecording, microphoneBusy, microphoneStartedAt,
             if (formalIdentityAvailable()) selectedProjection.messages
                 .filter { it.role != MessageRole.SYSTEM || it.isError || isConfirmationNotice(it) }.takeLast(16) else emptyList(),
             usable && !busy && ownsRun && pendingInteraction != null && pendingInteraction?.kind != "input",
-            microphoneBusy || executionDemand != null || (activeRunId != null && !busy && !closing), canEdit = canEdit,
+            microphoneBusy || executionDemand != null || (activeRunId != null && !busy && !closing),
+            canEdit = canEdit || canDraftDuringRecovery(),
             attachments = if (formalIdentityAvailable()) userAttachments() else emptyList(),
             canAttach = canAddMedia, canUseStickers = canAddMedia,
             hasActiveTask = microphoneBusy || executionDemand != null || activeRunId != null,
@@ -6504,6 +6566,18 @@ private class HubOwner private constructor(private val context: Context) {
 
     private fun formalIdentityAvailable(): Boolean = identityState.optBoolean("authenticated") &&
         identityState.optBoolean("formal_ready") && !identityState.optBoolean("native_identity_unknown") && !identityBusy
+
+    fun beichenTokenUsageTicket(): MobileBridgeScopeFence.Ticket? =
+        if (foreground && !identityCheckPending && formalIdentityAvailable()) requestScopeFence.capture() else null
+
+    fun readBeichenTokenUsage(ticket: MobileBridgeScopeFence.Ticket, complete: (BeichenTokenUsageSnapshot?) -> Unit) {
+        if (beichenTokenUsageTicket() != ticket) { complete(null); return }
+        enqueue(lane = MobileBridgeLane.LOCAL_METADATA, secrets = emptyList(), onDiscarded = { complete(null) },
+            task = { call("beichen_token_usage", ticket.scope.session, ticket.scope.generation) },
+            success = { result ->
+                complete(if (beichenTokenUsageTicket() == ticket) runCatching { BeichenTokenUsageSnapshot.parse(result) }.getOrNull() else null)
+            }, failure = { complete(null) })
+    }
 
     private fun runtimeChangeBlocked(allowVoiceWakeInput: Boolean = false): Boolean = channelMutationPending || executionDemand != null || busy || identityBusy ||
         activeRunId != null || closing || (recoveryRequired && !pollPaused) || formalRuntimeHold.pending ||
@@ -8781,7 +8855,8 @@ private class HubOwner private constructor(private val context: Context) {
             if (projectionRecovered && !(result.optBoolean("authenticated") && !result.optBoolean("formal_ready"))) {
                 hasError = false
                 status = text(if (result.optBoolean("authenticated")) {
-                    if (ready) R.string.status_ready else R.string.ui_identity_ready
+                    if (ready && recoveryRequired) R.string.status_recovering
+                    else if (ready) R.string.status_ready else R.string.ui_identity_ready
                 } else if (result.optBoolean("backup_confirmation_required")) R.string.ui_identity_backup_pending else R.string.ui_identity_locked)
                 publish()
             }
@@ -9035,6 +9110,9 @@ private class HubOwner private constructor(private val context: Context) {
                     conversationTargetPort.bind(null)
                 }
                 if (changed) {
+                    clearUiWait()
+                    foregroundRecoveryTicket = null
+                    submittedAttachmentBinding = null
                     xingshiHandoffCleanup = null
                     xingshiHandoffCleanupWarning = false
                     val reference = cognitionBackupState.optString("candidate_ref").takeIf {
@@ -9090,6 +9168,8 @@ private class HubOwner private constructor(private val context: Context) {
                     workbenchFeedbackPaused = false
                     workbenchFeedbackError = null
                     pendingAcks.clear()
+                    ackInFlight.clear()
+                    unverifiedAcks.clear()
                     seenResponses.clear()
                     submittedInteractions.clear()
                     displayedInteractions.clear()
@@ -9153,6 +9233,7 @@ private class HubOwner private constructor(private val context: Context) {
                         automaticRearmPending = true
                     }
                 }
+                finishDeferredUiOutcome()
                 publish()
     }
 
@@ -9160,7 +9241,11 @@ private class HubOwner private constructor(private val context: Context) {
         if (!formalIdentityAvailable() || busy || closing) return
         busy = true
         publish()
-        enqueue(task = { call("governance_status") }, success = { result ->
+        enqueueUiWait(onLost = {
+            governanceState = null
+            hasError = true
+            status = text(R.string.status_bridge_error)
+        }, task = { call("governance_status") }, success = { result ->
             governanceState = result
             busy = false
             publish()
@@ -9178,9 +9263,18 @@ private class HubOwner private constructor(private val context: Context) {
         busy = true
         hasError = false
         publish()
-        enqueue(secrets = listOf(password, config?.apiKey.orEmpty()),
+        enqueueUiWait(secrets = listOf(password, config?.apiKey.orEmpty()),
+            onLost = { started ->
+                hasError = true
+                status = text(if (started) R.string.status_governance_unknown else R.string.status_action_not_sent)
+                if (started) {
+                    governanceState = null
+                    refreshGovernance()
+                }
+            },
             task = {
                 check(!enabled || MobileAllFilesAccess.isGranted()) { "mobile.core_files.platform_permission_required" }
+                started = true
                 call("governance_set_core", enabled, password, reason, revision)
             },
             success = { result -> governanceState = result; busy = false; status = text(if (ready) R.string.status_ready else R.string.ui_identity_ready); publish() },
@@ -10032,28 +10126,23 @@ private class HubOwner private constructor(private val context: Context) {
         status = text(R.string.status_submitting)
         hasError = false
         publish()
-        enqueue(
+        enqueueUiWait(
+            ownsWait = { journal == null || journalSubmissionPreparing === journal.ticket },
             onDiscarded = {
                 if (voiceTicket != null) admitted?.invoke(null, "component.scope_changed")
                 if (journal != null) {
-                    val owned = finishJournalPreparation(journal.ticket)
-                    val clearWait = owned && !closing && journal.session == identityState.optString("auth_session_id") &&
-                        journal.generation == identityState.optLong("generation")
-                    if (clearWait) {
-                        busy = false
-                        if (status == text(R.string.status_submitting)) {
-                            status = text(R.string.status_bridge_error)
-                            hasError = true
-                        }
-                    }
-                    // Send no admission claim and never retry a discarded result.
-                    // The callback releases only this grant if it has not already been bound.
+                    finishJournalPreparation(journal.ticket)
                     admitted?.invoke(null, "component.scope_changed")
-                    if (clearWait) publish()
                 }
+            },
+            onLost = { invoked ->
+                if (!invoked && journal == null) restoreDraft()
+                showFailure(text(if (invoked) R.string.status_submission_unknown else R.string.status_action_not_sent),
+                    submittedSessionId)
             },
             task = {
                 check(stillCurrent()) { "mobile.wake.capture_scope_changed" }
+                started = true
                 if (journal != null) call("submit_journal_organize", journal.ref, submittedSessionId, journal.format, journal.session, journal.generation)
                 else if (voiceTicket != null) call("submit_voice_message", voiceTicket, submittedSessionId,
                     submittedWorkMode, authSessionId, authGeneration)
@@ -10122,8 +10211,13 @@ private class HubOwner private constructor(private val context: Context) {
         busy = true
         status = text(R.string.status_cancelling)
         publish()
-        enqueue(
-            task = { call("cancel", id) },
+        val session = activeRunSessionId ?: selectedProjection.metadata.sessionId
+        enqueueUiWait(
+            onLost = { invoked ->
+                if (cancelledPreviewRun == id) cancelledPreviewRun = null
+                showFailure(text(if (invoked) R.string.status_cancel_unknown else R.string.status_action_not_sent), session)
+            },
+            task = { started = true; call("cancel", id) },
             success = {
                 busy = false
                 executionNeedsPoll = true
@@ -10167,10 +10261,15 @@ private class HubOwner private constructor(private val context: Context) {
         val authGeneration = identityState.optLong("generation")
         require(!preserveComposerDraft || value.isEmpty() && inputModality == null && inputAttachments.size == 1 && inputAttachments.single().isSticker)
         publish()
-        enqueue(
+        enqueueUiWait(
             onDiscarded = { if (voiceTicket != null) admitted?.invoke(null, "component.scope_changed") },
+            onLost = { invoked ->
+                showFailure(text(if (invoked) R.string.status_interaction_unknown else R.string.status_action_not_sent),
+                    interactionSessionId)
+            },
             task = {
                 check(stillCurrent()) { "mobile.wake.capture_scope_changed" }
+                started = true
                 if (delegateFrontend) {
                     call("frontend_delegate", pending.runId, pending.interactionId, interactionSessionId)
                 } else if (voiceTicket != null) {
@@ -10185,7 +10284,7 @@ private class HubOwner private constructor(private val context: Context) {
             success = { result ->
                 if (result.optString("run_id") != pending.runId) {
                     busy = false; admitted?.invoke(null, "mobile.wake.submission_result_invalid")
-                    showFailure("Interaction response missing original run_id", interactionSessionId); return@enqueue
+                    showFailure("Interaction response missing original run_id", interactionSessionId); return@enqueueUiWait
                 }
                 submittedInteractions.add(pending.interactionId)
                 while (submittedInteractions.size > MAX_INTERACTION_IDS) {
@@ -10243,6 +10342,7 @@ private class HubOwner private constructor(private val context: Context) {
     }
 
     private fun poll() {
+        foregroundRecoveryTicket = null
         pollPending = true
         val observeAutomatic = automaticObservationPending
         automaticObservationPending = false
@@ -10275,7 +10375,9 @@ private class HubOwner private constructor(private val context: Context) {
                 try {
                     applyPoll(result, debugScope, debugTicket)
                     recoveryRequired = false
-                    if (activeRunId == null && status == text(R.string.status_connecting)) {
+                    foregroundRecoveryTicket = null
+                    if (activeRunId == null && (status == text(R.string.status_connecting) ||
+                            status == text(R.string.status_recovering))) {
                         status = text(R.string.status_ready)
                     }
                     if (!executionNeedsPoll && deliveryPollBudget > 0) deliveryPollBudget -= 1
@@ -10338,6 +10440,10 @@ private class HubOwner private constructor(private val context: Context) {
             val consumerId = delivery.getString("consumer_id")
             val leaseId = delivery.getString("lease_id")
             require(responseId.isNotBlank() && consumerId.isNotBlank() && leaseId.isNotBlank())
+            if (awaitingLeaseChange(responseId, consumerId, leaseId)) {
+                rendered.add(responseId)
+                return
+            }
             require(responseId in pendingAcks || pendingAcks.size < MAX_PENDING_DELIVERIES)
             val rejected = if (responseId !in seenResponses) {
                 val accepted = renderResponse(responseId, response, delivery.optJSONObject("speech"))
@@ -10831,20 +10937,49 @@ private class HubOwner private constructor(private val context: Context) {
         if (projection != null) listener?.invoke(projection)
         quickObserver?.invoke(quickState())
         // Original-target previews are durably accepted, even when a different conversation is visible.
-        if (ready && !closing && !pollPaused && !recoveryRequired) acknowledgeRendered()
+        if (ready && !closing && !pollPaused && !recoveryRequired && !identityCheckPending && formalIdentityAvailable())
+            acknowledgeRendered()
         if ((automaticAlarmPending != null || automaticRearmPending) && !busy && !closing && !recoveryRequired && !automaticAlarmDispatching)
             main.post { dispatchAutomaticAlarm() }
+    }
+
+    private fun awaitingLeaseChange(responseId: String, consumerId: String, leaseId: String): Boolean {
+        val previous = unverifiedAcks[responseId] ?: return false
+        if (previous.consumerId == consumerId && previous.leaseId == leaseId) return true
+        unverifiedAcks.remove(responseId)
+        return false
     }
 
     private fun acknowledgeRendered() {
         for (lease in pendingAcks.values.toList()) {
             if (lease.terminal && lease.runId in activityBacklogRuns) continue
-            if (!ackInFlight.add(lease.responseId)) continue
+            if (lease.responseId in ackInFlight) continue
+            val attempt = BridgeAttempt()
+            ackInFlight[lease.responseId] = attempt
+            fun retire(): Boolean {
+                if (ackInFlight[lease.responseId] !== attempt) return false
+                ackInFlight.remove(lease.responseId)
+                return true
+            }
             enqueue(
-                task = { call(if (lease.reject) "reject_delivery" else "ack",
-                    lease.responseId, lease.consumerId, lease.leaseId) },
+                onDiscarded = {
+                    if (!retire()) return@enqueue
+                    // Require another offer from the original owner. A call that crossed
+                    // the bridge must not be repeated on the same, now uncertain lease.
+                    if (pendingAcks[lease.responseId] == lease) {
+                        pendingAcks.remove(lease.responseId)
+                        if (attempt.started) unverifiedAcks[lease.responseId] = lease
+                    }
+                    if (ready && !closing && !pollPaused) recoveryRequired = true
+                    publish()
+                },
+                task = {
+                    attempt.started = true
+                    call(if (lease.reject) "reject_delivery" else "ack",
+                        lease.responseId, lease.consumerId, lease.leaseId)
+                },
                 success = {
-                    ackInFlight.remove(lease.responseId)
+                    if (!retire()) return@enqueue
                     if (pendingAcks[lease.responseId] == lease) pendingAcks.remove(lease.responseId)
                     trimSeenResponses()
                     completeExecutionDemand()
@@ -10852,7 +10987,8 @@ private class HubOwner private constructor(private val context: Context) {
                     schedulePoll()
                 },
                 failure = {
-                    ackInFlight.remove(lease.responseId)
+                    if (!retire()) return@enqueue
+                    if (pendingAcks[lease.responseId] != lease) { publish(); return@enqueue }
                     pausePolling()
                     if (!failExecutionDemand(it)) {
                         status = text(R.string.status_bridge_error)
@@ -10866,10 +11002,12 @@ private class HubOwner private constructor(private val context: Context) {
 
     private fun schedulePoll(delay: Long = 750L) {
         if (!needsPoll()) { main.removeCallbacks(pollTask); return }
+        // The identity read can outlive the original zero-delay request. Expedite only that return.
+        val wait = if (recoveryRequired && requestScopeFence.accepts(foregroundRecoveryTicket)) 0L else delay
         // ACK callbacks must not repeatedly reset an already scheduled adaptive poll.
-        if (delay == 0L || !main.hasCallbacks(pollTask)) {
+        if (wait == 0L || !main.hasCallbacks(pollTask)) {
             main.removeCallbacks(pollTask)
-            main.postDelayed(pollTask, delay)
+            main.postDelayed(pollTask, wait)
         }
     }
 
@@ -10898,13 +11036,14 @@ private class HubOwner private constructor(private val context: Context) {
         recoveryRequired = true
         pollPaused = false
         deliveryPollBudget = MAX_DELIVERY_POLLS
-        status = text(R.string.status_connecting)
+        status = text(R.string.status_recovering)
         hasError = false
         publish()
         schedulePoll(0L)
     }
 
     private fun pausePolling() {
+        foregroundRecoveryTicket = null
         nativePreview = null
         pendingNativePreviewPoll = null
         pollPaused = true
@@ -10915,7 +11054,7 @@ private class HubOwner private constructor(private val context: Context) {
         val iterator = seenResponses.iterator()
         while (seenResponses.size > MAX_SEEN_RESPONSES && iterator.hasNext()) {
             val id = iterator.next()
-            if (id !in pendingAcks && id !in ackInFlight) iterator.remove()
+            if (id !in pendingAcks && id !in ackInFlight && id !in unverifiedAcks) iterator.remove()
         }
     }
 
@@ -10974,6 +11113,7 @@ private class HubOwner private constructor(private val context: Context) {
                 suspended = !clearConfig && config != null
                 pendingAcks.clear()
                 ackInFlight.clear()
+                unverifiedAcks.clear()
                 status = text(R.string.status_disconnected)
                 publish()
                 releaseWorker()
@@ -10986,6 +11126,7 @@ private class HubOwner private constructor(private val context: Context) {
                 suspended = false
                 pendingAcks.clear()
                 ackInFlight.clear()
+                unverifiedAcks.clear()
                 showFailure(it)
                 releaseWorker()
             },
@@ -11040,6 +11181,69 @@ private class HubOwner private constructor(private val context: Context) {
             failure("component.queue_full")
             releaseIfIdle()
         }
+    }
+
+    private class BridgeAttempt {
+        @Volatile var started = false
+    }
+
+    private var activeUiWait: BridgeAttempt? = null
+    private var deferredUiOutcome: (() -> Unit)? = null
+
+    private fun clearUiWait() {
+        activeUiWait = null
+        deferredUiOutcome = null
+    }
+
+    private fun finishDeferredUiOutcome() {
+        val outcome = deferredUiOutcome ?: return
+        if (identityCheckPending || !formalIdentityAvailable() || closing || requestScopeFence.capture() == null) return
+        deferredUiOutcome = null
+        outcome()
+    }
+
+    // A lost callback retires only its own wait. Never infer admission from invocation,
+    // or release a draft/error into a different authenticated presentation store.
+    private fun enqueueUiWait(
+        secrets: List<String> = listOf(config?.apiKey.orEmpty()),
+        ownsWait: () -> Boolean = { true },
+        onDiscarded: () -> Unit = {},
+        onLost: (Boolean) -> Unit,
+        task: BridgeAttempt.() -> JSONObject,
+        success: (JSONObject) -> Unit,
+        failure: (String) -> Unit,
+    ) {
+        val attempt = BridgeAttempt()
+        val scope = requestScopeFence.capture()?.scope
+        activeUiWait = attempt
+        enqueue(secrets = secrets, task = { attempt.task() }, onDiscarded = {
+            val owned = activeUiWait === attempt && ownsWait() && !closing && scope != null &&
+                scope.session == identityState.optString("auth_session_id") && scope.generation == identityState.optLong("generation")
+            if (owned) {
+                activeUiWait = null
+                busy = false
+                submittedAttachmentBinding = null
+                if (ready && !pollPaused) recoveryRequired = true
+                if (status == text(R.string.status_submitting) || status == text(R.string.status_cancelling)) {
+                    status = text(R.string.status_bridge_error)
+                    hasError = true
+                }
+                deferredUiOutcome = {
+                    if (requestScopeFence.capture()?.scope == scope) onLost(attempt.started)
+                }
+            }
+            onDiscarded()
+            if (owned) {
+                finishDeferredUiOutcome()
+                publish()
+            }
+        }, success = {
+            if (activeUiWait === attempt) activeUiWait = null
+            success(it)
+        }, failure = {
+            if (activeUiWait === attempt) activeUiWait = null
+            failure(it)
+        })
     }
 
     private fun call(method: String, vararg arguments: Any, keepFailureReceipt: Boolean = false): JSONObject {

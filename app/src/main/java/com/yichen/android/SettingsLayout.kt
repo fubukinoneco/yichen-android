@@ -41,6 +41,43 @@ internal object SettingsLayout {
         ellipsize = null
     }
 
+    fun navigationLabel(context: Context, resource: Int, sizeSp: Float, heading: Boolean = false): TextView =
+        TextView(context).apply {
+            setText(resource)
+            textSize = sizeSp
+            letterSpacing = 0f
+            setTextColor(Palette.ink)
+            breakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY
+            if (heading) {
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setAccessibilityHeading(true)
+            }
+        }
+
+    class NavigationGroup(context: Context, profile: UiDisplayProfile) : LinearLayout(context) {
+        // Let large text use the extra width instead of growing both outer and inner margins.
+        private val inset = dp(context, profile.spacing(12).coerceAtMost(12))
+        private val labelStart = inset + dp(context, profile.headingIcon) + dp(context, profile.spacing(12))
+
+        init {
+            orientation = VERTICAL
+            background = fieldBackground(context, profile)
+            clipToOutline = true
+        }
+
+        fun addRow(row: View) {
+            if (childCount > 0) addView(View(context).apply {
+                setBackgroundColor(Palette.divider)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(LayoutParams.MATCH_PARENT, dp(context, 1)).apply {
+                marginStart = labelStart
+                marginEnd = inset
+            })
+            row.setPaddingRelative(inset, row.paddingTop, inset, row.paddingBottom)
+            addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+    }
+
     fun input(view: EditText, profile: UiDisplayProfile): EditText = view.apply {
         textSize = profile.font(16)
         letterSpacing = 0f
